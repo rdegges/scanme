@@ -1,0 +1,107 @@
+"""Test configuration.
+
+Sets test env BEFORE any `app.*` import (settings are lru_cached), provisions a
+fresh `scanme_test` database, runs migrations, and truncates between tests.
+"""
+
+import asyncio
+import os
+from pathlib import Path
+
+# --- force test configuration before importing the app ---------------------- #
+os.environ["ENVIRONMENT"] = "test"
+os.environ["EMAIL_PROVIDER"] = "memory"
+os.environ["JWT_SECRET"] = "test-secret-test-secret-test-secret-0123"
+
+_TEST_DB = "scanme_test"
+
+
+def _swap_db(url: str, name: str) -> str:
+    return url.rsplit("/", 1)[0] + "/" + name
+
+
+_app_base = os.environ.get(
+    "DATABASE_URL", "postgresql+asyncpg://scanme_app:scanme_app@localhost:5432/scanme"
+)
+_admin_base = os.environ.get(
+    "ADMIN_DATABASE_URL", "postgresql+asyncpg://scanme:scanme@localhost:5432/scanme"
+)
+os.environ["DATABASE_URL"] = _swap_db(_app_base, _TEST_DB)  # app role: RLS applies
+os.environ["ADMIN_DATABASE_URL"] = _swap_db(_admin_base, _TEST_DB)  # owner: migrations + truncate
+
+ROOT = Path(__file__).resolve().parents[1]
+
+import asyncpg  # noqa: E402
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+
+
+async def _recreate_test_db() -> None:
+    admin_test = os.environ["ADMIN_DATABASE_URL"].replace("+asyncpg", "")
+    # Connect to the maintenance DB (as the superuser) to drop/recreate scanme_test.
+    conn = await asyncpg.connect(_swap_db(admin_test, "postgres"))
+    try:
+        await conn.execute(
+            f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            f"WHERE datname = '{_TEST_DB}' AND pid <> pg_backend_pid()"
+        )
+        await conn.execute(f'DROP DATABASE IF EXISTS "{_TEST_DB}"')
+        await conn.execute(f'CREATE DATABASE "{_TEST_DB}"')
+    finally:
+        await conn.close()
+    # Grant the app role access to tables the migration is about to create.
+    conn = await asyncpg.connect(admin_test)
+    try:
+        await conn.execute("GRANT USAGE ON SCHEMA public TO scanme_app")
+        await conn.execute(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE scanme IN SCHEMA public "
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO scanme_app"
+        )
+    finally:
+        await conn.close()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def setup_database():
+    from alembic import command
+    from alembic.config import Config
+
+    asyncio.run(_recreate_test_db())
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "migrations"))
+    command.upgrade(cfg, "head")
+    yield
+
+
+_TABLES = (
+    "lead_custom_value, lead, event_membership, event_custom_field, event, "
+    "idempotency_key, extraction_job, refresh_token, auth_request, membership, "
+    "team, app_user"
+)
+
+
+@pytest.fixture(autouse=True)
+async def clean_tables():
+    yield
+    # Truncate as the owner/superuser (TRUNCATE isn't a grantable DML the app role holds).
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    admin_engine = create_async_engine(
+        os.environ["ADMIN_DATABASE_URL"],
+        poolclass=NullPool,
+        connect_args={"statement_cache_size": 0},
+    )
+    async with admin_engine.begin() as conn:
+        await conn.execute(text(f"TRUNCATE {_TABLES} RESTART IDENTITY CASCADE"))
+    await admin_engine.dispose()
+
+
+@pytest.fixture
+async def client():
+    from app.main import app
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c

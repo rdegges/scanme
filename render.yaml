@@ -1,0 +1,111 @@
+# scanme — Render blueprint (https://render.com/docs/blueprint-spec)
+#
+# A self-hoster deploys this verbatim: web + worker + key-value (Redis) + Postgres
+# + a bundled MinIO object store, so the presigned-upload path works with no
+# out-of-band storage setup. Supply the `sync: false` secrets at deploy time.
+#
+# Snyk's hosted instance repoints the S3_* vars at Cloudflare R2 and drops the
+# MinIO service (the iOS client + presigned-PUT path stay identical).
+#
+# NOTE (M1): a Render private service is not publicly reachable, so presigned PUT
+# URLs that target the bundled MinIO need MinIO exposed as a public web service
+# (or R2) before image upload works end-to-end. M0 (auth/teams/events/manual
+# leads) needs only api + db + redis; /health is the deploy gate.
+
+services:
+  - type: web
+    name: scanme-api
+    runtime: docker
+    rootDir: server
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    preDeployCommand: "alembic upgrade head"
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: scanme-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: scanme-redis, property: connectionString }
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ENVIRONMENT
+        value: production
+      - key: EMAIL_PROVIDER
+        value: smtp
+      - key: APPLE_BUNDLE_ID
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false   # bundled MinIO public URL, or Cloudflare R2 endpoint
+      - key: S3_PUBLIC_ENDPOINT_URL
+        sync: false
+      - key: S3_REGION
+        value: us-east-1
+      - key: S3_BUCKET
+        value: scanme-uploads
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+
+  - type: worker
+    name: scanme-worker
+    runtime: docker
+    rootDir: server
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    dockerCommand: "arq app.worker.WorkerSettings"
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: scanme-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: scanme-redis, property: connectionString }
+      - key: JWT_SECRET
+        fromService: { type: web, name: scanme-api, envVarKey: JWT_SECRET }
+      - key: ENVIRONMENT
+        value: production
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_REGION
+        value: us-east-1
+      - key: S3_BUCKET
+        value: scanme-uploads
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+
+  - type: keyvalue
+    name: scanme-redis
+    plan: starter
+    ipAllowList: []          # internal only
+    maxmemoryPolicy: noeviction
+
+  # Bundled S3-compatible object store. Self-host default; omit on Snyk's hosted
+  # instance (use Cloudflare R2 by repointing S3_* above).
+  - type: pserv
+    name: scanme-minio
+    runtime: image
+    image:
+      url: docker.io/minio/minio:latest
+    plan: starter
+    dockerCommand: 'server /data --console-address ":9001"'
+    disk:
+      name: minio-data
+      mountPath: /data
+      sizeGB: 20
+    envVars:
+      - { key: MINIO_ROOT_USER, generateValue: true }
+      - { key: MINIO_ROOT_PASSWORD, generateValue: true }
+    ipAllowList: []          # internal only
+
+databases:
+  - name: scanme-db
+    plan: basic-1gb
+    postgresMajorVersion: "18"

@@ -1,0 +1,38 @@
+name: iOS CI
+
+# Scoped to ios/** only (NOT the workflow's own path), so it runs on the iOS branch where
+# ScanmeKit lives and not on backend-only PRs where the package isn't present.
+on:
+  pull_request:
+    paths:
+      - "ios/**"
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scanmekit:
+    name: ScanmeKit build + checks
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ios/ScanmeKit
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Swift toolchain
+        run: swift --version
+
+      - name: Build
+        run: swift build
+
+      # ScanmeKit is Foundation-only, so its checks run as a plain executable here without
+      # Xcode (XCTest/swift-testing are Xcode-only). The SwiftUI app target is built/QA'd
+      # separately in Xcode once it compiles (see ios/README.md).
+      - name: Run checks
+        run: swift run ScanmeKitChecks

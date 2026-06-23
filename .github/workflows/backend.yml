@@ -1,0 +1,71 @@
+name: Backend CI
+
+on:
+  pull_request:
+    paths:
+      - "server/**"
+      - ".github/workflows/backend.yml"
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - ".github/workflows/backend.yml"
+
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ruff + pytest
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: scanme
+          POSTGRES_PASSWORD: scanme
+          POSTGRES_DB: scanme
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scanme"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      # App connects as the NON-superuser role so RLS applies (mirrors Docker/Render);
+      # migrations + test-DB creation use the superuser via ADMIN_DATABASE_URL.
+      DATABASE_URL: postgresql+asyncpg://scanme_app:scanme_app@localhost:5432/scanme
+      ADMIN_DATABASE_URL: postgresql+asyncpg://scanme:scanme@localhost:5432/scanme
+      ENVIRONMENT: test
+      EMAIL_PROVIDER: memory
+      JWT_SECRET: ci-secret-ci-secret-ci-secret-0123
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Create non-superuser app role
+        # The Docker init script does this locally; the CI Postgres service is vanilla.
+        env:
+          PGPASSWORD: scanme
+        run: |
+          psql -h localhost -U scanme -d scanme -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE scanme_app LOGIN PASSWORD 'scanme_app';"
+
+      - name: Lint (ruff)
+        run: uv run ruff check app tests
+
+      - name: Test (pytest)
+        run: uv run pytest
