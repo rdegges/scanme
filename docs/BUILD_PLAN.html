@@ -12,7 +12,7 @@
   --bg:#080b11; --bg2:#0b0f17; --bg3:#0e1420;
   --glass:rgba(255,255,255,.045); --glass-hi:rgba(255,255,255,.07);
   --border:rgba(160,190,230,.12); --border-hi:rgba(120,230,210,.45);
-  --text:#e9eef6; --dim:#9aa8bd; --faint:#5d6a7e;
+  --text:#e9eef6; --dim:#9aa8bd; --faint:#7e8aa0;
   --teal:#36e6cc; --teal-deep:#13b9a3;
   --ember:#ff6a45; --ember-deep:#e24a28;
   --violet:#7b6bf0;
@@ -106,9 +106,9 @@ main{padding:0 clamp(20px,4vw,68px) 120px;min-width:0}
 .group-head h2{font-family:var(--disp);font-weight:700;font-size:clamp(26px,3.4vw,38px);letter-spacing:-.025em}
 .group-head .rng{font-family:var(--mono);font-size:12px;color:var(--faint);margin-left:auto}
 /* cards */
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:16px}
 .card{border:1px solid var(--border);border-radius:var(--r);background:var(--glass);
-  backdrop-filter:blur(14px);padding:22px 22px 18px;position:relative;overflow:hidden;
+  backdrop-filter:blur(14px);padding:22px 22px 18px;position:relative;overflow:hidden;cursor:pointer;
   transition:transform .25s cubic-bezier(.2,.7,.3,1),border-color .25s,box-shadow .25s,opacity .5s ease}
 .js .card{opacity:0;transform:translateY(22px)}
 .card.in{opacity:1;transform:none}
@@ -122,8 +122,9 @@ main{padding:0 clamp(20px,4vw,68px) 120px;min-width:0}
 .card h3{font-family:var(--disp);font-weight:600;font-size:18.5px;letter-spacing:-.015em;line-height:1.15}
 .card p{font-size:14px;color:var(--dim);line-height:1.55}
 .card .toggle{margin-top:14px;font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;
-  color:var(--faint);background:none;border:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:0;transition:color .2s}
+  color:var(--faint);background:none;border:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:6px 0;transition:color .2s}
 .card .toggle:hover{color:var(--teal)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--teal);outline-offset:3px;border-radius:6px}
 .card .toggle .arw{transition:transform .25s}
 .card.open .toggle .arw{transform:rotate(90deg);color:var(--teal)}
 .card ul{list-style:none;max-height:0;overflow:hidden;transition:max-height .35s ease,margin .35s;margin-top:0}
@@ -203,14 +204,15 @@ footer a:hover{text-decoration:underline}
 .reveal.in{opacity:1;transform:none}
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important}
+  html{scroll-behavior:auto}
   .card,.reveal{opacity:1!important;transform:none!important}
 }
 /* mobile */
 .menu-btn{display:none}
 @media(max-width:920px){
   .shell{grid-template-columns:1fr}
-  aside{position:fixed;left:0;top:0;width:280px;z-index:90;transform:translateX(-100%);transition:transform .3s;background:var(--bg2)}
-  aside.open{transform:none}
+  aside{position:fixed;left:0;top:0;width:280px;z-index:90;transform:translateX(-100%);visibility:hidden;transition:transform .3s,visibility .3s;background:var(--bg2)}
+  aside.open{transform:none;visibility:visible}
   .menu-btn{display:flex;position:fixed;top:16px;right:16px;z-index:95;width:46px;height:46px;border-radius:12px;
     border:1px solid var(--border-hi);background:var(--glass);backdrop-filter:blur(10px);color:var(--teal);
     align-items:center;justify-content:center;font-size:20px;cursor:pointer}
@@ -223,7 +225,7 @@ footer a:hover{text-decoration:underline}
 <body>
 <div class="bg-mesh"></div><div class="bg-grain"></div><div class="bg-grid"></div><div class="scanline"></div>
 <div id="progress"></div>
-<button class="menu-btn" id="menuBtn">☰</button>
+<button class="menu-btn" id="menuBtn" aria-label="Toggle navigation" aria-expanded="false" aria-controls="aside"><span aria-hidden="true">☰</span></button>
 
 <div class="shell">
   <aside id="aside">
@@ -397,11 +399,13 @@ GROUPS.forEach((grp,gi)=>{
   S.filter(s=>s.g===gi).forEach(s=>{
     const c=document.createElement('article');
     c.className='card'+(s.n===13||s.n===14?' hot':'');c.id=`s${s.n}`;
+    const ulId=`d${s.n}`;
     c.innerHTML=`<div class="top"><span class="no">${String(s.n).padStart(2,'0')}</span><h3>${s.t}</h3></div>
       <p>${s.s}</p>
-      <button class="toggle"><span class="arw">▸</span> Details</button>
-      <ul>${s.p.map(x=>`<li>${x}</li>`).join('')}</ul>`;
-    c.querySelector('.toggle').addEventListener('click',()=>c.classList.toggle('open'));
+      <button class="toggle" type="button" aria-expanded="false" aria-controls="${ulId}"><span class="arw" aria-hidden="true">▸</span> Details</button>
+      <ul id="${ulId}" aria-hidden="true">${s.p.map(x=>`<li>${x}</li>`).join('')}</ul>`;
+    const tgl=c.querySelector('.toggle'),ul=c.querySelector('ul');
+    c.addEventListener('click',()=>{const open=c.classList.toggle('open');tgl.setAttribute('aria-expanded',open);ul.setAttribute('aria-hidden',!open);});
     wrap.appendChild(c);
   });
   sec.appendChild(wrap);content.appendChild(sec);
@@ -411,19 +415,29 @@ GROUPS.forEach((grp,gi)=>{
 const io=new IntersectionObserver((es)=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}}),{threshold:.12});
 document.querySelectorAll('.card,.reveal').forEach(el=>io.observe(el));
 
-// scroll-spy
-const links=[...document.querySelectorAll('nav a')];
-const spy=new IntersectionObserver((es)=>es.forEach(e=>{
-  if(e.isIntersecting){links.forEach(l=>l.classList.toggle('active',l.getAttribute('href')===`#${e.target.id}`));}
-}),{rootMargin:'-45% 0px -50% 0px'});
-document.querySelectorAll('.card').forEach(el=>spy.observe(el));
-
-// progress + mobile menu
+// scroll-spy + progress — position-based, deterministic (no observer stale-set)
 const prog=document.getElementById('progress');
-addEventListener('scroll',()=>{const h=document.documentElement;prog.style.width=(h.scrollTop/(h.scrollHeight-h.clientHeight)*100)+'%';},{passive:true});
+const links=[...document.querySelectorAll('nav a')];
+const cards=[...document.querySelectorAll('.card')];
+let curId=null;
+function setActive(id){if(id===curId)return;curId=id;links.forEach(l=>{const on=l.getAttribute('href')===`#${id}`;l.classList.toggle('active',on);if(on)l.setAttribute('aria-current','true');else l.removeAttribute('aria-current');});}
+function onScroll(){
+  const h=document.documentElement,range=h.scrollHeight-h.clientHeight;
+  prog.style.width=(range>0?h.scrollTop/range*100:0)+'%';
+  let best=null,bestTop=-Infinity;                 // active = last section whose top has crossed the 130px trigger line
+  for(const c of cards){const t=c.getBoundingClientRect().top;if(t<=130&&t>bestTop){bestTop=t;best=c;}}
+  if(best)setActive(best.id);
+}
+let ticking=false;
+function schedule(){if(ticking)return;ticking=true;requestAnimationFrame(()=>{onScroll();ticking=false;});}
+addEventListener('scroll',schedule,{passive:true});
+addEventListener('resize',schedule,{passive:true});
+onScroll();
+
+// mobile menu
 const aside=document.getElementById('aside'),mb=document.getElementById('menuBtn');
-mb.addEventListener('click',()=>aside.classList.toggle('open'));
-nav.addEventListener('click',e=>{if(e.target.closest('a'))aside.classList.remove('open')});
+mb.addEventListener('click',()=>{const open=aside.classList.toggle('open');mb.setAttribute('aria-expanded',open);});
+nav.addEventListener('click',e=>{if(e.target.closest('a')){aside.classList.remove('open');mb.setAttribute('aria-expanded','false');}});
 </script>
 </body>
 </html>
