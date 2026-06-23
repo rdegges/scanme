@@ -1,0 +1,43 @@
+# ---- macOS ----
+.DS_Store
+
+# ---- Xcode / Swift (iOS app) ----
+build/
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+xcuserdata/
+*.moved-aside
+.swiftpm/
+Package.resolved
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots/**/*.png
+fastlane/test_output/
+
+# ---- Python (FastAPI backend) ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# ---- Secrets / local config ----
+*.pem
+*.p8
+*.key
+secrets/
+.local/
+
+# ---- Editors / tooling ----
+.idea/
+.vscode/
+*.log
