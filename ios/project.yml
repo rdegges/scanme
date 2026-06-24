@@ -1,0 +1,69 @@
+name: Scanme
+options:
+  bundleIdPrefix: co.scanme
+  deploymentTarget:
+    iOS: "18.0"          # floor; built against the latest installed SDK (iOS 26 -> Liquid Glass)
+  createIntermediateGroups: true
+
+packages:
+  ScanmeKit:
+    path: ScanmeKit
+
+targets:
+  Scanme:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: App
+    dependencies:
+      - package: ScanmeKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: co.scanme.app
+        SWIFT_VERSION: "6.0"
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor   # UI-first default; opt into nonisolated where needed
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.1.0"
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: App/Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSCameraUsageDescription: "scanme uses the camera to scan attendee badges and business cards."
+        # Dev only: allow plaintext HTTP to a localhost backend (the Simulator reaches the
+        # host). Production uses HTTPS, so this is the sole ATS exception.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: App/Scanme.entitlements
+      properties:
+        com.apple.developer.applesignin:
+          - Default
+
+  ScanmeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Scanme
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: co.scanme.uitests
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: Scanme
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  Scanme:
+    build:
+      targets:
+        Scanme: all
+        ScanmeUITests: [test]
+    test:
+      targets:
+        - ScanmeUITests

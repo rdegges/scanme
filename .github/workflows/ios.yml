@@ -1,15 +1,17 @@
 name: iOS CI
 
-# Scoped to ios/** only (NOT the workflow's own path), so it runs on the iOS branch where
-# ScanmeKit lives and not on backend-only PRs where the package isn't present.
+# Scoped to ios/** plus this workflow file (so CI changes self-test). It deliberately does
+# NOT match server/**, so it never runs on backend-only PRs where ScanmeKit isn't present.
 on:
   pull_request:
     paths:
       - "ios/**"
+      - ".github/workflows/ios.yml"
   push:
     branches: [main]
     paths:
       - "ios/**"
+      - ".github/workflows/ios.yml"
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -32,7 +34,116 @@ jobs:
         run: swift build
 
       # ScanmeKit is Foundation-only, so its checks run as a plain executable here without
-      # Xcode (XCTest/swift-testing are Xcode-only). The SwiftUI app target is built/QA'd
-      # separately in Xcode once it compiles (see ios/README.md).
+      # Xcode (XCTest/swift-testing are Xcode-only). The SwiftUI app target's UI tests run in
+      # the ui-tests job below.
       - name: Run checks
         run: swift run ScanmeKitChecks
+
+  ui-tests:
+    name: Scanme XCUITest
+    # Pinned to macos-26: it's the only hosted image shipping Xcode 26.x + the iOS 26 SDK the
+    # app builds against (project.yml builds against the latest installed SDK, deploys back to
+    # iOS 18). macos-15 tops out at Xcode 26.3 / iOS 26.2 SDK; macos-14 and older are deprecated
+    # and carry no Xcode 26. Note: macos-26 has no iOS 18 simulator runtime, so the UI tests run
+    # on an iOS 26.x simulator booted at the iOS 18 deployment target.
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pin Xcode explicitly so a weekly image refresh can't silently change the compiler under
+      # us. latest-stable resolves to the newest GA Xcode on the image (26.5 today).
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: latest-stable
+
+      - name: Versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      # XcodeGen is preinstalled on some images but not guaranteed; install only if missing.
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      # Scanme.xcodeproj is gitignored, so it must be generated before any xcodebuild call.
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      # Cache the resolved SwiftPM graph. ScanmeKit is path-local (no remote deps today), so
+      # this is cheap insurance keyed on the manifests.
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/project.yml', 'ios/ScanmeKit/Package.swift') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      # A connected hardware keyboard makes XCUITest text entry flaky; force the software
+      # keyboard before the simulator boots.
+      - name: Disable simulator hardware keyboard
+        run: defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+
+      # Resolve a concrete simulator UDID at runtime and boot it before xcodebuild. This is
+      # image-agnostic (survives image migrations + GitHub's 3-runtime policy), and booting
+      # first — then waiting via bootstatus — avoids running tests against a half-initialized
+      # device, the single biggest XCUITest stabilizer on cold runners. Verified locally.
+      - name: Boot iOS simulator
+        run: |
+          set -euo pipefail
+          UDID="$(xcrun simctl list -j devices booted \
+            | jq -r '[.devices[][] | select(.state=="Booted" and (.name|test("^iPhone")))][0].udid // empty')"
+          if [ -z "$UDID" ]; then
+            UDID="$(xcrun simctl list -j devices available | jq -r '
+              [ .devices | to_entries[]
+                | select(.key | test("SimRuntime.iOS-"))
+                | (.key | capture("iOS-(?<v>[0-9-]+)$").v | gsub("-";".")) as $os
+                | .value[]
+                | select((.isAvailable==true) and (.name|test("^iPhone [0-9]+( Pro| Plus| Pro Max| Air| mini)?$")))
+                | { udid: .udid,
+                    os:   ($os | split(".") | map(tonumber)),
+                    plain:(if (.name|test("^iPhone [0-9]+$")) then 1 else 0 end),
+                    num:  (.name | capture("iPhone (?<n>[0-9]+)").n | tonumber) } ]
+              | sort_by(.os, .plain, .num)
+              | last.udid // empty')"
+          fi
+          if [ -z "$UDID" ]; then
+            echo "::error::No available iPhone simulator found"; xcrun simctl list devices available; exit 1
+          fi
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b
+          echo "DEST_ID=$UDID" >> "$GITHUB_ENV"
+          echo "Selected simulator UDID: $UDID"
+
+      # The app reads launch-env UITEST=1 to bypass auth; XCUIApplication sets it from inside
+      # the test, so nothing extra is needed here. CODE_SIGNING_ALLOWED=NO because Sign in with
+      # Apple needs a real team CI lacks — fine for a simulator build. NSUnbufferedIO streams
+      # logs; -retry-tests-on-failure absorbs single-shot XCUITest flakes.
+      - name: Run XCUITests
+        run: |
+          set -o pipefail
+          env NSUnbufferedIO=YES xcodebuild test \
+            -project ios/Scanme.xcodeproj \
+            -scheme Scanme \
+            -destination "id=$DEST_ID" \
+            -resultBundlePath "TestResults-${GITHUB_RUN_ATTEMPT}.xcresult" \
+            -retry-tests-on-failure -test-iterations 3 \
+            CODE_SIGNING_ALLOWED=NO
+
+      # Upload the .xcresult only on failure so broken/flaky runs are diagnosable (logs,
+      # screenshots, per-test timing) without bloating green-run storage.
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcresult-${{ github.run_id }}-${{ github.run_attempt }}
+          path: TestResults-*.xcresult
+          if-no-files-found: ignore
+          retention-days: 7

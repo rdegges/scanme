@@ -1,0 +1,129 @@
+import ScanmeKit
+import SwiftData
+import SwiftUI
+
+/// Manual lead-entry form (BUILD_PLAN §10). Scanner-first and fully offline: Save inserts a
+/// `LeadRecord`, persists, and dismisses *immediately* — no network on the save path. The
+/// SyncService drains the record afterward (idempotent via `clientUUID`). A clean on-device
+/// design pass happens later.
+struct CaptureView: View {
+    let eventID: UUID
+
+    @Environment(\.modelContext) private var context
+    @Environment(SyncService.self) private var sync
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var model = CaptureModel()
+    @FocusState private var firstNameFocused: Bool
+
+    // Pushed onto the event's navigation stack, so it must not wrap itself in another
+    // `NavigationStack` — a nested stack breaks the parent's push (it pops to the root).
+    var body: some View {
+        Form {
+            Section("Lead") {
+                TextField("First name", text: $model.firstName)
+                    .textContentType(.givenName)
+                    .focused($firstNameFocused)
+                    .accessibilityIdentifier("capture.firstName")
+                TextField("Last name", text: $model.lastName)
+                    .textContentType(.familyName)
+                    .accessibilityIdentifier("capture.lastName")
+                TextField("Company", text: $model.company)
+                    .textContentType(.organizationName)
+                    .accessibilityIdentifier("capture.company")
+                TextField("Job title", text: $model.jobTitle)
+                    .textContentType(.jobTitle)
+            }
+
+            Section("Contact") {
+                TextField("Email", text: $model.email)
+                    .textContentType(.emailAddress)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("capture.email")
+                TextField("Phone", text: $model.phone)
+                    .textContentType(.telephoneNumber)
+                    .keyboardType(.phonePad)
+                TextField("Country", text: $model.country)
+                    .textContentType(.countryName)
+            }
+
+            Section("Notes") {
+                TextField("Notes", text: $model.notes, axis: .vertical)
+                    .lineLimit(3...6)
+            }
+
+            Section {
+                hotLeadToggle
+                Toggle("Attendee opted in", isOn: $model.optedIn)
+                    .tint(Theme.Palette.accent)
+            } footer: {
+                Text("Consent recorded with the lead. The form saves offline and syncs automatically.")
+                    .font(Theme.Typography.caption)
+            }
+        }
+        .navigationTitle("New lead")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            saveBar
+        }
+        .onAppear { firstNameFocused = true }
+    }
+
+    // One-tap hot-lead flame. Distinct hot tint, never the brand accent.
+    private var hotLeadToggle: some View {
+        Button {
+            model.hot.toggle()
+        } label: {
+            HStack(spacing: Theme.Spacing.md) {
+                Image(systemName: model.hot ? "flame.fill" : "flame")
+                    .font(.title3)
+                    .foregroundStyle(Theme.Palette.hot)
+                Text("Hot lead")
+                    .font(Theme.Typography.body)
+                    .foregroundStyle(.primary)
+                Spacer()
+                if model.hot {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Theme.Palette.hot)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("capture.hot")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Hot lead")
+        .accessibilityValue(model.hot ? "On" : "Off")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var saveBar: some View {
+        VStack(spacing: Theme.Spacing.xs) {
+            Button("Save lead", action: save)
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(!model.hasContent)
+                .accessibilityIdentifier("capture.save")
+            Text("Saves offline — capture the next lead right away.")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(Theme.Spacing.md)
+        .background(.bar)
+    }
+
+    /// Offline-first: insert + persist + dismiss synchronously, then sync in the background.
+    private func save() {
+        let record = model.makeRecord(eventID: eventID)
+        context.insert(record)
+        try? context.save()
+        dismiss()
+        Task { await sync.sync(record) }
+    }
+}

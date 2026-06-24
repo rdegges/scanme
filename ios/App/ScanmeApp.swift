@@ -1,0 +1,68 @@
+import ScanmeKit
+import SwiftData
+import SwiftUI
+
+@main
+struct ScanmeApp: App {
+    @State private var env: AppEnvironment
+    @State private var sync: SyncService
+    private let container: ModelContainer
+
+    init() {
+        let env = AppEnvironment()
+        let container: ModelContainer
+        do {
+            // UI-test runs use an ephemeral store so each launch starts with an empty
+            // capture queue and nothing leaks between runs or onto the developer's disk.
+            let config = ModelConfiguration(isStoredInMemoryOnly: env.isUITest)
+            container = try ModelContainer(for: LeadRecord.self, configurations: config)
+        } catch {
+            fatalError("Failed to create SwiftData container: \(error)")
+        }
+        self.container = container
+        _env = State(initialValue: env)
+        _sync = State(initialValue: SyncService(api: env.api, context: container.mainContext))
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(env)
+                .environment(sync)
+                .modelContainer(container)
+        }
+    }
+}
+
+/// Top-level routing (BUILD_PLAN §6.3): sign in → (if no org) create/join an org → events home.
+struct RootView: View {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(SyncService.self) private var sync
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var didBootstrap = false
+
+    var body: some View {
+        Group {
+            if !env.session.isSignedIn {
+                SignInView()
+            } else if !env.session.hasActiveTenant {
+                OrgSetupView()
+            } else {
+                EventsView()
+            }
+        }
+        .animation(.default, value: env.session.isSignedIn)
+        .animation(.default, value: env.session.hasActiveTenant)
+        .task {
+            guard !didBootstrap else { return }
+            didBootstrap = true
+            await env.bootstrap()
+            await sync.syncPending()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await sync.syncPending() }
+            }
+        }
+    }
+}

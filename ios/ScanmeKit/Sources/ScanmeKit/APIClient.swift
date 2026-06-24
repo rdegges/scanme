@@ -1,0 +1,209 @@
+import Foundation
+
+public struct APIError: Error, Equatable, Sendable {
+    public let status: Int
+    public let message: String
+
+    public init(status: Int, message: String) {
+        self.status = status
+        self.message = message
+    }
+}
+
+public enum HTTPMethod: String, Sendable {
+    case get = "GET"
+    case post = "POST"
+    case patch = "PATCH"
+    case delete = "DELETE"
+}
+
+/// Client for the scanme `/v1` API (BUILD_PLAN §19). Foundation/URLSession only, so it
+/// builds and unit-tests on macOS and links unchanged into the iOS app.
+public final class APIClient: Sendable {
+    public let baseURL: URL
+    private let session: URLSession
+    private let tokens: TokenStoring
+
+    public init(baseURL: URL, tokens: TokenStoring, session: URLSession = .shared) {
+        self.baseURL = baseURL
+        self.tokens = tokens
+        self.session = session
+    }
+
+    private static func encoder() -> JSONEncoder {
+        let e = JSONEncoder()
+        e.keyEncodingStrategy = .convertToSnakeCase
+        return e
+    }
+
+    private static func decoder() -> JSONDecoder {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }
+
+    private func makeRequest(
+        _ method: HTTPMethod,
+        _ path: String,
+        body: Data? = nil,
+        authorized: Bool,
+        idempotencyKey: String? = nil,
+        bearerOverride: String? = nil
+    ) -> URLRequest {
+        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        req.httpMethod = method.rawValue
+        if let body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        if let idempotencyKey {
+            req.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+        }
+        if let bearerOverride {
+            req.setValue("Bearer \(bearerOverride)", forHTTPHeaderField: "Authorization")
+        } else if authorized, let token = tokens.accessToken {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        return req
+    }
+
+    private func perform<T: Decodable>(_ req: URLRequest, as: T.Type) async throws -> T {
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError(status: -1, message: "no HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let detail = (try? Self.decoder().decode([String: String].self, from: data))?["detail"]
+            throw APIError(status: http.statusCode, message: detail ?? "request failed")
+        }
+        if T.self == EmptyResponse.self {
+            return EmptyResponse() as! T  // swiftlint:disable:this force_cast
+        }
+        return try Self.decoder().decode(T.self, from: data)
+    }
+
+    private func send<Body: Encodable, T: Decodable>(
+        _ method: HTTPMethod,
+        _ path: String,
+        body: Body,
+        as: T.Type,
+        authorized: Bool = true,
+        idempotencyKey: String? = nil,
+        bearerOverride: String? = nil
+    ) async throws -> T {
+        let data = try Self.encoder().encode(body)
+        let req = makeRequest(
+            method, path, body: data, authorized: authorized,
+            idempotencyKey: idempotencyKey, bearerOverride: bearerOverride
+        )
+        return try await perform(req, as: T.self)
+    }
+
+    private func get<T: Decodable>(_ path: String, as: T.Type) async throws -> T {
+        try await perform(makeRequest(.get, path, authorized: true), as: T.self)
+    }
+
+    // MARK: - Auth
+    public func emailStart(email: String) async throws -> EmailStartResponse {
+        try await send(.post, "v1/auth/email/start", body: ["email": email], as: EmailStartResponse.self, authorized: false)
+    }
+
+    public func emailVerify(authRequestId: UUID, code: String) async throws -> TokenResponse {
+        let body = ["auth_request_id": authRequestId.uuidString, "code": code]
+        let tokens = try await send(.post, "v1/auth/email/verify", body: body, as: TokenResponse.self, authorized: false)
+        store(tokens)
+        return tokens
+    }
+
+    public func appleAuth(identityToken: String, rawNonce: String, authorizationCode: String?) async throws -> TokenResponse {
+        struct Body: Encodable { let identityToken: String; let rawNonce: String; let authorizationCode: String? }
+        let tokens = try await send(.post, "v1/auth/apple", body: Body(identityToken: identityToken, rawNonce: rawNonce, authorizationCode: authorizationCode), as: TokenResponse.self, authorized: false)
+        store(tokens)
+        return tokens
+    }
+
+    public func refresh() async throws -> TokenResponse {
+        guard let rt = tokens.refreshToken else { throw APIError(status: 401, message: "no refresh token") }
+        let tokens = try await send(.post, "v1/auth/refresh", body: ["refresh_token": rt], as: TokenResponse.self, authorized: false)
+        store(tokens)
+        return tokens
+    }
+
+    public func me() async throws -> MeResponse { try await get("v1/me", as: MeResponse.self) }
+
+    // MARK: - Teams
+    public func createTeam(name: String) async throws -> TeamCreateResponse {
+        let resp = try await send(.post, "v1/teams", body: ["name": name], as: TeamCreateResponse.self)
+        // Adopt the tenant-scoped access token the server mints on team creation.
+        tokens.accessToken = resp.accessToken
+        return resp
+    }
+
+    // MARK: - Events
+    public func listEvents() async throws -> [EventOut] { try await get("v1/events", as: [EventOut].self) }
+
+    public func createEvent(_ event: EventCreate) async throws -> EventOut {
+        try await send(.post, "v1/events", body: event, as: EventOut.self)
+    }
+
+    public func event(_ id: UUID) async throws -> EventDetail {
+        try await get("v1/events/\(id.uuidString)", as: EventDetail.self)
+    }
+
+    public func joinEvent(_ id: UUID) async throws -> JoinResponse {
+        try await send(.post, "v1/events/\(id.uuidString)/join", body: EmptyBody(), as: JoinResponse.self)
+    }
+
+    public func addCustomField(eventId: UUID, field: CustomFieldCreate) async throws -> CustomFieldOut {
+        try await send(.post, "v1/events/\(eventId.uuidString)/custom-fields", body: field, as: CustomFieldOut.self)
+    }
+
+    // MARK: - Leads
+    public func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {
+        try await send(
+            .post, "v1/events/\(eventId.uuidString)/leads", body: lead, as: LeadOut.self,
+            idempotencyKey: lead.clientUuid.uuidString
+        )
+    }
+
+    public func listLeads(eventId: UUID) async throws -> LeadListResponse {
+        try await get("v1/events/\(eventId.uuidString)/leads", as: LeadListResponse.self)
+    }
+
+    private func store(_ t: TokenResponse) {
+        tokens.accessToken = t.accessToken
+        tokens.refreshToken = t.refreshToken
+    }
+}
+
+// MARK: - small request/response shapes
+public struct EmailStartResponse: Codable, Sendable, Equatable { public let authRequestId: UUID }
+public struct JoinResponse: Codable, Sendable, Equatable { public let eventId: UUID; public let joined: Bool }
+public struct LeadListResponse: Codable, Sendable, Equatable { public let leads: [LeadOut]; public let count: Int }
+public struct EmptyResponse: Codable, Sendable, Equatable { public init() {} }
+struct EmptyBody: Encodable {}
+
+public struct EventCreate: Codable, Sendable, Equatable {
+    public var name: String
+    public var timezone: String
+    public var startsAt: String
+    public var endsAt: String?
+    public var location: String?
+    public init(name: String, timezone: String, startsAt: String, endsAt: String? = nil, location: String? = nil) {
+        self.name = name; self.timezone = timezone; self.startsAt = startsAt; self.endsAt = endsAt; self.location = location
+    }
+}
+
+public struct CustomFieldCreate: Codable, Sendable, Equatable {
+    public var key: String
+    public var label: String
+    public var fieldType: String
+    public var options: [String]?
+    public var required: Bool
+    public var scope: String
+    public var sortOrder: Int
+    public init(key: String, label: String, fieldType: String, options: [String]? = nil, required: Bool = false, scope: String = "lead", sortOrder: Int = 0) {
+        self.key = key; self.label = label; self.fieldType = fieldType; self.options = options
+        self.required = required; self.scope = scope; self.sortOrder = sortOrder
+    }
+}
