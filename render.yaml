@@ -31,8 +31,14 @@ services:
         generateValue: true
       - key: ENVIRONMENT
         value: production
+      - key: ORGANIZATION_NAME
+        sync: false   # the one company this deployment serves
+      - key: ALLOWED_EMAIL_DOMAINS
+        sync: false   # comma-separated; restrict sign-in to the company's domain(s)
       - key: EMAIL_PROVIDER
         value: smtp
+      - key: ANTHROPIC_API_KEY
+        sync: false   # server-side Claude vision extraction; unset -> manual-review fallback
       - key: APPLE_BUNDLE_ID
         sync: false
       - key: SMTP_HOST
@@ -70,6 +76,8 @@ services:
         fromService: { type: web, name: scanme-api, envVarKey: JWT_SECRET }
       - key: ENVIRONMENT
         value: production
+      - key: ANTHROPIC_API_KEY
+        fromService: { type: web, name: scanme-api, envVarKey: ANTHROPIC_API_KEY }
       - key: S3_ENDPOINT_URL
         sync: false
       - key: S3_REGION

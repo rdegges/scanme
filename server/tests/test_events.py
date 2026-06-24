@@ -1,12 +1,13 @@
-from tests.helpers import auth, create_event, create_team, otp_login
+from tests.helpers import auth, create_event, otp_login
 
 
-async def test_create_team_event_custom_field_and_join(client):
-    # Owner creates a team and an event with a custom field.
+async def test_create_event_custom_field_and_join(client):
+    # First user owns the deployment and can create events.
     owner = await otp_login(client, "owner@snyk.io")
-    team = await create_team(client, owner["access_token"], name="Snyk")
-    owner_token = team["access_token"]
-    assert team["role"] == "owner"
+    owner_token = owner["access_token"]
+    me = (await client.get("/v1/me", headers=auth(owner_token))).json()
+    assert me["role"] == "owner"
+    assert me["org_name"]
 
     event = await create_event(client, owner_token)
     assert event["timezone"] == "America/Los_Angeles"
@@ -23,17 +24,10 @@ async def test_create_team_event_custom_field_and_join(client):
     assert r.status_code == 200
     assert [f["key"] for f in r.json()["custom_fields"]] == ["campaign_name"]
 
-    # A second user is added to the org, logs in, and joins the event.
-    r = await client.post(
-        f"/v1/teams/{team['team']['id']}/members",
-        json={"email": "rep@snyk.io", "role": "member"},
-        headers=auth(owner_token),
-    )
-    assert r.status_code == 201, r.text
-
-    rep = await otp_login(client, "rep@snyk.io")  # token now scoped to the org (first membership)
-    r = await client.get("/v1/me", headers=auth(rep["access_token"]))
-    assert r.json()["memberships"][0]["role"] == "member"
+    # A second user (a member by bootstrap) signs in and joins the event.
+    rep = await otp_login(client, "rep@snyk.io")
+    rep_me = (await client.get("/v1/me", headers=auth(rep["access_token"]))).json()
+    assert rep_me["role"] == "member"
 
     r = await client.post(f"/v1/events/{event['id']}/join", headers=auth(rep["access_token"]))
     assert r.status_code == 200, r.text
@@ -45,14 +39,8 @@ async def test_create_team_event_custom_field_and_join(client):
 
 
 async def test_member_cannot_create_event(client):
-    owner = await otp_login(client, "owner2@snyk.io")
-    team = await create_team(client, owner["access_token"], name="Acme")
-    await client.post(
-        f"/v1/teams/{team['team']['id']}/members",
-        json={"email": "lowly@acme.io", "role": "member"},
-        headers=auth(team["access_token"]),
-    )
-    member = await otp_login(client, "lowly@acme.io")
+    await otp_login(client, "owner2@snyk.io")  # first user -> owner
+    member = await otp_login(client, "lowly@acme.io")  # second user -> member
     r = await client.post(
         "/v1/events",
         json={"name": "X", "timezone": "UTC", "starts_at": "2026-05-04T09:00:00Z"},
@@ -63,10 +51,9 @@ async def test_member_cannot_create_event(client):
 
 async def test_invalid_timezone_rejected(client):
     owner = await otp_login(client, "owner3@snyk.io")
-    team = await create_team(client, owner["access_token"])
     r = await client.post(
         "/v1/events",
         json={"name": "X", "timezone": "Mars/Olympus", "starts_at": "2026-05-04T09:00:00Z"},
-        headers=auth(team["access_token"]),
+        headers=auth(owner["access_token"]),
     )
     assert r.status_code == 422

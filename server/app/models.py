@@ -1,8 +1,8 @@
-"""SQLAlchemy 2.0 models for scanme.
+"""SQLAlchemy 2.0 models for scanme (single-tenant: one deployment = one company).
 
 The initial Alembic migration (migrations/versions/0001_initial.py) is the
-authoritative schema — it owns the CHECK-enum constraints, partial-unique dedup
-index, and Row-Level Security policies. These models cover ORM mapping only.
+authoritative schema — it owns the CHECK-enum constraints and the partial-unique
+dedup index. These models cover ORM mapping only.
 """
 
 import uuid
@@ -57,7 +57,7 @@ def _created() -> Mapped[datetime]:
 
 
 # --------------------------------------------------------------------------- #
-# Identity & tenancy (no RLS — global / cross-tenant)
+# Identity (single-tenant: one deployment = one company; no teams/tenancy)
 # --------------------------------------------------------------------------- #
 class User(Base):
     __tablename__ = "app_user"
@@ -66,41 +66,19 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     full_name: Mapped[str | None] = mapped_column(String(200))
     apple_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
-    created_at: Mapped[datetime] = _created()
-
-
-class Team(Base):
-    __tablename__ = "team"
-
-    id: Mapped[uuid.UUID] = _pk()
-    name: Mapped[str] = mapped_column(String(200), nullable=False)
-    slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
-    consent_notice_version: Mapped[str] = mapped_column(String(40), default="v1", nullable=False)
-    leaderboard_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    score_weights: Mapped[dict | None] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = _created()
-
-
-class Membership(Base):
-    __tablename__ = "membership"
-    __table_args__ = (UniqueConstraint("user_id", "team_id", name="user_team"),)
-
-    id: Mapped[uuid.UUID] = _pk()
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
-    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("team.id", ondelete="CASCADE"))
+    # Role lives on the user; the first user to authenticate becomes 'owner', the rest 'member'.
     role: Mapped[str] = mapped_column(String(16), default="member", nullable=False)
     created_at: Mapped[datetime] = _created()
 
 
 # --------------------------------------------------------------------------- #
-# Auth support (no RLS)
+# Auth support
 # --------------------------------------------------------------------------- #
 class AuthRequest(Base):
     __tablename__ = "auth_request"
 
     id: Mapped[uuid.UUID] = _pk()
     email: Mapped[str] = mapped_column(String(320), nullable=False)
-    tenant_hint: Mapped[str | None] = mapped_column(String(80))
     code_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -115,7 +93,6 @@ class RefreshToken(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
     token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     device_id: Mapped[str | None] = mapped_column(String(128))
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     # set when this token has been rotated; the successor stays valid during the grace window
     rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -124,14 +101,13 @@ class RefreshToken(Base):
 
 
 # --------------------------------------------------------------------------- #
-# Tenant-scoped (RLS-enforced via app.current_tenant)
+# Domain (global to the deployment — one company)
 # --------------------------------------------------------------------------- #
 class Event(Base):
     __tablename__ = "event"
-    __table_args__ = (UniqueConstraint("tenant_id", "join_code", name="tenant_join_code"),)
+    __table_args__ = (UniqueConstraint("join_code", name="event_join_code"),)
 
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("team.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     timezone: Mapped[str] = mapped_column(String(64), nullable=False)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -155,7 +131,6 @@ class EventCustomField(Base):
     __table_args__ = (UniqueConstraint("event_id", "key", name="event_field_key"),)
 
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("team.id", ondelete="CASCADE"))
     event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("event.id", ondelete="CASCADE"))
     key: Mapped[str] = mapped_column(String(80), nullable=False)
     label: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -173,7 +148,6 @@ class EventMembership(Base):
     __table_args__ = (UniqueConstraint("event_id", "user_id", name="event_user"),)
 
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("team.id", ondelete="CASCADE"))
     event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("event.id", ondelete="CASCADE"))
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = _created()
@@ -181,10 +155,9 @@ class EventMembership(Base):
 
 class Lead(Base):
     __tablename__ = "lead"
-    __table_args__ = (UniqueConstraint("tenant_id", "client_uuid", name="tenant_client_uuid"),)
+    __table_args__ = (UniqueConstraint("client_uuid", name="lead_client_uuid"),)
 
     id: Mapped[uuid.UUID] = _pk()  # == server_lead_id
-    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("team.id", ondelete="CASCADE"))
     event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("event.id", ondelete="CASCADE"))
     captured_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
     client_uuid: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
@@ -238,7 +211,6 @@ class LeadCustomValue(Base):
     __table_args__ = (UniqueConstraint("lead_id", "event_custom_field_id", name="lead_field"),)
 
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("team.id", ondelete="CASCADE"))
     lead_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lead.id", ondelete="CASCADE"))
     event_custom_field_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     key: Mapped[str] = mapped_column(String(80), nullable=False)
@@ -250,7 +222,6 @@ class ExtractionJob(Base):
     __tablename__ = "extraction_job"
 
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("team.id", ondelete="CASCADE"))
     lead_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lead.id", ondelete="CASCADE"))
     image_object_key: Mapped[str] = mapped_column(String(300), nullable=False)
     state: Mapped[str] = mapped_column(String(12), default="queued", nullable=False)
@@ -266,25 +237,12 @@ class SyncReceipt(Base):
     """Backs transport idempotency: idempotency_keys table."""
 
     __tablename__ = "idempotency_key"
-    __table_args__ = (UniqueConstraint("tenant_id", "key", name="tenant_key"),)
+    __table_args__ = (UniqueConstraint("key", name="idempotency_key_key"),)
 
     id: Mapped[uuid.UUID] = _pk()
-    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("team.id", ondelete="CASCADE"))
     key: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     response_status: Mapped[int | None] = mapped_column(Integer)
     response_body: Mapped[dict | None] = mapped_column(JSONB)
     in_flight: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = _created()
-
-
-# Tables that carry tenant_id and must enforce Row-Level Security.
-TENANT_SCOPED_TABLES = (
-    "event",
-    "event_custom_field",
-    "event_membership",
-    "lead",
-    "lead_custom_value",
-    "extraction_job",
-    "idempotency_key",
-)

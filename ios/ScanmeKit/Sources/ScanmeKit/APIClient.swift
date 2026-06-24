@@ -131,14 +131,6 @@ public final class APIClient: Sendable {
 
     public func me() async throws -> MeResponse { try await get("v1/me", as: MeResponse.self) }
 
-    // MARK: - Teams
-    public func createTeam(name: String) async throws -> TeamCreateResponse {
-        let resp = try await send(.post, "v1/teams", body: ["name": name], as: TeamCreateResponse.self)
-        // Adopt the tenant-scoped access token the server mints on team creation.
-        tokens.accessToken = resp.accessToken
-        return resp
-    }
-
     // MARK: - Events
     public func listEvents() async throws -> [EventOut] { try await get("v1/events", as: [EventOut].self) }
 

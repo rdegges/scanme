@@ -20,13 +20,6 @@ async def otp_login(client, email: str) -> dict:
     return r.json()
 
 
-async def create_team(client, access_token: str, name: str = "Acme") -> dict:
-    """Create a team; returns {team, role, access_token (tenant-scoped), expires_in}."""
-    r = await client.post("/v1/teams", json={"name": name}, headers=auth(access_token))
-    assert r.status_code == 201, r.text
-    return r.json()
-
-
 async def create_event(client, token: str, name: str = "RSAC 2026") -> dict:
     r = await client.post(
         "/v1/events",

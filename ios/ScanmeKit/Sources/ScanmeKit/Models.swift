@@ -11,33 +11,12 @@ public struct TokenResponse: Codable, Sendable, Equatable {
     public let expiresIn: Int
 }
 
-public struct MembershipOut: Codable, Sendable, Equatable {
-    public let teamId: UUID
-    public let name: String
-    public let slug: String
-    public let role: String
-}
-
 public struct MeResponse: Codable, Sendable, Equatable {
     public let id: UUID
     public let email: String
     public let fullName: String?
-    public let activeTenantId: UUID?
-    public let memberships: [MembershipOut]
-}
-
-public struct TeamOut: Codable, Sendable, Equatable {
-    public let id: UUID
-    public let name: String
-    public let slug: String
-    public let leaderboardEnabled: Bool
-}
-
-public struct TeamCreateResponse: Codable, Sendable, Equatable {
-    public let team: TeamOut
     public let role: String
-    public let accessToken: String
-    public let expiresIn: Int
+    public let orgName: String
 }
 
 public struct CustomFieldOut: Codable, Sendable, Equatable, Identifiable {

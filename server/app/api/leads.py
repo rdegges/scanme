@@ -1,18 +1,48 @@
 import hashlib
+import logging
 import uuid
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
-from app.deps import CurrentUser, get_tenant_db, require_tenant
-from app.models import Event, Lead, LeadCustomValue, SyncReceipt
-from app.schemas import LeadCreate, LeadListResponse, LeadOut, LeadPatch
+from app.database import get_db
+from app.deps import CurrentUser, get_current_user
+from app.models import Event, ExtractionJob, Lead, LeadCustomValue, SyncReceipt
+from app.schemas import (
+    ExtractionStatusOut,
+    LeadCreate,
+    LeadListResponse,
+    LeadOut,
+    LeadPatch,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["leads"])
+
+
+async def _enqueue_extraction(request: Request, enqueue: dict | None) -> None:
+    """Best-effort enqueue of the vision-extraction job. The ExtractionJob row is the durable
+    record; if the ARQ pool is absent (tests) or Redis is down, the row persists for a later
+    sweep/retry rather than losing the work."""
+    if enqueue is None:
+        return
+    pool = getattr(request.app.state, "arq_pool", None)
+    if pool is None:
+        return
+    try:
+        await pool.enqueue_job(
+            "extract_vision",
+            job_id=enqueue["job_id"],
+            lead_id=enqueue["lead_id"],
+            object_key=enqueue["object_key"],
+        )
+    except Exception:  # noqa: BLE001 — durable job row remains; enqueue is best-effort
+        logger.warning("failed to enqueue extraction job %s", enqueue.get("job_id"))
 
 
 def _scorable(email, first_name, last_name, full_name_raw, company) -> bool:
@@ -33,22 +63,17 @@ async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
 
 async def _create_lead_with_dedup(
     db: AsyncSession, event: Event, user: CurrentUser, body: LeadCreate
-) -> tuple[int, dict]:
+) -> tuple[int, dict, dict | None]:
     email = str(body.email).lower() if body.email else None
-
-    # An object_key must have been minted for this tenant (presign namespaces by tenant),
-    # so a client can't attach a guessed/leaked key pointing at another tenant's object.
-    if body.image_object_key and not body.image_object_key.startswith(f"{event.tenant_id}/"):
-        raise HTTPException(422, "image_object_key does not belong to this tenant")
 
     # Transport/idempotent dedup backstop: same capture replayed.
     existing = (
         await db.execute(select(Lead).where(Lead.client_uuid == body.client_uuid))
     ).scalar_one_or_none()
     if existing is not None:
-        return status.HTTP_200_OK, _lead_out(existing)
+        return status.HTTP_200_OK, _lead_out(existing), None
 
-    # Business dedup: one primary lead per (tenant, event, email).
+    # Business dedup: one primary lead per (event, email).
     if email:
         prim = (
             await db.execute(
@@ -60,7 +85,7 @@ async def _create_lead_with_dedup(
             )
         ).scalar_one_or_none()
         if prim is not None:
-            return status.HTTP_200_OK, _lead_out(prim)
+            return status.HTTP_200_OK, _lead_out(prim), None
 
     if body.opted_in:
         consent_basis, consent_method = "consent", "explicit_toggle"
@@ -68,7 +93,6 @@ async def _create_lead_with_dedup(
         consent_basis, consent_method = (body.consent_basis or event.consent_basis), "event_default"
 
     values = {
-        "tenant_id": event.tenant_id,
         "event_id": event.id,
         "captured_by": user.id,
         "client_uuid": body.client_uuid,
@@ -98,9 +122,9 @@ async def _create_lead_with_dedup(
         "captured_at": body.captured_at,
         "synced_at": now(),
     }
-    # Insert-or-skip across BOTH unique constraints (per-tenant client_uuid + the email-primary
-    # partial index) in a single statement. No savepoint and no in-transaction exception
-    # recovery (which is fragile under asyncpg — a failed flush poisons the outer transaction).
+    # Insert-or-skip across BOTH unique constraints (client_uuid + the email-primary partial
+    # index) in a single statement. No savepoint and no in-transaction exception recovery
+    # (which is fragile under asyncpg — a failed flush poisons the outer transaction).
     stmt = pg_insert(Lead).values(**values).on_conflict_do_nothing().returning(Lead.id)
     new_id = (await db.execute(stmt)).scalar_one_or_none()
 
@@ -121,65 +145,81 @@ async def _create_lead_with_dedup(
             ).scalar_one_or_none()
         if winner is None:
             raise HTTPException(status.HTTP_409_CONFLICT, "duplicate lead")
-        return status.HTTP_200_OK, _lead_out(winner)
+        return status.HTTP_200_OK, _lead_out(winner), None
 
     for cv in body.custom_values:
         db.add(
             LeadCustomValue(
-                tenant_id=event.tenant_id,
                 lead_id=new_id,
                 event_custom_field_id=cv.field_id,
                 key=cv.key,
                 value=cv.value,
             )
         )
+    # A photo/QR capture carries an image_object_key — record a durable ExtractionJob and
+    # hand the caller an enqueue descriptor (extraction runs async, decoupled from ingest).
+    job = None
+    if body.image_object_key:
+        job = ExtractionJob(
+            lead_id=new_id,
+            image_object_key=body.image_object_key,
+            state="queued",
+        )
+        db.add(job)
     await db.flush()
+    enqueue = (
+        {
+            "job_id": job.id,
+            "lead_id": new_id,
+            "object_key": body.image_object_key,
+        }
+        if job is not None
+        else None
+    )
     lead = (await db.execute(select(Lead).where(Lead.id == new_id))).scalar_one()
-    return status.HTTP_201_CREATED, _lead_out(lead)
+    return status.HTTP_201_CREATED, _lead_out(lead), enqueue
 
 
 async def ingest_lead(
     db: AsyncSession, event: Event, user: CurrentUser, body: LeadCreate, idem_key: uuid.UUID
-) -> tuple[int, dict]:
+) -> tuple[int, dict, dict | None]:
     req_hash = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
     ins = (
         pg_insert(SyncReceipt)
-        .values(tenant_id=event.tenant_id, key=idem_key, request_hash=req_hash, in_flight=True)
-        .on_conflict_do_nothing(index_elements=["tenant_id", "key"])
+        .values(key=idem_key, request_hash=req_hash, in_flight=True)
+        .on_conflict_do_nothing(index_elements=["key"])
         .returning(SyncReceipt.id)
     )
     receipt_id = (await db.execute(ins)).scalar_one_or_none()
 
     if receipt_id is None:
         existing = (
-            await db.execute(
-                select(SyncReceipt).where(
-                    SyncReceipt.tenant_id == event.tenant_id, SyncReceipt.key == idem_key
-                )
-            )
+            await db.execute(select(SyncReceipt).where(SyncReceipt.key == idem_key))
         ).scalar_one()
         if existing.request_hash != req_hash:
             raise HTTPException(422, "idempotency key reused with a different body")
         if existing.in_flight:
             raise HTTPException(status.HTTP_409_CONFLICT, "request already in flight")
-        return existing.response_status, existing.response_body
+        # Replay: the first call already created + enqueued any job; don't re-enqueue.
+        return existing.response_status, existing.response_body, None
 
-    status_code, out = await _create_lead_with_dedup(db, event, user, body)
+    status_code, out, enqueue = await _create_lead_with_dedup(db, event, user, body)
     await db.execute(
         update(SyncReceipt)
         .where(SyncReceipt.id == receipt_id)
         .values(in_flight=False, response_status=status_code, response_body=out)
     )
-    return status_code, out
+    return status_code, out, enqueue
 
 
 @router.post("/events/{event_id}/leads")
 async def ingest(
     event_id: uuid.UUID,
     body: LeadCreate,
+    request: Request,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    user: CurrentUser = Depends(require_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     if not idempotency_key:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Idempotency-Key header required")
@@ -188,7 +228,8 @@ async def ingest(
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Idempotency-Key must be a UUID") from exc
     event = await _get_event(db, event_id)
-    status_code, out = await ingest_lead(db, event, user, body, key)
+    status_code, out, enqueue = await ingest_lead(db, event, user, body, key)
+    await _enqueue_extraction(request, enqueue)
     return JSONResponse(status_code=status_code, content=out)
 
 
@@ -196,14 +237,16 @@ async def ingest(
 async def ingest_batch(
     event_id: uuid.UUID,
     items: list[LeadCreate],
-    user: CurrentUser = Depends(require_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     event = await _get_event(db, event_id)
     results = []
     for item in items:
         # client_uuid is the per-item idempotency key for an offline flush (§18).
-        status_code, out = await ingest_lead(db, event, user, item, item.client_uuid)
+        status_code, out, enqueue = await ingest_lead(db, event, user, item, item.client_uuid)
+        await _enqueue_extraction(request, enqueue)
         results.append({"status": status_code, "lead": out})
     return {"results": results}
 
@@ -212,8 +255,8 @@ async def ingest_batch(
 async def list_leads(
     event_id: uuid.UUID,
     needs_review: bool | None = None,
-    user: CurrentUser = Depends(require_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     await _get_event(db, event_id)
     q = select(Lead).where(Lead.event_id == event_id)
@@ -238,8 +281,8 @@ async def _load_lead_for_write(db: AsyncSession, lead_id: uuid.UUID, user: Curre
 @router.get("/leads/{lead_id}", response_model=LeadOut)
 async def get_lead(
     lead_id: uuid.UUID,
-    user: CurrentUser = Depends(require_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
     if lead is None:
@@ -247,12 +290,44 @@ async def get_lead(
     return LeadOut.model_validate(lead)
 
 
+@router.get("/leads/{lead_id}/extraction", response_model=ExtractionStatusOut)
+async def get_extraction_status(
+    lead_id: uuid.UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Poll the lead's extraction status — the lead's own state/confidence plus the latest
+    ExtractionJob's progress (clients poll this after capture until it leaves 'pending')."""
+    lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
+    if lead is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "lead not found")
+    job = (
+        await db.execute(
+            select(ExtractionJob)
+            .where(ExtractionJob.lead_id == lead_id)
+            .order_by(ExtractionJob.created_at.desc())
+        )
+    ).scalars().first()
+    return ExtractionStatusOut(
+        lead_id=lead_id,
+        job_id=job.id if job else None,
+        extraction_state=lead.extraction_state,
+        needs_review=lead.needs_review,
+        overall_confidence=lead.overall_confidence,
+        per_field_confidence=lead.per_field_confidence,
+        job_state=job.state if job else None,
+        model_used=job.model_used if job else None,
+        attempts=job.attempts if job else 0,
+        error=job.error if job else None,
+    )
+
+
 @router.patch("/leads/{lead_id}", response_model=LeadOut)
 async def patch_lead(
     lead_id: uuid.UUID,
     body: LeadPatch,
-    user: CurrentUser = Depends(require_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     lead = await _load_lead_for_write(db, lead_id, user)
     data = body.model_dump(exclude_unset=True)
@@ -269,7 +344,6 @@ async def patch_lead(
         for cv in custom_values:
             db.add(
                 LeadCustomValue(
-                    tenant_id=lead.tenant_id,
                     lead_id=lead.id,
                     event_custom_field_id=cv["field_id"],
                     key=cv["key"],
@@ -284,8 +358,8 @@ async def patch_lead(
 @router.delete("/leads/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_lead(
     lead_id: uuid.UUID,
-    user: CurrentUser = Depends(require_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     lead = await _load_lead_for_write(db, lead_id, user)
     await db.delete(lead)

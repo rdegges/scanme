@@ -1,6 +1,6 @@
 import uuid
 
-from tests.helpers import auth, create_event, create_team, otp_login
+from tests.helpers import auth, create_event, otp_login
 
 
 def _lead_body(**over):
@@ -17,19 +17,11 @@ def _lead_body(**over):
 
 
 async def test_only_capturer_or_admin_can_edit_lead(client):
-    owner = await otp_login(client, "owner@snyk.io")
-    team = await create_team(client, owner["access_token"], name="Snyk")
-    owner_token = team["access_token"]
-    team_id = team["team"]["id"]
+    owner = await otp_login(client, "owner@snyk.io")  # first user -> owner
+    owner_token = owner["access_token"]
     event = await create_event(client, owner_token)
 
-    # Add two members, B (the capturer) and C (a bystander).
-    for em in ("b@snyk.io", "c@snyk.io"):
-        await client.post(
-            f"/v1/teams/{team_id}/members",
-            json={"email": em, "role": "member"},
-            headers=auth(owner_token),
-        )
+    # B (the capturer) and C (a bystander) are members by bootstrap.
     b = await otp_login(client, "b@snyk.io")
     c = await otp_login(client, "c@snyk.io")
 

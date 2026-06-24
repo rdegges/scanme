@@ -39,7 +39,7 @@ jobs:
           --health-retries 20
 
     env:
-      # App connects as the NON-superuser role so RLS applies (mirrors Docker/Render);
+      # App connects as a least-privilege non-superuser role (mirrors Docker/Render);
       # migrations + test-DB creation use the superuser via ADMIN_DATABASE_URL.
       DATABASE_URL: postgresql+asyncpg://scanme_app:scanme_app@localhost:5432/scanme
       ADMIN_DATABASE_URL: postgresql+asyncpg://scanme:scanme@localhost:5432/scanme

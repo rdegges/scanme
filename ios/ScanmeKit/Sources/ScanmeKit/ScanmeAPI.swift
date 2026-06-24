@@ -9,7 +9,6 @@ public protocol ScanmeAPI: Sendable {
     func appleAuth(identityToken: String, rawNonce: String, authorizationCode: String?) async throws -> TokenResponse
     func refresh() async throws -> TokenResponse
     func me() async throws -> MeResponse
-    func createTeam(name: String) async throws -> TeamCreateResponse
     func listEvents() async throws -> [EventOut]
     func createEvent(_ event: EventCreate) async throws -> EventOut
     func event(_ id: UUID) async throws -> EventDetail
@@ -24,7 +23,6 @@ extension APIClient: ScanmeAPI {}
 /// In-memory ScanmeAPI for UI tests and previews. Deterministic, no network, no auth.
 /// Lives in ScanmeKit so it can build DTOs via their internal initializers.
 public actor FakeAPI: ScanmeAPI {
-    public let tenantId = UUID()
     public let userId = UUID()
     private var events: [EventOut] = []
     private var leadsByEvent: [UUID: [LeadOut]] = [:]
@@ -34,11 +32,7 @@ public actor FakeAPI: ScanmeAPI {
     /// The seeded session the app installs in UI-test mode (auth bypassed). Nonisolated so the
     /// app's synchronous init can read it without awaiting the actor (uses only immutable lets).
     public nonisolated func seededMe() -> MeResponse {
-        MeResponse(
-            id: userId, email: "qa@scanme.app", fullName: "QA Rep",
-            activeTenantId: tenantId,
-            memberships: [MembershipOut(teamId: tenantId, name: "Snyk QA", slug: "snyk-qa", role: "owner")]
-        )
+        MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: "owner", orgName: "Snyk QA")
     }
 
     public func me() async throws -> MeResponse { seededMe() }
@@ -57,13 +51,6 @@ public actor FakeAPI: ScanmeAPI {
 
     public func refresh() async throws -> TokenResponse {
         TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
-    }
-
-    public func createTeam(name: String) async throws -> TeamCreateResponse {
-        TeamCreateResponse(
-            team: TeamOut(id: tenantId, name: name, slug: "snyk-qa", leaderboardEnabled: true),
-            role: "owner", accessToken: "uitest", expiresIn: 900
-        )
     }
 
     public func listEvents() async throws -> [EventOut] { events }

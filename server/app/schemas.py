@@ -12,7 +12,6 @@ class ORMModel(BaseModel):
 # --- auth ---
 class EmailStartRequest(BaseModel):
     email: EmailStr
-    tenant_hint: str | None = None
 
 
 class EmailStartResponse(BaseModel):
@@ -49,50 +48,12 @@ class TokenResponse(BaseModel):
     expires_in: int
 
 
-class MembershipOut(BaseModel):
-    team_id: uuid.UUID
-    name: str
-    slug: str
-    role: str
-
-
 class MeResponse(BaseModel):
     id: uuid.UUID
     email: str
     full_name: str | None
-    active_tenant_id: uuid.UUID | None
-    memberships: list[MembershipOut]
-
-
-# --- teams ---
-class TeamCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
-
-
-class TeamOut(ORMModel):
-    id: uuid.UUID
-    name: str
-    slug: str
-    leaderboard_enabled: bool
-
-
-class TeamCreateResponse(BaseModel):
-    team: TeamOut
     role: str
-    # fresh access token scoped to the new tenant so the client can act immediately
-    access_token: str
-    expires_in: int
-
-
-class TeamUpdate(BaseModel):
-    name: str | None = None
-    leaderboard_enabled: bool | None = None
-    score_weights: dict[str, float] | None = None
-
-
-class MemberAdd(BaseModel):
-    email: EmailStr
-    role: str = "member"
+    org_name: str
 
 
 # --- events ---
@@ -240,3 +201,16 @@ class LeadOut(ORMModel):
 class LeadListResponse(BaseModel):
     leads: list[LeadOut]
     count: int
+
+
+class ExtractionStatusOut(BaseModel):
+    lead_id: uuid.UUID
+    job_id: uuid.UUID | None = None
+    extraction_state: str | None = None
+    needs_review: bool = False
+    overall_confidence: float | None = None
+    per_field_confidence: dict[str, float] | None = None
+    job_state: str | None = None
+    model_used: str | None = None
+    attempts: int = 0
+    error: str | None = None

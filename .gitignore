@@ -18,6 +18,8 @@ fastlane/test_output/
 # ---- Python (FastAPI backend) ----
 __pycache__/
 *.py[cod]
+# Deps resolve fresh at build time (uv sync, no pinned lock) to track latest versions.
+uv.lock
 .venv/
 venv/
 .env

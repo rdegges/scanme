@@ -1,9 +1,8 @@
 import asyncio
-import uuid
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -12,7 +11,7 @@ from app.core.apple import AppleAuthError, verify_identity_token
 from app.core.email import get_email_provider
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
-from app.models import AuthRequest, Membership, RefreshToken, User
+from app.models import AuthRequest, RefreshToken, User
 from app.schemas import (
     AppleAuthRequest,
     EmailStartRequest,
@@ -26,47 +25,14 @@ from app.schemas import (
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-async def _active_membership(
-    db: AsyncSession, user_id: uuid.UUID
-) -> tuple[uuid.UUID | None, str | None]:
-    row = (
-        await db.execute(
-            select(Membership)
-            .where(Membership.user_id == user_id)
-            .order_by(Membership.created_at.asc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    return (row.team_id, row.role) if row else (None, None)
-
-
-async def _role_for_tenant(
-    db: AsyncSession, user_id: uuid.UUID, tenant_id: uuid.UUID
-) -> str | None:
-    return (
-        await db.execute(
-            select(Membership.role).where(
-                Membership.user_id == user_id, Membership.team_id == tenant_id
-            )
-        )
-    ).scalar_one_or_none()
-
-
-async def issue_tokens(
-    db: AsyncSession,
-    user: User,
-    tenant_id: uuid.UUID | None,
-    role: str | None,
-    device_id: str | None,
-) -> TokenResponse:
-    access, expires_in = security.mint_access_token(user.id, tenant_id, role)
+async def issue_tokens(db: AsyncSession, user: User, device_id: str | None) -> TokenResponse:
+    access, expires_in = security.mint_access_token(user.id, user.role)
     raw_refresh = security.generate_refresh_token()
     db.add(
         RefreshToken(
             user_id=user.id,
             token_hash=security.hash_token(raw_refresh),
             device_id=device_id,
-            tenant_id=tenant_id,
             expires_at=security.now() + timedelta(seconds=settings.refresh_token_ttl_seconds),
         )
     )
@@ -74,12 +40,31 @@ async def issue_tokens(
     return TokenResponse(access_token=access, refresh_token=raw_refresh, expires_in=expires_in)
 
 
+def _email_allowed(email: str) -> bool:
+    """Gate sign-in to the company's email domain(s). Empty allowlist = open."""
+    domains = [d.strip().lower() for d in settings.allowed_email_domains.split(",") if d.strip()]
+    if not domains:
+        return True
+    return email.lower().rsplit("@", 1)[-1] in domains
+
+
+async def _new_user_role(db: AsyncSession) -> str:
+    """First user to authenticate owns the deployment; everyone after is a member.
+
+    An xact-scoped advisory lock serializes concurrent first-signups so exactly one user can
+    win the owner bootstrap (the lock is held until this request's transaction commits)."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(7723391)"))
+    count = (await db.execute(select(func.count()).select_from(User))).scalar_one()
+    return "owner" if count == 0 else "member"
+
+
 @router.post("/email/start", response_model=EmailStartResponse)
 async def email_start(body: EmailStartRequest, db: AsyncSession = Depends(get_db)):
+    if not _email_allowed(str(body.email)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "this email domain is not permitted")
     code = security.generate_otp()
     req = AuthRequest(
         email=str(body.email).lower(),
-        tenant_hint=body.tenant_hint,
         code_hash=security.hash_otp(code),
         expires_at=security.now() + timedelta(seconds=settings.otp_ttl_seconds),
     )
@@ -112,14 +97,17 @@ async def email_verify(body: EmailVerifyRequest, db: AsyncSession = Depends(get_
 
     req.consumed_at = security.now()
     email = req.email.lower()
+    # Defense in depth: re-check the allowlist at verify (the policy may have tightened after
+    # this OTP was issued). email_start already gates, so this only matters for that window.
+    if not _email_allowed(email):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "this email domain is not permitted")
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if user is None:
-        user = User(email=email, full_name=email.split("@")[0])
+        user = User(email=email, full_name=email.split("@")[0], role=await _new_user_role(db))
         db.add(user)
         await db.flush()
 
-    tenant_id, role = await _active_membership(db, user.id)
-    return await issue_tokens(db, user, tenant_id, role, body.device_id)
+    return await issue_tokens(db, user, body.device_id)
 
 
 @router.post("/apple", response_model=TokenResponse)
@@ -139,6 +127,9 @@ async def apple_auth(body: AppleAuthRequest, db: AsyncSession = Depends(get_db))
         email = None
     full_name = claims.get("name")
 
+    if email and not _email_allowed(email):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "this email domain is not permitted")
+
     user = (await db.execute(select(User).where(User.apple_sub == apple_sub))).scalar_one_or_none()
     if user is None and email:
         user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
@@ -148,7 +139,12 @@ async def apple_auth(body: AppleAuthRequest, db: AsyncSession = Depends(get_db))
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "first Apple sign-in must include email"
             )
-        user = User(email=email, apple_sub=apple_sub, full_name=full_name or email.split("@")[0])
+        user = User(
+            email=email,
+            apple_sub=apple_sub,
+            full_name=full_name or email.split("@")[0],
+            role=await _new_user_role(db),
+        )
         db.add(user)
         await db.flush()
     else:
@@ -157,8 +153,7 @@ async def apple_auth(body: AppleAuthRequest, db: AsyncSession = Depends(get_db))
         if full_name and not user.full_name:
             user.full_name = full_name
 
-    tenant_id, role = await _active_membership(db, user.id)
-    return await issue_tokens(db, user, tenant_id, role, body.device_id)
+    return await issue_tokens(db, user, body.device_id)
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -171,20 +166,17 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     if row is None or row.revoked_at is not None or row.expires_at < now:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid refresh token")
 
-    user = (await db.execute(select(User).where(User.id == row.user_id))).scalar_one()
-    # Re-validate membership on every refresh: a member removed from the org must lose
-    # tenant access immediately, not keep it for the access-token lifetime.
-    if row.tenant_id is not None:
-        role = await _role_for_tenant(db, user.id, row.tenant_id)
-        tenant_id = row.tenant_id if role is not None else None
-    else:
-        tenant_id, role = None, None
+    user = (await db.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
+    # A user deleted out-of-band must lose access immediately, not keep it for the
+    # access-token lifetime. Re-read the role each refresh so a role change takes effect.
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "user no longer exists")
 
     # v1 uses stable, revocable, expiring refresh tokens (no per-use rotation). This meets
     # the offline-flush requirement (concurrent refresh never mutually invalidates) WITHOUT
     # the fan-out of re-minting a fresh 60-day token on every grace-window replay. Single-use
-    # rotation with reuse-detection + family revocation is a tracked M1 hardening item.
-    access, expires_in = security.mint_access_token(user.id, tenant_id, role)
+    # rotation with reuse-detection + family revocation is a tracked hardening item.
+    access, expires_in = security.mint_access_token(user.id, user.role)
     return TokenResponse(
         access_token=access, refresh_token=body.refresh_token, expires_in=expires_in
     )

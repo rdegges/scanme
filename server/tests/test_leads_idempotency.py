@@ -1,12 +1,11 @@
 import uuid
 
-from tests.helpers import auth, create_event, create_team, otp_login
+from tests.helpers import auth, create_event, otp_login
 
 
 async def _setup(client):
-    owner = await otp_login(client, "owner@snyk.io")
-    team = await create_team(client, owner["access_token"], name="Snyk")
-    token = team["access_token"]
+    owner = await otp_login(client, "owner@snyk.io")  # first user -> owner
+    token = owner["access_token"]
     event = await create_event(client, token)
     return token, event["id"]
 

@@ -14,22 +14,19 @@ enum BackendConfig {
     }
 }
 
-/// Session state the UI observes: whether we're signed in, the current user, and the
-/// active tenant/role. A signed-in user with no active tenant must create/join an org.
+/// Session state the UI observes: whether we're signed in and the current user. Single-tenant —
+/// there's one company per deployment, so there's no org to create/join; sign-in lands on Events.
 @MainActor
 @Observable
 final class Session {
     var me: MeResponse?
-    var activeTenantId: UUID?
-    var activeRole: String?
 
     var isSignedIn: Bool { me != nil }
-    var hasActiveTenant: Bool { activeTenantId != nil }
+    var role: String? { me?.role }
+    var orgName: String? { me?.orgName }
 
     func reset() {
         me = nil
-        activeTenantId = nil
-        activeRole = nil
     }
 }
 
@@ -52,10 +49,7 @@ final class AppEnvironment {
             let fake = FakeAPI()
             api = fake
             tokenStore = InMemoryTokenStore()
-            let me = fake.seededMe()
-            session.me = me
-            session.activeTenantId = me.activeTenantId
-            session.activeRole = "owner"
+            session.me = fake.seededMe()
             return
         }
         #endif
@@ -84,10 +78,7 @@ final class AppEnvironment {
     }
 
     func loadMe() async throws {
-        let me = try await api.me()
-        session.me = me
-        session.activeTenantId = me.activeTenantId
-        session.activeRole = me.memberships.first { $0.teamId == me.activeTenantId }?.role
+        session.me = try await api.me()
     }
 
     func signOut() {

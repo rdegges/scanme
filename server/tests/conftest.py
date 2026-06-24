@@ -26,7 +26,7 @@ _app_base = os.environ.get(
 _admin_base = os.environ.get(
     "ADMIN_DATABASE_URL", "postgresql+asyncpg://scanme:scanme@localhost:5432/scanme"
 )
-os.environ["DATABASE_URL"] = _swap_db(_app_base, _TEST_DB)  # app role: RLS applies
+os.environ["DATABASE_URL"] = _swap_db(_app_base, _TEST_DB)  # least-privilege app role
 os.environ["ADMIN_DATABASE_URL"] = _swap_db(_admin_base, _TEST_DB)  # owner: migrations + truncate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,8 +76,7 @@ def setup_database():
 
 _TABLES = (
     "lead_custom_value, lead, event_membership, event_custom_field, event, "
-    "idempotency_key, extraction_job, refresh_token, auth_request, membership, "
-    "team, app_user"
+    "idempotency_key, extraction_job, refresh_token, auth_request, app_user"
 )
 
 

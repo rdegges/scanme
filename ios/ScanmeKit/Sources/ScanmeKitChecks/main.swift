@@ -137,24 +137,6 @@ func apiChecks() async {
         c.eq(store.refreshToken, "ref", "verify stores refresh token")
     } catch { c.ok(false, "emailVerify threw: \(error)") }
 
-    // createTeam adopts tenant token
-    let store2 = InMemoryTokenStore(accessToken: "user-token", refreshToken: "ref")
-    let teamId = UUID()
-    MockURLProtocol.handler = { req in
-        c.eq(req.value(forHTTPHeaderField: "Authorization"), "Bearer user-token", "team create uses user token")
-        let json = """
-        {"team":{"id":"\(teamId)","name":"Snyk","slug":"snyk-abc","leaderboard_enabled":true},
-         "role":"owner","access_token":"tenant-token","expires_in":900}
-        """
-        return ok200(json, req)
-    }
-    do {
-        let r = try await makeClient(store2).createTeam(name: "Snyk")
-        c.eq(r.role, "owner", "team role owner")
-        c.eq(r.team.id, teamId, "team id decoded")
-        c.eq(store2.accessToken, "tenant-token", "adopts tenant-scoped token")
-    } catch { c.ok(false, "createTeam threw: \(error)") }
-
     // ingestLead sends Idempotency-Key
     let store3 = InMemoryTokenStore(accessToken: "t", refreshToken: "r")
     let eventId = UUID()

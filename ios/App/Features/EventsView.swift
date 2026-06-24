@@ -100,10 +100,9 @@ struct EventsView: View {
         }
     }
 
-    /// Active tenant's display name, falling back to a neutral label before `/me` resolves.
+    /// The deployment's company name (from /me), falling back before /me resolves.
     private var orgName: String {
-        let me = env.session.me
-        return me?.memberships.first { $0.teamId == env.session.activeTenantId }?.name ?? "Organization"
+        env.session.orgName ?? "Organization"
     }
 }
 

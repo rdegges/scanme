@@ -21,7 +21,7 @@ SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSe
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
-    """Non-tenant session for auth/teams/me (tables without RLS).
+    """The single request session factory.
 
     One request = one transaction: committed on success, rolled back on error.
     Handlers never commit/rollback themselves.

@@ -17,8 +17,8 @@ def _client(endpoint: str):
     )
 
 
-def new_object_key(tenant_id: uuid.UUID, ext: str = "jpg") -> str:
-    return f"{tenant_id}/{uuid.uuid4()}.{ext.lstrip('.')}"
+def new_object_key(ext: str = "jpg") -> str:
+    return f"{uuid.uuid4()}.{ext.lstrip('.')}"
 
 
 def presign_put(object_key: str, content_type: str = "image/jpeg") -> dict:
@@ -38,3 +38,17 @@ def presign_put(object_key: str, content_type: str = "image/jpeg") -> dict:
         "object_key": object_key,
         "expires_in": settings.upload_url_ttl_seconds,
     }
+
+
+def get_object(object_key: str) -> bytes:
+    """Read an uploaded object's bytes (server-side, via the internal endpoint). Blocking —
+    call from a thread in async code."""
+    client = _client(settings.s3_endpoint_url)
+    resp = client.get_object(Bucket=settings.s3_bucket, Key=object_key)
+    return resp["Body"].read()
+
+
+def delete_object(object_key: str) -> None:
+    """Delete an uploaded object (used to purge the capture image post-extraction). Blocking."""
+    client = _client(settings.s3_endpoint_url)
+    client.delete_object(Bucket=settings.s3_bucket, Key=object_key)

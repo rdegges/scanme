@@ -12,7 +12,7 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Migrations run as the admin/owner role (creates tables, RLS policies, grants).
+# Migrations run as the admin/owner role (creates tables + grants).
 config.set_main_option("sqlalchemy.url", settings.admin_sqlalchemy_url)
 target_metadata = Base.metadata
 

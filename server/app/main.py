@@ -1,9 +1,12 @@
 import logging
+from contextlib import asynccontextmanager
 
+from arq import create_pool
+from arq.connections import RedisSettings
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, events, health, leads, teams, uploads
+from app.api import auth, events, health, leads, me, uploads
 from app.config import settings
 
 # In dev, surface app logs (incl. the console-email OTP) at INFO. Production wires
@@ -11,10 +14,30 @@ from app.config import settings
 if not settings.is_production:
     logging.basicConfig(level=logging.INFO)
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Hold an ARQ pool so handlers can enqueue extraction jobs. Skipped under tests, and
+    tolerant of an unreachable Redis (the durable ExtractionJob row is the backstop) so the
+    API still boots for self-host/dev without the worker stack."""
+    app.state.arq_pool = None
+    if settings.environment.lower() != "test":
+        try:
+            app.state.arq_pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).warning(
+                "ARQ pool unavailable; extraction jobs will not be auto-enqueued"
+            )
+    yield
+    if app.state.arq_pool is not None:
+        await app.state.arq_pool.close()
+
+
 app = FastAPI(
     title="scanme",
     version="0.1.0",
-    description="Open-source, multi-tenant event lead-capture API.",
+    description="Open-source, single-tenant event lead-capture API.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -27,5 +50,5 @@ app.add_middleware(
 
 # /health is unversioned (infra); everything else is mounted under /v1.
 app.include_router(health.router)
-for r in (auth.router, teams.router, events.router, leads.router, uploads.router):
+for r in (auth.router, me.router, events.router, leads.router, uploads.router):
     app.include_router(r, prefix="/v1")

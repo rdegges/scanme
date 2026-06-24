@@ -46,6 +46,30 @@ class Settings(BaseSettings):
     s3_secret_access_key: str = "minioadmin"
     upload_url_ttl_seconds: int = 300
 
+    # Single-tenant deployment: the one company this instance serves. Surfaced via /me so the
+    # client shows it without baking it into the app build.
+    organization_name: str = "My Organization"
+
+    # Who may sign in. Comma-separated email domains (e.g. "snyk.io,acme.com"); empty = open
+    # (anyone who can receive the OTP can sign in). SET THIS for any internet-reachable deploy —
+    # otherwise sign-in grants access to the company's lead data.
+    allowed_email_domains: str = ""
+
+    # AI extraction (Claude vision, server-side; M1 §15). The provider is swappable:
+    # "claude" (real), "stub" (deterministic, for tests/dev), or "disabled". When "claude"
+    # is selected but no API key is set (self-host without a key), extraction degrades
+    # gracefully — the lead still syncs and is routed to needs_review for manual entry.
+    extraction_provider: str = "claude"  # claude | stub | disabled
+    anthropic_api_key: str = ""
+    extraction_model_id: str = "claude-sonnet-4-6"
+    extraction_highres_model_id: str = "claude-opus-4-8"
+    # Pre-calibration default; the per-field confidence + this threshold are tuned against
+    # the labeled eval set before being trusted (M1 §15.5).
+    extraction_confidence_threshold: float = 0.7
+    extraction_max_tries: int = 3
+    # PII default: delete the captured image once extraction reaches a terminal state.
+    retain_capture_image: bool = False
+
     cors_origins: list[str] = ["*"]
 
     @staticmethod

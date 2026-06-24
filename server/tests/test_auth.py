@@ -1,6 +1,6 @@
 import os
 
-from tests.helpers import auth, create_team, otp_login
+from tests.helpers import auth, otp_login
 
 
 async def test_otp_login_and_me(client):
@@ -12,7 +12,19 @@ async def test_otp_login_and_me(client):
     assert r.status_code == 200
     body = r.json()
     assert body["email"] == "rep@snyk.io"
-    assert body["memberships"] == []  # no org yet
+    assert body["role"] == "owner"  # first user to authenticate owns the deployment
+    assert body["org_name"] == "My Organization"  # the configured single-tenant default
+
+
+async def test_email_domain_allowlist(client, monkeypatch):
+    """With an allowlist set, only the company's domain(s) may start sign-in."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "allowed_email_domains", "snyk.io, acme.com")
+    bad = await client.post("/v1/auth/email/start", json={"email": "intruder@evil.com"})
+    assert bad.status_code == 403  # no OTP sent to a disallowed domain
+    good = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    assert good.status_code == 200
 
 
 async def test_bad_otp_rejected(client):
@@ -47,20 +59,12 @@ async def test_refresh_reuse_does_not_mutually_invalidate(client):
     assert second.status_code == 200
 
 
-async def test_refresh_drops_tenant_after_membership_removed(client):
-    """A member removed from the org must lose tenant access on the next refresh."""
-    owner = await otp_login(client, "own@x.io")
-    team = await create_team(client, owner["access_token"], name="X")
-    team_id = team["team"]["id"]
-    await client.post(
-        f"/v1/teams/{team_id}/members",
-        json={"email": "rep@x.io", "role": "member"},
-        headers=auth(team["access_token"]),
-    )
-    rep = await otp_login(client, "rep@x.io")  # token scoped to the org as a member
+async def test_refresh_after_user_deleted_401(client):
+    """A user deleted out-of-band must lose access on the next refresh, not keep it."""
+    rep = await otp_login(client, "gone@x.io")
     assert (await client.get("/v1/events", headers=auth(rep["access_token"]))).status_code == 200
 
-    # Remove the membership out-of-band (no remove-member endpoint in M0).
+    # Delete the user out-of-band (as the owner/superuser role).
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
     from sqlalchemy.pool import NullPool
@@ -71,18 +75,8 @@ async def test_refresh_drops_tenant_after_membership_removed(client):
         connect_args={"statement_cache_size": 0},
     )
     async with admin.begin() as conn:
-        await conn.execute(
-            text(
-                "DELETE FROM membership WHERE team_id = :t "
-                "AND user_id = (SELECT id FROM app_user WHERE email = 'rep@x.io')"
-            ),
-            {"t": team_id},
-        )
+        await conn.execute(text("DELETE FROM app_user WHERE email = 'gone@x.io'"))
     await admin.dispose()
 
-    # After refresh, the new access token must carry no tenant -> tenant endpoints 400.
-    new = (
-        await client.post("/v1/auth/refresh", json={"refresh_token": rep["refresh_token"]})
-    ).json()
-    r = await client.get("/v1/events", headers=auth(new["access_token"]))
-    assert r.status_code == 400
+    r = await client.post("/v1/auth/refresh", json={"refresh_token": rep["refresh_token"]})
+    assert r.status_code == 401

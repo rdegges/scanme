@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.deps import CurrentUser, get_tenant_db, require_role, require_tenant
+from app.database import get_db
+from app.deps import CurrentUser, get_current_user, require_role
 from app.models import FIELD_SCOPES, FIELD_TYPES, Event, EventCustomField, EventMembership
 from app.schemas import (
     CustomFieldCreate,
@@ -35,7 +36,7 @@ async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
 
 @router.get("", response_model=list[EventOut])
 async def list_events(
-    user: CurrentUser = Depends(require_tenant), db: AsyncSession = Depends(get_tenant_db)
+    user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
     rows = (await db.execute(select(Event).order_by(Event.starts_at.desc()))).scalars().all()
     return list(rows)
@@ -45,7 +46,7 @@ async def list_events(
 async def create_event(
     body: EventCreate,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_tenant_db),
+    db: AsyncSession = Depends(get_db),
 ):
     try:
         ZoneInfo(body.timezone)
@@ -53,7 +54,6 @@ async def create_event(
         raise HTTPException(422, "invalid IANA timezone") from exc
 
     event = Event(
-        tenant_id=user.tenant_id,
         name=body.name,
         timezone=body.timezone,
         starts_at=body.starts_at,
@@ -66,7 +66,7 @@ async def create_event(
     )
     db.add(event)
     await db.flush()
-    db.add(EventMembership(tenant_id=user.tenant_id, event_id=event.id, user_id=user.id))
+    db.add(EventMembership(event_id=event.id, user_id=user.id))
     await db.flush()
     await db.refresh(event)
     return EventOut.model_validate(event)
@@ -75,8 +75,8 @@ async def create_event(
 @router.get("/{event_id}", response_model=EventDetail)
 async def get_event(
     event_id: uuid.UUID,
-    user: CurrentUser = Depends(require_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     event = await _get_event(db, event_id)
     fields = (
@@ -98,10 +98,10 @@ async def get_event(
 @router.post("/{event_id}/join", response_model=JoinResponse)
 async def join_event(
     event_id: uuid.UUID,
-    user: CurrentUser = Depends(require_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    await _get_event(db, event_id)  # 404 if not in tenant (RLS)
+    await _get_event(db, event_id)  # 404 if the event doesn't exist
     existing = (
         await db.execute(
             select(EventMembership).where(
@@ -110,7 +110,7 @@ async def join_event(
         )
     ).scalar_one_or_none()
     if existing is None:
-        db.add(EventMembership(tenant_id=user.tenant_id, event_id=event_id, user_id=user.id))
+        db.add(EventMembership(event_id=event_id, user_id=user.id))
         await db.flush()
     return JoinResponse(event_id=event_id, joined=True)
 
@@ -118,8 +118,8 @@ async def join_event(
 @router.get("/{event_id}/custom-fields", response_model=list[CustomFieldOut])
 async def list_custom_fields(
     event_id: uuid.UUID,
-    user: CurrentUser = Depends(require_tenant),
-    db: AsyncSession = Depends(get_tenant_db),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     await _get_event(db, event_id)
     rows = (
@@ -143,7 +143,7 @@ async def add_custom_field(
     event_id: uuid.UUID,
     body: CustomFieldCreate,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_tenant_db),
+    db: AsyncSession = Depends(get_db),
 ):
     await _get_event(db, event_id)
     if body.field_type not in FIELD_TYPES:
@@ -154,7 +154,6 @@ async def add_custom_field(
         raise HTTPException(422, "select fields require options")
 
     field = EventCustomField(
-        tenant_id=user.tenant_id,
         event_id=event_id,
         key=body.key,
         label=body.label,

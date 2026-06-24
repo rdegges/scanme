@@ -34,7 +34,8 @@ struct ScanmeApp: App {
     }
 }
 
-/// Top-level routing (BUILD_PLAN §6.3): sign in → (if no org) create/join an org → events home.
+/// Top-level routing (single-tenant): sign in → events home. One company per deployment,
+/// so there's no org to create or join.
 struct RootView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(SyncService.self) private var sync
@@ -43,16 +44,13 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if !env.session.isSignedIn {
-                SignInView()
-            } else if !env.session.hasActiveTenant {
-                OrgSetupView()
-            } else {
+            if env.session.isSignedIn {
                 EventsView()
+            } else {
+                SignInView()
             }
         }
         .animation(.default, value: env.session.isSignedIn)
-        .animation(.default, value: env.session.hasActiveTenant)
         .task {
             guard !didBootstrap else { return }
             didBootstrap = true

@@ -37,14 +37,11 @@ def hash_token(token: str) -> str:
 
 
 # --- access JWT ---
-def mint_access_token(
-    user_id: uuid.UUID, tenant_id: uuid.UUID | None, role: str | None
-) -> tuple[str, int]:
+def mint_access_token(user_id: uuid.UUID, role: str | None) -> tuple[str, int]:
     issued = now()
     expires = issued + timedelta(seconds=settings.access_token_ttl_seconds)
     payload = {
         "sub": str(user_id),
-        "tenant_id": str(tenant_id) if tenant_id else None,
         "role": role,
         "type": "access",
         "iat": int(issued.timestamp()),
