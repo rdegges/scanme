@@ -162,6 +162,37 @@ public final class APIClient: Sendable {
         try await get("v1/events/\(eventId.uuidString)/leads", as: LeadListResponse.self)
     }
 
+    public func lead(_ id: UUID) async throws -> LeadOut {
+        try await get("v1/leads/\(id.uuidString)", as: LeadOut.self)
+    }
+
+    public func extractionStatus(leadId: UUID) async throws -> ExtractionStatusOut {
+        try await get("v1/leads/\(leadId.uuidString)/extraction", as: ExtractionStatusOut.self)
+    }
+
+    // MARK: - Image upload (presigned PUT)
+    public func presignUpload(contentType: String, ext: String) async throws -> UploadResponse {
+        struct Body: Encodable { let contentType: String; let ext: String }
+        return try await send(
+            .post, "v1/uploads", body: Body(contentType: contentType, ext: ext), as: UploadResponse.self
+        )
+    }
+
+    /// PUT the captured image file directly to the presigned object-store URL. File-backed so
+    /// the bytes never sit in memory; Content-Type must match what the presign was signed for.
+    public func uploadImage(to url: URL, fileURL: URL, contentType: String) async throws {
+        var req = URLRequest(url: url)
+        req.httpMethod = "PUT"
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        let (_, response) = try await session.upload(for: req, fromFile: fileURL)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError(status: -1, message: "no HTTP response from object store")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError(status: http.statusCode, message: "image upload failed")
+        }
+    }
+
     private func store(_ t: TokenResponse) {
         tokens.accessToken = t.accessToken
         tokens.refreshToken = t.refreshToken
@@ -174,6 +205,37 @@ public struct JoinResponse: Codable, Sendable, Equatable { public let eventId: U
 public struct LeadListResponse: Codable, Sendable, Equatable { public let leads: [LeadOut]; public let count: Int }
 public struct EmptyResponse: Codable, Sendable, Equatable { public init() {} }
 struct EmptyBody: Encodable {}
+
+public struct UploadResponse: Codable, Sendable, Equatable {
+    public let uploadUrl: String
+    public let objectKey: String
+    public let expiresIn: Int
+    public init(uploadUrl: String, objectKey: String, expiresIn: Int) {
+        self.uploadUrl = uploadUrl; self.objectKey = objectKey; self.expiresIn = expiresIn
+    }
+}
+
+/// Status of a lead's async vision extraction (poll after a photo capture until terminal).
+public struct ExtractionStatusOut: Codable, Sendable, Equatable {
+    public let leadId: UUID
+    public let jobId: UUID?
+    public let extractionState: String?
+    public let needsReview: Bool
+    public let overallConfidence: Double?
+    public let jobState: String?
+    public let modelUsed: String?
+    public let attempts: Int
+    public let error: String?
+    public init(
+        leadId: UUID, jobId: UUID? = nil, extractionState: String? = nil, needsReview: Bool = false,
+        overallConfidence: Double? = nil, jobState: String? = nil, modelUsed: String? = nil,
+        attempts: Int = 0, error: String? = nil
+    ) {
+        self.leadId = leadId; self.jobId = jobId; self.extractionState = extractionState
+        self.needsReview = needsReview; self.overallConfidence = overallConfidence
+        self.jobState = jobState; self.modelUsed = modelUsed; self.attempts = attempts; self.error = error
+    }
+}
 
 public struct EventCreate: Codable, Sendable, Equatable {
     public var name: String

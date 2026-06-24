@@ -111,6 +111,56 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(synced.exists, "Lead should reach Synced state against the in-memory backend.")
     }
 
+    /// The photo wedge: scan a badge (the Simulator uses the bundled sample badge), and confirm
+    /// the lead is created, uploaded, and the (simulated) extraction merges its fields + reaches
+    /// Synced. Exercises capture → encode → upload → ingest → poll → merge with no camera.
+    func testScanBadgePhotoExtractsLead() {
+        launchApp()
+        let eventName = "Photo Booth"
+
+        let createButton = app.buttons["events.empty.create"]
+        XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
+        createButton.tap()
+        let nameField = app.textFields["createEvent.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        nameField.tap()
+        nameField.typeText(eventName)
+        app.buttons["createEvent.submit"].tap()
+
+        let eventRow = app.staticTexts[eventName]
+        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
+        eventRow.tap()
+        expectScreen(app.navigationBars[eventName], "event detail")
+
+        let scan = app.buttons["event.scan"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 5), "Scan a badge action missing.")
+        scan.tap()
+
+        // The sample capture source is ready as soon as the screen appears; wait for the
+        // shutter to be hittable (it's disabled until the source reports ready), then capture.
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
+        let hittable = NSPredicate(format: "isHittable == true")
+        let shutterReady = expectation(for: hittable, evaluatedWith: shutter)
+        wait(for: [shutterReady], timeout: 5)
+        shutter.tap()
+
+        // Capture pops back to the event; the photo lead extracts + merges in the background.
+        let leadsLink = app.buttons["event.viewLeads"]
+        XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing after capture.")
+        leadsLink.tap()
+
+        // FakeAPI simulates Claude extraction filling the empty photo lead's fields.
+        XCTAssertTrue(
+            app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 12),
+            "Extracted lead name should appear after the simulated extraction merges."
+        )
+        XCTAssertTrue(
+            app.staticTexts["Sync status: Synced"].waitForExistence(timeout: 12),
+            "Photo lead should reach Synced."
+        )
+    }
+
     /// Assert we reached an expected screen, dumping the live hierarchy if we didn't.
     private func expectScreen(_ element: XCUIElement, _ description: String) {
         if !element.waitForExistence(timeout: 5) {

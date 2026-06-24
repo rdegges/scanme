@@ -44,13 +44,18 @@ struct EventDetailView: View {
 
             Section {
                 NavigationLink {
-                    CaptureView(eventID: event.id)
+                    BadgeCaptureView(eventID: event.id)
                 } label: {
-                    Text("Capture lead")
+                    Label("Scan a badge", systemImage: "camera.viewfinder")
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
+                .accessibilityIdentifier("event.scan")
+
+                NavigationLink("Enter manually") {
+                    CaptureView(eventID: event.id)
+                }
                 .accessibilityIdentifier("event.capture")
 
                 NavigationLink("View leads") {

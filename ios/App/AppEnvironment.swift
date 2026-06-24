@@ -85,4 +85,14 @@ final class AppEnvironment {
         tokenStore.clear()
         session.reset()
     }
+
+    /// The camera doesn't exist in the Simulator (or under UI tests), so fall back to the
+    /// bundled-sample capture source there; real device builds use the live camera.
+    func makeCaptureSource() -> any CaptureSource {
+        #if targetEnvironment(simulator)
+        return SampleImageCaptureSource()
+        #else
+        return isUITest ? SampleImageCaptureSource() : CameraCaptureSource()
+        #endif
+    }
 }

@@ -16,6 +16,10 @@ public protocol ScanmeAPI: Sendable {
     func addCustomField(eventId: UUID, field: CustomFieldCreate) async throws -> CustomFieldOut
     func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut
     func listLeads(eventId: UUID) async throws -> LeadListResponse
+    func lead(_ id: UUID) async throws -> LeadOut
+    func extractionStatus(leadId: UUID) async throws -> ExtractionStatusOut
+    func presignUpload(contentType: String, ext: String) async throws -> UploadResponse
+    func uploadImage(to url: URL, fileURL: URL, contentType: String) async throws
 }
 
 extension APIClient: ScanmeAPI {}
@@ -26,8 +30,19 @@ public actor FakeAPI: ScanmeAPI {
     public let userId = UUID()
     private var events: [EventOut] = []
     private var leadsByEvent: [UUID: [LeadOut]] = [:]
+    private var leadsById: [UUID: LeadOut] = [:]
+    // Leads ingested with an image — simulate async vision extraction filling their fields.
+    private var extractable: Set<UUID> = []
 
     public init() {}
+
+    // Canned "extraction" result used for the simulated photo flow (UI tests + previews).
+    private static let cannedEmail = "ada@analyticalengines.example"
+    private static let cannedFirst = "Ada"
+    private static let cannedLast = "Lovelace"
+    private static let cannedCompany = "Analytical Engines"
+    private static let cannedTitle = "Chief Mathematician"
+    private static let cannedCountry = "United Kingdom"
 
     /// The seeded session the app installs in UI-test mode (auth bypassed). Nonisolated so the
     /// app's synchronous init can read it without awaiting the actor (uses only immutable lets).
@@ -105,13 +120,15 @@ public actor FakeAPI: ScanmeAPI {
             email: lead.email, firstName: lead.firstName, lastName: lead.lastName,
             company: lead.company, jobTitle: lead.jobTitle, country: lead.country, notes: lead.notes,
             hotFlag: lead.hotFlag, scorable: scorable, sourceType: lead.sourceType,
-            extractionState: nil, needsReview: false,
+            extractionState: lead.imageObjectKey != nil ? "pending" : nil, needsReview: false,
             consentBasis: lead.optedIn ? "consent" : "legitimate_interest",
             consentMethod: lead.optedIn ? "explicit_toggle" : "event_default",
             dedupState: "primary", capturedAt: lead.capturedAt, createdAt: lead.capturedAt
         )
         existing.append(out)
         leadsByEvent[eventId] = existing
+        leadsById[out.id] = out
+        if lead.imageObjectKey != nil { extractable.insert(out.id) }
         return out
     }
 
@@ -121,5 +138,48 @@ public actor FakeAPI: ScanmeAPI {
         }
         let leads = leadsByEvent[eventId] ?? []
         return LeadListResponse(leads: leads, count: leads.count)
+    }
+
+    public func presignUpload(contentType: String, ext: String) async throws -> UploadResponse {
+        UploadResponse(
+            uploadUrl: "https://uitest.local/put/\(UUID().uuidString)",
+            objectKey: "\(UUID().uuidString).\(ext)", expiresIn: 300
+        )
+    }
+
+    public func uploadImage(to url: URL, fileURL: URL, contentType: String) async throws {
+        // No network in the fake; the image "upload" always succeeds.
+    }
+
+    public func extractionStatus(leadId: UUID) async throws -> ExtractionStatusOut {
+        guard let base = leadsById[leadId] else {
+            throw APIError(status: 404, message: "lead not found")
+        }
+        guard extractable.contains(leadId) else {
+            return ExtractionStatusOut(leadId: leadId, extractionState: base.extractionState)
+        }
+        return ExtractionStatusOut(
+            leadId: leadId, jobId: UUID(), extractionState: "done", needsReview: false,
+            overallConfidence: 0.95, jobState: "done", modelUsed: "stub", attempts: 1
+        )
+    }
+
+    public func lead(_ id: UUID) async throws -> LeadOut {
+        guard let base = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
+        guard extractable.contains(id) else { return base }
+        // Simulate the server's rep-edits-win merge: fill only the fields left empty.
+        func fill(_ current: String?, _ canned: String) -> String? {
+            (current?.isEmpty ?? true) ? canned : current
+        }
+        return LeadOut(
+            id: base.id, clientUuid: base.clientUuid, eventId: base.eventId, capturedBy: base.capturedBy,
+            email: fill(base.email, Self.cannedEmail), firstName: fill(base.firstName, Self.cannedFirst),
+            lastName: fill(base.lastName, Self.cannedLast), company: fill(base.company, Self.cannedCompany),
+            jobTitle: fill(base.jobTitle, Self.cannedTitle), country: fill(base.country, Self.cannedCountry),
+            notes: base.notes, hotFlag: base.hotFlag, scorable: true, sourceType: base.sourceType,
+            extractionState: "done", needsReview: false, consentBasis: base.consentBasis,
+            consentMethod: base.consentMethod, dedupState: base.dedupState,
+            capturedAt: base.capturedAt, createdAt: base.createdAt
+        )
     }
 }

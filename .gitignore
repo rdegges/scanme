@@ -44,3 +44,6 @@ secrets/
 .vscode/
 *.log
 .gstack/
+
+# Local-only real badge eval images (licensing + PII — never committed)
+server/eval/real/

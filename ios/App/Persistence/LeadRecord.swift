@@ -24,6 +24,15 @@ final class LeadRecord {
     var optedIn: Bool
     var sourceType: String
 
+    // Photo capture + server-side extraction (M1 §15). The image is stored on disk and
+    // uploaded out-of-band; `extractionStateRaw` tracks the async Claude extraction.
+    var imageLocalPath: String?
+    var imageObjectKey: String?
+    var extractionStateRaw: String?
+    // Defaults so SwiftData can lightweight-migrate an existing on-disk store (these fields
+    // are new this release) without failing container creation.
+    var needsReview: Bool = false
+
     // Sync bookkeeping
     var statusRaw: String
     var attempts: Int
@@ -45,7 +54,8 @@ final class LeadRecord {
         notes: String? = nil,
         hotFlag: Bool = false,
         optedIn: Bool = false,
-        sourceType: String = "manual"
+        sourceType: String = "manual",
+        imageLocalPath: String? = nil
     ) {
         self.clientUUID = clientUUID
         self.eventID = eventID
@@ -61,6 +71,10 @@ final class LeadRecord {
         self.hotFlag = hotFlag
         self.optedIn = optedIn
         self.sourceType = sourceType
+        self.imageLocalPath = imageLocalPath
+        self.imageObjectKey = nil
+        self.extractionStateRaw = imageLocalPath != nil ? ExtractionState.pending.rawValue : nil
+        self.needsReview = false
         self.statusRaw = SyncStatus.pending.rawValue
         self.attempts = 0
     }
@@ -68,6 +82,11 @@ final class LeadRecord {
     var status: SyncStatus {
         get { SyncStatus(rawValue: statusRaw) ?? .pending }
         set { statusRaw = newValue.rawValue }
+    }
+
+    var extractionState: ExtractionState? {
+        get { extractionStateRaw.flatMap(ExtractionState.init(rawValue:)) }
+        set { extractionStateRaw = newValue?.rawValue }
     }
 
     /// Map the on-device record to the ScanmeKit ingest DTO.
@@ -85,7 +104,16 @@ final class LeadRecord {
             country: country,
             notes: notes,
             hotFlag: hotFlag,
+            imageObjectKey: imageObjectKey,
             optedIn: optedIn
         )
     }
+}
+
+/// The async server-side extraction lifecycle for a photo-captured lead.
+enum ExtractionState: String, Sendable {
+    case pending        // image uploaded; Claude extraction queued/running
+    case done           // extracted + merged
+    case needsReview    // extracted but incomplete/low-confidence — needs a human
+    case failed         // extraction failed (kept for retry)
 }

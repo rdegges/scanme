@@ -1,0 +1,158 @@
+{
+  "img01_clean_card_full": {
+    "kind": "business_card",
+    "expect_needs_review": false,
+    "ground_truth": {
+      "email": "dana.whitfield@acme-robotics.example",
+      "first_name": "Dana",
+      "last_name": "Whitfield",
+      "company": "Acme Robotics, Inc.",
+      "job_title": "VP of Engineering",
+      "country": "United States",
+      "phone": "+14155550142"
+    }
+  },
+  "img02_clean_badge_horizontal": {
+    "kind": "badge",
+    "expect_needs_review": false,
+    "ground_truth": {
+      "email": "priya.nair@northwind.example",
+      "first_name": "Priya",
+      "last_name": "Nair",
+      "company": "Northwind Labs",
+      "job_title": "Staff Security Engineer",
+      "country": null,
+      "phone": null
+    }
+  },
+  "img03_vertical_badge": {
+    "kind": "badge",
+    "expect_needs_review": false,
+    "ground_truth": {
+      "email": "tomas.eklund@cloudbyte.example",
+      "first_name": "Tomas",
+      "last_name": "Eklund",
+      "company": "CloudByte AB",
+      "job_title": "Platform Lead",
+      "country": null,
+      "phone": null
+    }
+  },
+  "img04_name_with_accents": {
+    "kind": "business_card",
+    "expect_needs_review": false,
+    "ground_truth": {
+      "email": "beatriz.munoz@grupotera.example",
+      "first_name": "Beatriz",
+      "last_name": "Muñoz",
+      "company": "Grupo Terra S.A.",
+      "job_title": "Directora de Producto",
+      "country": "España",
+      "phone": "+34600555014"
+    }
+  },
+  "img05_all_caps_card": {
+    "kind": "business_card",
+    "expect_needs_review": false,
+    "ground_truth": {
+      "email": "marcus.reinholt@heliospay.example",
+      "first_name": "Marcus",
+      "last_name": "Reinholt",
+      "company": "HELIOS PAYMENTS GMBH",
+      "job_title": "CHIEF TECHNOLOGY OFFICER",
+      "country": "GERMANY",
+      "phone": null
+    }
+  },
+  "img06_dense_multi_contact": {
+    "kind": "business_card",
+    "expect_needs_review": false,
+    "ground_truth": {
+      "email": "wei.chen@meridiandata.example",
+      "first_name": "Wei",
+      "last_name": "Chen",
+      "company": "Meridian Data Co.",
+      "job_title": "Solutions Architect",
+      "country": "USA",
+      "phone": "+12065550188"
+    }
+  },
+  "img07_missing_email_badge": {
+    "kind": "badge",
+    "expect_needs_review": true,
+    "ground_truth": {
+      "email": null,
+      "first_name": "Fatima",
+      "last_name": "Al-Sayed",
+      "company": "Zenith Telecom",
+      "job_title": "Head of Infrastructure",
+      "country": null,
+      "phone": null
+    }
+  },
+  "img08_invalid_email_card": {
+    "kind": "business_card",
+    "expect_needs_review": true,
+    "ground_truth": {
+      "email": null,
+      "first_name": "Greg",
+      "last_name": "Sandoval",
+      "company": "Pinnacle Software",
+      "job_title": "Account Executive",
+      "country": null,
+      "phone": "+13125550170"
+    }
+  },
+  "img09_no_lastname_company_only": {
+    "kind": "badge",
+    "expect_needs_review": true,
+    "ground_truth": {
+      "email": "info@orbitalsec.example",
+      "first_name": null,
+      "last_name": null,
+      "company": "Orbital Security",
+      "job_title": null,
+      "country": null,
+      "phone": null
+    }
+  },
+  "img10_sponsor_logo": {
+    "kind": "non_badge",
+    "expect_needs_review": true,
+    "ground_truth": {
+      "email": null,
+      "first_name": null,
+      "last_name": null,
+      "company": "VERTEX CLOUD",
+      "job_title": null,
+      "country": null,
+      "phone": null
+    }
+  },
+  "img11_blurry_low_confidence": {
+    "kind": "degraded",
+    "expect_needs_review": true,
+    "ground_truth": {
+      "email": "lena.vogt@stratos.example",
+      "first_name": "Lena",
+      "last_name": "Vogt",
+      "company": "Stratos Analytics",
+      "job_title": "Data Engineer",
+      "country": null,
+      "phone": null
+    }
+  },
+  "img12_non_badge_object": {
+    "kind": "non_badge",
+    "expect_needs_review": true,
+    "ground_truth": {
+      "email": null,
+      "first_name": null,
+      "last_name": null,
+      "company": null,
+      "job_title": null,
+      "country": null,
+      "phone": null
+    }
+  }
+}

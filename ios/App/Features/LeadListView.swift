@@ -99,6 +99,19 @@ private struct LeadRow: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
+                    if lead.extractionState == .pending {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("Extracting…")
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityLabel("Extracting")
+                    } else if lead.needsReview {
+                        Text("Needs review")
+                            .font(Theme.Typography.caption.weight(.semibold))
+                            .foregroundStyle(Theme.Palette.warning)
+                    }
                 }
                 Spacer(minLength: Theme.Spacing.sm)
                 StatusChip(status: lead.status)
