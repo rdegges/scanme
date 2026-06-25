@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
-from app.models import Event, ExtractionJob, Lead, LeadCustomValue, SyncReceipt
+from app.models import Event, EventCustomField, ExtractionJob, Lead, LeadCustomValue, SyncReceipt
 from app.schemas import (
     ExtractionStatusOut,
     LeadCreate,
@@ -50,6 +50,34 @@ def _scorable(email, first_name, last_name, full_name_raw, company) -> bool:
     return bool(email) or (has_name and bool(company))
 
 
+async def _validate_custom_field_ids(
+    db: AsyncSession, event_id: uuid.UUID, field_ids: set[uuid.UUID]
+) -> None:
+    """Reject custom values whose field_id isn't a live custom field of THIS event. Without
+    this a rep could attach an arbitrary UUID + value and earn the leaderboard custom-field
+    score term (§13) without answering a real qualifier — and orphan a lead_custom_value row."""
+    if not field_ids:
+        return
+    valid = set(
+        (
+            await db.execute(
+                select(EventCustomField.id).where(
+                    EventCustomField.event_id == event_id,
+                    EventCustomField.id.in_(field_ids),
+                    EventCustomField.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    unknown = field_ids - valid
+    if unknown:
+        raise HTTPException(
+            422, f"unknown custom field id(s) for this event: {sorted(map(str, unknown))}"
+        )
+
+
 def _lead_out(lead: Lead) -> dict:
     return LeadOut.model_validate(lead).model_dump(mode="json")
 
@@ -65,6 +93,7 @@ async def _create_lead_with_dedup(
     db: AsyncSession, event: Event, user: CurrentUser, body: LeadCreate
 ) -> tuple[int, dict, dict | None]:
     email = str(body.email).lower() if body.email else None
+    await _validate_custom_field_ids(db, event.id, {cv.field_id for cv in body.custom_values})
 
     # Transport/idempotent dedup backstop: same capture replayed.
     existing = (
@@ -340,6 +369,9 @@ async def patch_lead(
         lead.email, lead.first_name, lead.last_name, lead.full_name_raw, lead.company
     )
     if custom_values is not None:
+        await _validate_custom_field_ids(
+            db, lead.event_id, {cv["field_id"] for cv in custom_values}
+        )
         await db.execute(delete(LeadCustomValue).where(LeadCustomValue.lead_id == lead.id))
         for cv in custom_values:
             db.add(

@@ -1,0 +1,412 @@
+"""M2 stats + leaderboard control set.
+
+Every assertion is checked against hand-computed truth (the M2 acceptance bar: numbers
+match a hand-computed control set). The default leaderboard weights are
+scorable=1, notes=2, hot=3, custom=2, so:
+
+    score = scorable_leads + 2*leads_with_notes + 3*hot_leads + 2*leads_with_custom_fields
+"""
+
+import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from tests.helpers import auth, create_event, otp_login
+
+TZ = "America/Los_Angeles"  # the create_event helper's event timezone (PDT = UTC-7 in May)
+
+
+async def _me_id(client, token: str) -> str:
+    r = await client.get("/v1/me", headers=auth(token))
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+async def _post_lead(client, token: str, event_id: str, *, captured_at: str, **fields) -> dict:
+    """Ingest one lead; client_uuid doubles as the Idempotency-Key (per the leads contract)."""
+    cu = str(uuid.uuid4())
+    body = {"client_uuid": cu, "captured_at": captured_at, "source_type": "manual", **fields}
+    r = await client.post(
+        f"/v1/events/{event_id}/leads",
+        json=body,
+        headers={**auth(token), "Idempotency-Key": cu},
+    )
+    assert r.status_code in (200, 201), r.text
+    return r.json()
+
+
+async def _add_field(client, token: str, event_id: str, key: str = "campaign") -> dict:
+    r = await client.post(
+        f"/v1/events/{event_id}/custom-fields",
+        json={"key": key, "label": key.title(), "field_type": "text"},
+        headers=auth(token),
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _by_user(rows: list[dict]) -> dict[str, dict]:
+    return {r["user_id"]: r for r in rows}
+
+
+# --------------------------------------------------------------------------- #
+# A shared, hand-computed control set: 3 reps, 8 leads, one event.
+# --------------------------------------------------------------------------- #
+async def _control_set(client):
+    """Build the canonical 8-lead control set and return (tokens, ids, event_id).
+
+    Alice (4 leads): A1 email+notes+hot+custom, A2 email+notes, A3 email-only,
+                     A4 empty (not scorable).
+    Bob   (3 leads): B1 email+notes+hot, B2 email+notes+hot+custom,
+                     B3 emailless name+company (scorable, no notes/hot/custom).
+    Owner (1 lead):  O1 email+notes.
+    """
+    owner = (await otp_login(client, "owner@snyk.io"))["access_token"]  # first user -> owner
+    alice = (await otp_login(client, "alice@snyk.io"))["access_token"]
+    bob = (await otp_login(client, "bob@snyk.io"))["access_token"]
+    owner_id, alice_id, bob_id = (
+        await _me_id(client, owner),
+        await _me_id(client, alice),
+        await _me_id(client, bob),
+    )
+    event = await create_event(client, owner)
+    eid = event["id"]
+    field = await _add_field(client, owner, eid)
+    cv = [{"field_id": field["id"], "key": field["key"], "value": "Q3-Booth"}]
+
+    # Alice — captured across two event-local hours (10:00 and 11:00 PDT).
+    await _post_lead(client, alice, eid, captured_at="2026-05-04T10:15:00-07:00",
+                     email="a1@ex.com", notes="great chat", hot_flag=True, custom_values=cv)
+    await _post_lead(client, alice, eid, captured_at="2026-05-04T10:45:00-07:00",
+                     email="a2@ex.com", notes="follow up")
+    await _post_lead(client, alice, eid, captured_at="2026-05-04T11:05:00-07:00",
+                     email="a3@ex.com")
+    # A4 is empty (no email, no name, no company) -> not scorable.
+    await _post_lead(client, alice, eid, captured_at="2026-05-04T11:30:00-07:00")
+
+    # Bob + Owner — all in the 12:00 PDT hour.
+    await _post_lead(client, bob, eid, captured_at="2026-05-04T12:00:00-07:00",
+                     email="b1@ex.com", notes="hot prospect", hot_flag=True)
+    await _post_lead(client, bob, eid, captured_at="2026-05-04T12:10:00-07:00",
+                     email="b2@ex.com", notes="demo next qtr", hot_flag=True, custom_values=cv)
+    await _post_lead(client, bob, eid, captured_at="2026-05-04T12:20:00-07:00",
+                     first_name="Grace", last_name="Hopper", company="USN")  # emailless, scorable
+    await _post_lead(client, owner, eid, captured_at="2026-05-04T12:30:00-07:00",
+                     email="o1@ex.com", notes="quick note")
+
+    return (
+        {"owner": owner, "alice": alice, "bob": bob},
+        {"owner": owner_id, "alice": alice_id, "bob": bob_id},
+        eid,
+    )
+
+
+async def test_event_stats_match_hand_computed_control_set(client):
+    tokens, ids, eid = await _control_set(client)
+    r = await client.get(f"/v1/events/{eid}/stats", headers=auth(tokens["owner"]))
+    assert r.status_code == 200, r.text
+    s = r.json()
+
+    # Event-level totals (all 8 primary leads).
+    assert s["total_leads"] == 8
+    assert s["unique_reps"] == 3
+    assert s["hot_leads"] == 3  # A1, B1, B2
+    assert s["leads_with_notes"] == 5  # A1, A2, B1, B2, O1
+    assert s["note_rate"] == pytest.approx(5 / 8)
+    assert "computed_at" in s
+
+    # Leads over time, bucketed by event-LOCAL hour (proves AT TIME ZONE, not UTC).
+    buckets = {b["hour"][:13]: b["count"] for b in s["leads_over_time"]}
+    assert buckets == {"2026-05-04T10": 2, "2026-05-04T11": 2, "2026-05-04T12": 4}
+
+    # Per-teammate rollup + score.
+    bt = _by_user(s["by_teammate"])
+    alice, bob, owner = bt[ids["alice"]], bt[ids["bob"]], bt[ids["owner"]]
+
+    assert (alice["total_leads"], alice["scorable_leads"], alice["leads_with_notes"],
+            alice["hot_leads"], alice["leads_with_custom_fields"]) == (4, 3, 2, 1, 1)
+    assert alice["score"] == 3 + 2 * 2 + 3 * 1 + 2 * 1  # 12
+    assert alice["note_rate"] == pytest.approx(2 / 4)
+
+    assert (bob["total_leads"], bob["scorable_leads"], bob["leads_with_notes"],
+            bob["hot_leads"], bob["leads_with_custom_fields"]) == (3, 3, 2, 2, 1)
+    assert bob["score"] == 3 + 2 * 2 + 3 * 2 + 2 * 1  # 15
+
+    assert (owner["scorable_leads"], owner["leads_with_notes"], owner["hot_leads"]) == (1, 1, 0)
+    assert owner["score"] == 1 + 2 * 1  # 3
+
+
+async def test_personal_stats_match_control_set(client):
+    tokens, ids, eid = await _control_set(client)
+    r = await client.get(f"/v1/events/{eid}/stats/me", headers=auth(tokens["alice"]))
+    assert r.status_code == 200, r.text
+    me = r.json()
+    assert me["my_leads"] == 4
+    assert me["my_notes"] == 2
+    assert me["my_hot_leads"] == 1
+    assert me["note_rate"] == pytest.approx(2 / 4)
+
+    # Owner sees only their own single lead.
+    r = await client.get(f"/v1/events/{eid}/stats/me", headers=auth(tokens["owner"]))
+    o = r.json()
+    assert (o["my_leads"], o["my_notes"], o["my_hot_leads"]) == (1, 1, 0)
+    assert o["note_rate"] == pytest.approx(1.0)
+
+
+async def test_personal_stats_today_is_event_local_and_by_capture_day(client, db_session):
+    """`my_leads_today` buckets on captured_at in the event's timezone, so an offline lead
+    captured yesterday (local) but synced today belongs to yesterday."""
+    from app.core import stats
+    from app.models import Event
+
+    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    uid = uuid.UUID(await _me_id(client, token))
+    event = await create_event(client, token)
+    eid = event["id"]
+
+    # Two leads on event-local 2026-05-05, one on 2026-05-04 (incl. a late-night capture).
+    await _post_lead(client, token, eid, captured_at="2026-05-05T09:00:00-07:00", email="t1@ex.com")
+    await _post_lead(client, token, eid, captured_at="2026-05-05T20:00:00-07:00", email="t2@ex.com")
+    await _post_lead(client, token, eid, captured_at="2026-05-04T23:30:00-07:00", email="t3@ex.com")
+
+    ev = await db_session.get(Event, uuid.UUID(eid))
+    ref = datetime(2026, 5, 5, 12, 0, tzinfo=ZoneInfo(TZ))  # "now" = midday May 5, event-local
+    ps = await stats.personal_stats(db_session, ev, uid, now=ref)
+    assert ps.my_leads == 3
+    assert ps.my_leads_today == 2  # only the two captured on May 5 (local)
+
+
+async def test_leaderboard_ranks_categories_and_my_rank(client):
+    tokens, ids, eid = await _control_set(client)
+    r = await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(tokens["bob"]))
+    assert r.status_code == 200, r.text
+    lb = r.json()
+    assert lb["enabled"] is True
+    assert lb["weights"] == {"scorable": 1, "notes": 2, "hot": 3, "custom": 2}
+
+    # Most leads (by score): Bob 15 > Alice 12 > Owner 3.
+    ml = lb["most_leads"]
+    assert [(row["user_id"], row["rank"], row["score"]) for row in ml] == [
+        (ids["bob"], 1, 15),
+        (ids["alice"], 2, 12),
+        (ids["owner"], 3, 3),
+    ]
+    # Bob is the caller -> his own rank.
+    assert lb["my_rank"] == 1
+
+    # Best notes (note rate, min-leads gate excludes Owner's 1-lead 100%): Bob 0.667 > Alice 0.5.
+    bn = lb["best_notes"]
+    assert [row["user_id"] for row in bn] == [ids["bob"], ids["alice"]]
+    assert bn[0]["note_rate"] == pytest.approx(2 / 3)
+    assert ids["owner"] not in {row["user_id"] for row in bn}
+
+    # Most hot: Bob 2 > Alice 1 > Owner 0.
+    mh = lb["most_hot"]
+    assert [(row["user_id"], row["hot_leads"]) for row in mh][:2] == [
+        (ids["bob"], 2),
+        (ids["alice"], 1),
+    ]
+
+    # Single source of truth: leaderboard rows == /stats by_teammate for the same user.
+    s = (await client.get(f"/v1/events/{eid}/stats", headers=auth(tokens["bob"]))).json()
+    bt = _by_user(s["by_teammate"])
+    for row in ml:
+        assert row["score"] == bt[row["user_id"]]["score"]
+        assert row["scorable_leads"] == bt[row["user_id"]]["scorable_leads"]
+
+
+async def test_rank_ties_share_rank_and_skip(client):
+    """RANK() semantics: an exact tie (same score AND same notes) shares a rank, and the
+    next distinct score skips the consumed rank slots."""
+    owner = (await otp_login(client, "owner@snyk.io"))["access_token"]
+    p = (await otp_login(client, "p@snyk.io"))["access_token"]
+    q = (await otp_login(client, "q@snyk.io"))["access_token"]
+    pid, qid, oid = await _me_id(client, p), await _me_id(client, q), await _me_id(client, owner)
+    eid = (await create_event(client, owner))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    # P and Q: identical (1 scorable + 1 note each => score 3, notes 1) -> tie at rank 1.
+    await _post_lead(client, p, eid, captured_at=ts, email="p1@ex.com", notes="n")
+    await _post_lead(client, q, eid, captured_at=ts, email="q1@ex.com", notes="n")
+    # Owner: 1 scorable, no notes => score 1 -> rank 3 (rank 2 is skipped).
+    await _post_lead(client, owner, eid, captured_at=ts, email="o@ex.com")
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(owner))).json()
+    ranks = {row["user_id"]: row["rank"] for row in lb["most_leads"]}
+    assert ranks[pid] == 1 and ranks[qid] == 1
+    assert ranks[oid] == 3  # rank 2 consumed by the tie
+
+
+async def test_notes_break_score_ties(client):
+    """Equal score, different notes: the rep with more notes ranks higher (notes is the
+    tiebreak in `ORDER BY score DESC, leads_with_notes DESC`)."""
+    owner = (await otp_login(client, "owner@snyk.io"))["access_token"]
+    hi = (await otp_login(client, "hi@snyk.io"))["access_token"]
+    lo = (await otp_login(client, "lo@snyk.io"))["access_token"]
+    hi_id, lo_id = await _me_id(client, hi), await _me_id(client, lo)
+    eid = (await create_event(client, owner))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    # hi: 2 scorable + 2 notes => score 2 + 2*2 = 6, notes = 2.
+    await _post_lead(client, hi, eid, captured_at=ts, email="h1@ex.com", notes="a")
+    await _post_lead(client, hi, eid, captured_at=ts, email="h2@ex.com", notes="b")
+    # lo: 1 scorable + 1 note + 1 hot => score 1 + 2 + 3 = 6, notes = 1.
+    await _post_lead(client, lo, eid, captured_at=ts, email="l1@ex.com", notes="x", hot_flag=True)
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(owner))).json()
+    scored = {row["user_id"]: row for row in lb["most_leads"]}
+    assert scored[hi_id]["score"] == 6 and scored[lo_id]["score"] == 6  # genuine tie
+    assert scored[hi_id]["rank"] == 1  # more notes -> wins the tie
+    assert scored[lo_id]["rank"] == 2
+
+
+async def test_custom_field_emptiness_for_jsonb_values(client):
+    """leads_with_custom_fields counts a lead iff it has a non-empty JSONB custom value.
+    Empty = null / "" / [] / {} (and absent). Deliberate 0 / false DO count."""
+    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    uid = await _me_id(client, token)
+    eid = (await create_event(client, token))["id"]
+    field = await _add_field(client, token, eid)
+    fid, key = field["id"], field["key"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    def cv(value):
+        return [{"field_id": fid, "key": key, "value": value}]
+
+    # Filled (3): a real string, numeric 0, boolean false.
+    await _post_lead(client, token, eid, captured_at=ts, email="f1@ex.com",
+                     custom_values=cv("ACME"))
+    await _post_lead(client, token, eid, captured_at=ts, email="f2@ex.com", custom_values=cv(0))
+    await _post_lead(client, token, eid, captured_at=ts, email="f3@ex.com", custom_values=cv(False))
+    # Empty (6): empty string, whitespace string, escaped-whitespace, empty list, null, absent.
+    await _post_lead(client, token, eid, captured_at=ts, email="e1@ex.com", custom_values=cv(""))
+    await _post_lead(client, token, eid, captured_at=ts, email="e2@ex.com", custom_values=cv("   "))
+    await _post_lead(client, token, eid, captured_at=ts, email="e3@ex.com",
+                     custom_values=cv("\n\t"))
+    await _post_lead(client, token, eid, captured_at=ts, email="e4@ex.com", custom_values=cv([]))
+    await _post_lead(client, token, eid, captured_at=ts, email="e5@ex.com", custom_values=cv(None))
+    await _post_lead(client, token, eid, captured_at=ts, email="e6@ex.com")
+
+    s = (await client.get(f"/v1/events/{eid}/stats", headers=auth(token))).json()
+    me = _by_user(s["by_teammate"])[uid]
+    assert me["total_leads"] == 9
+    assert me["leads_with_custom_fields"] == 3  # only "ACME", 0, False count
+
+
+async def test_unknown_custom_field_id_is_rejected(client):
+    """A rep can't attach a bogus custom field_id to earn the leaderboard custom term —
+    ingest and patch both 422, and the failed ingest rolls back (no orphan lead)."""
+    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    eid = (await create_event(client, token))["id"]
+    bogus = [{"field_id": str(uuid.uuid4()), "key": "campaign", "value": "Q3"}]
+
+    cu = str(uuid.uuid4())
+    body = {"client_uuid": cu, "captured_at": "2026-05-04T10:00:00-07:00", "source_type": "manual",
+            "email": "x@ex.com", "custom_values": bogus}
+    r = await client.post(f"/v1/events/{eid}/leads", json=body,
+                          headers={**auth(token), "Idempotency-Key": cu})
+    assert r.status_code == 422, r.text
+    leads = (await client.get(f"/v1/events/{eid}/leads", headers=auth(token))).json()
+    assert leads["count"] == 0  # atomic rollback — no lead persisted
+
+    # A clean lead, then a patch that tries to attach a bogus field_id -> 422.
+    lead = await _post_lead(client, token, eid, captured_at="2026-05-04T10:00:00-07:00",
+                            email="y@ex.com")
+    p = await client.patch(f"/v1/leads/{lead['id']}", json={"custom_values": bogus},
+                           headers=auth(token))
+    assert p.status_code == 422, p.text
+
+
+async def test_whitespace_only_notes_do_not_count(client):
+    """A whitespace-only note ("  ") isn't real context — it must not earn the notes score term."""
+    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    uid = await _me_id(client, token)
+    eid = (await create_event(client, token))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+    await _post_lead(client, token, eid, captured_at=ts, email="n1@ex.com", notes="real note")
+    await _post_lead(client, token, eid, captured_at=ts, email="n2@ex.com", notes="   ")
+    await _post_lead(client, token, eid, captured_at=ts, email="n3@ex.com", notes="")
+
+    s = (await client.get(f"/v1/events/{eid}/stats", headers=auth(token))).json()
+    assert s["leads_with_notes"] == 1
+    me = _by_user(s["by_teammate"])[uid]
+    assert me["leads_with_notes"] == 1
+    ps = (await client.get(f"/v1/events/{eid}/stats/me", headers=auth(token))).json()
+    assert ps["my_notes"] == 1
+
+
+async def test_duplicate_dedup_state_excluded_from_rollup(client, db_session):
+    """A dedup_state='duplicate' lead is excluded from stats and score (only 'primary' counts)."""
+    from app.models import Lead
+
+    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    uid = uuid.UUID(await _me_id(client, token))
+    eid = (await create_event(client, token))["id"]
+    # One real primary lead with a note.
+    await _post_lead(client, token, eid, captured_at="2026-05-04T10:00:00-07:00",
+                     email="dupe@ex.com", notes="real")
+    # Inject a 'duplicate' of the same person (the partial unique index only covers 'primary').
+    db_session.add(Lead(
+        event_id=uuid.UUID(eid), captured_by=uid, client_uuid=uuid.uuid4(),
+        email="dupe@ex.com", notes="dup", hot_flag=True, scorable=True,
+        dedup_state="duplicate", captured_at=datetime(2026, 5, 4, 17, 5, tzinfo=ZoneInfo("UTC")),
+    ))
+    await db_session.commit()
+
+    s = (await client.get(f"/v1/events/{eid}/stats", headers=auth(token))).json()
+    assert s["total_leads"] == 1  # the duplicate is not counted
+    me = _by_user(s["by_teammate"])[str(uid)]
+    assert (me["total_leads"], me["scorable_leads"], me["hot_leads"]) == (1, 1, 0)
+
+
+async def test_leaderboard_toggle_off_disables_board_but_not_stats(client, db_session):
+    from app.models import Event
+
+    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    eid = (await create_event(client, token))["id"]
+    await _post_lead(client, token, eid, captured_at="2026-05-04T10:00:00-07:00", email="x@ex.com")
+
+    # Flip the per-event toggle off.
+    ev = await db_session.get(Event, uuid.UUID(eid))
+    ev.leaderboard_enabled = False
+    await db_session.commit()
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(token))).json()
+    assert lb["enabled"] is False
+    assert lb["most_leads"] == []
+    # Stats remain available regardless of the leaderboard toggle.
+    s = await client.get(f"/v1/events/{eid}/stats", headers=auth(token))
+    assert s.status_code == 200 and s.json()["total_leads"] == 1
+
+
+async def test_empty_event_stats_and_leaderboard(client):
+    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    eid = (await create_event(client, token))["id"]
+
+    s = (await client.get(f"/v1/events/{eid}/stats", headers=auth(token))).json()
+    assert (s["total_leads"], s["unique_reps"], s["hot_leads"]) == (0, 0, 0)
+    assert s["note_rate"] is None  # undefined on zero leads, not 0
+    assert s["leads_over_time"] == [] and s["by_teammate"] == []
+
+    me = (await client.get(f"/v1/events/{eid}/stats/me", headers=auth(token))).json()
+    assert (me["my_leads"], me["my_notes"], me["my_hot_leads"]) == (0, 0, 0)
+    assert me["note_rate"] is None
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(token))).json()
+    assert lb["most_leads"] == [] and lb["my_rank"] is None
+
+
+@pytest.mark.parametrize("path", ["stats", "stats/me", "leaderboard"])
+async def test_stats_endpoints_require_auth(client, path):
+    eid = uuid.uuid4()
+    r = await client.get(f"/v1/events/{eid}/{path}")
+    assert r.status_code in (401, 403)  # HTTPBearer rejects a missing token
+
+
+@pytest.mark.parametrize("path", ["stats", "stats/me", "leaderboard"])
+async def test_stats_unknown_event_is_404(client, path):
+    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    r = await client.get(f"/v1/events/{uuid.uuid4()}/{path}", headers=auth(token))
+    assert r.status_code == 404

@@ -104,3 +104,14 @@ async def client():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
+
+
+@pytest.fixture
+async def db_session():
+    """A raw app-role session for tests that call core query functions directly or insert
+    rows the API won't create (e.g. a dedup_state='duplicate' lead). Sees data the client
+    committed, since both share the same engine/DB."""
+    from app.database import SessionLocal
+
+    async with SessionLocal() as session:
+        yield session

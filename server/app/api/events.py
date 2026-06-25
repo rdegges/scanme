@@ -62,6 +62,7 @@ async def create_event(
         join_code=_join_code(),
         consent_basis=body.consent_basis or "legitimate_interest",
         notice_version=body.notice_version or "v1",
+        leaderboard_enabled=body.leaderboard_enabled,
         created_by=user.id,
     )
     db.add(event)

@@ -65,6 +65,7 @@ class EventCreate(BaseModel):
     location: str | None = None
     consent_basis: str | None = None
     notice_version: str | None = None
+    leaderboard_enabled: bool = True
 
 
 class CustomFieldCreate(BaseModel):
@@ -99,6 +100,7 @@ class EventOut(ORMModel):
     join_code: str
     consent_basis: str
     notice_version: str
+    leaderboard_enabled: bool
     created_by: uuid.UUID
     created_at: datetime
 
@@ -216,3 +218,68 @@ class ExtractionStatusOut(BaseModel):
     model_used: str | None = None
     attempts: int = 0
     error: str | None = None
+
+
+# --- stats & leaderboard (M2, §12/§13) ---
+class TeammateStat(BaseModel):
+    """Per-rep rollup row — the single source of truth shared by /stats and /leaderboard."""
+
+    user_id: uuid.UUID
+    display_name: str
+    total_leads: int
+    scorable_leads: int
+    leads_with_notes: int
+    hot_leads: int
+    leads_with_custom_fields: int
+    score: int
+    note_rate: float | None
+
+
+class LeadsOverTimeBucket(BaseModel):
+    hour: datetime  # event-local hour (naive wall-clock, via captured_at AT TIME ZONE event.tz)
+    count: int
+
+
+class EventStats(BaseModel):
+    event_id: uuid.UUID
+    total_leads: int
+    unique_reps: int
+    hot_leads: int
+    leads_with_notes: int
+    note_rate: float | None  # None when there are no leads (undefined, not zero)
+    leads_over_time: list[LeadsOverTimeBucket]
+    by_teammate: list[TeammateStat]
+    computed_at: datetime
+
+
+class PersonalStats(BaseModel):
+    event_id: uuid.UUID
+    user_id: uuid.UUID
+    my_leads: int
+    my_leads_today: int  # event-local calendar day, by captured_at
+    my_notes: int
+    my_hot_leads: int
+    note_rate: float | None
+    computed_at: datetime
+
+
+class LeaderboardStanding(TeammateStat):
+    rank: int
+
+
+class LeaderboardWeightsOut(BaseModel):
+    scorable: int
+    notes: int
+    hot: int
+    custom: int
+
+
+class LeaderboardResponse(BaseModel):
+    event_id: uuid.UUID
+    enabled: bool  # the competitive view is per-event toggleable (§13.6); stats stay on
+    weights: LeaderboardWeightsOut
+    my_rank: int | None  # the caller's rank on the primary (most-leads) board
+    most_leads: list[LeaderboardStanding]
+    best_notes: list[LeaderboardStanding]
+    most_hot: list[LeaderboardStanding]
+    computed_at: datetime

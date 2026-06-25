@@ -6,7 +6,7 @@ from arq.connections import RedisSettings
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, events, health, leads, me, uploads
+from app.api import auth, events, health, leads, me, stats, uploads
 from app.config import settings
 
 # In dev, surface app logs (incl. the console-email OTP) at INFO. Production wires
@@ -50,5 +50,5 @@ app.add_middleware(
 
 # /health is unversioned (infra); everything else is mounted under /v1.
 app.include_router(health.router)
-for r in (auth.router, me.router, events.router, leads.router, uploads.router):
+for r in (auth.router, me.router, events.router, leads.router, stats.router, uploads.router):
     app.include_router(r, prefix="/v1")

@@ -119,6 +119,8 @@ class Event(Base):
         String(24), default="legitimate_interest", nullable=False
     )
     notice_version: Mapped[str] = mapped_column(String(40), default="v1", nullable=False)
+    # The competitive view is per-event toggleable (§13.6); stats are always on.
+    leaderboard_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(

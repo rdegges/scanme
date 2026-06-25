@@ -72,6 +72,18 @@ class Settings(BaseSettings):
     # PII default: delete the captured image once extraction reaches a terminal state.
     retain_capture_image: bool = False
 
+    # Leaderboard scoring (§13). The quality-weighted score is the four-term expression
+    #   score = w_scorable*scorable + w_notes*notes + w_hot*hot + w_custom*custom_fields
+    # surfaced identically by /stats by_teammate and /leaderboard. Tunable per deploy so a
+    # self-hoster can reweight without a release; ship the §13.1 defaults.
+    leaderboard_weight_scorable: int = 1
+    leaderboard_weight_notes: int = 2
+    leaderboard_weight_hot: int = 3
+    leaderboard_weight_custom: int = 2
+    # Min leads a rep needs to qualify for the "Best Notes" category, so one perfect-note
+    # lead can't top the note-rate board (§13.2).
+    leaderboard_best_notes_min_leads: int = 3
+
     cors_origins: list[str] = ["*"]
 
     @staticmethod
