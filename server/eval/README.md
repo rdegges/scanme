@@ -41,6 +41,12 @@ docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
    pip install -q pillow && python server/eval/generate_images.py"
 ```
 
-> Calibration note: the per-field confidence + the `0.7` `needs_review` threshold are
-> pre-calibration defaults. Run this eval with a key, then tune the threshold against the results
-> before trusting auto-accept (M1 §15.5).
+## Calibration result (2026-06-25, claude-sonnet-4-6)
+
+First real-Claude run over the corpus: **14/15 images fully correct, 99% per-field**, and a clean
+confidence separation — good images score ≥0.95, the blurry card ~0.72. The threshold sweep showed
+**0.75–0.95 all give 15/15 `needs_review` accuracy**, so the default is now **0.85** (margin against
+drift; degraded captures route to review, clean ones auto-accept). The one field miss is `img04`
+("España" extracted as "Spain" — literal-vs-normalized, lead still correct).
+
+Re-run this eval (and re-tune the threshold in `app/config.py`) whenever the model id changes.

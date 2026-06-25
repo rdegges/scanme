@@ -63,9 +63,11 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     extraction_model_id: str = "claude-sonnet-4-6"
     extraction_highres_model_id: str = "claude-opus-4-8"
-    # Pre-calibration default; the per-field confidence + this threshold are tuned against
-    # the labeled eval set before being trusted (M1 §15.5).
-    extraction_confidence_threshold: float = 0.7
+    # Calibrated against the labeled eval corpus (server/eval, 2026-06-25, claude-sonnet-4-6):
+    # clean images score >=0.95 and a blurry/degraded card ~0.72, so 0.85 routes degraded
+    # captures to needs_review while leaving good ones auto-accepted. Re-run the eval to re-tune
+    # when the model id changes (M1 §15.5).
+    extraction_confidence_threshold: float = 0.85
     extraction_max_tries: int = 3
     # PII default: delete the captured image once extraction reaches a terminal state.
     retain_capture_image: bool = False

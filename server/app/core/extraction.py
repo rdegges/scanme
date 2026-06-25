@@ -34,13 +34,25 @@ EXTRACTION_PROMPT = (
     "You are extracting contact details from a photo of an event attendee's conference "
     "badge or business card. Use the record_lead tool to report ONLY what is clearly "
     "visible in the image. Never guess or invent a value — if a field is absent or "
-    "illegible, return null for it. Give a calibrated confidence in [0,1] for each field "
-    "you do return, and an overall_confidence for the extraction as a whole."
+    "illegible, return null for it. Only report a job_title that is a specific person's "
+    "professional title; do NOT treat sponsorship tiers (e.g. 'Platinum Sponsor'), event "
+    "roles (e.g. 'Volunteer', 'Staff', 'Speaker', 'Attendee'), or generic banner text as a "
+    "job_title — but DO still capture a visible email or company even when no person is named. "
+    "Give a calibrated confidence in [0,1] for each field you return, and an overall_confidence "
+    "in [0,1] for the extraction as a whole (lower it for blurry, low-contrast, or partial images)."
 )
 
 
 def valid_email(email: str | None) -> bool:
     return bool(email and _EMAIL_RE.match(email))
+
+
+def _as_float(value: object) -> float | None:
+    """Coerce a model-returned confidence to float, tolerating null / strings / junk."""
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass
@@ -194,12 +206,17 @@ class ClaudeExtractionProvider:
             return ExtractionResult(model_used=self.model_id, refused=True)
 
         data = block.input or {}
-        confidence = data.get("per_field_confidence") or {}
+        # Defensive: per_field_confidence may be null / a non-dict, and any confidence value
+        # may be null / a non-number — coerce and drop what doesn't parse.
+        raw_conf = data.get("per_field_confidence")
+        conf_items = raw_conf.items() if isinstance(raw_conf, dict) else []
         return ExtractionResult(
             model_used=self.model_id,
-            per_field_confidence={k: float(v) for k, v in confidence.items()},
-            overall_confidence=float(data.get("overall_confidence", 0.0)),
-            **{k: data.get(k) for k in CONTACT_FIELDS},
+            per_field_confidence={
+                k: f for k, v in conf_items if (f := _as_float(v)) is not None
+            },
+            overall_confidence=_as_float(data.get("overall_confidence")) or 0.0,
+            **{k: (v if isinstance(v := data.get(k), str) else None) for k in CONTACT_FIELDS},
         )
 
 
