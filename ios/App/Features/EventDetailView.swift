@@ -62,6 +62,11 @@ struct EventDetailView: View {
                     LeadListView(eventID: event.id)
                 }
                 .accessibilityIdentifier("event.viewLeads")
+
+                NavigationLink("Leaderboard & stats") {
+                    EventStatsView(eventID: event.id)
+                }
+                .accessibilityIdentifier("event.stats")
             }
         }
         .navigationTitle(event.name)

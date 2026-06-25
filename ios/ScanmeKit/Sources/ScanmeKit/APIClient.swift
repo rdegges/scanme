@@ -174,6 +174,19 @@ public final class APIClient: Sendable {
         try await get("v1/leads/\(leadId.uuidString)/extraction", as: ExtractionStatusOut.self)
     }
 
+    // MARK: - Stats & leaderboard
+    public func eventStats(eventId: UUID) async throws -> EventStatsOut {
+        try await get("v1/events/\(eventId.uuidString)/stats", as: EventStatsOut.self)
+    }
+
+    public func myStats(eventId: UUID) async throws -> PersonalStatsOut {
+        try await get("v1/events/\(eventId.uuidString)/stats/me", as: PersonalStatsOut.self)
+    }
+
+    public func leaderboard(eventId: UUID) async throws -> LeaderboardResponse {
+        try await get("v1/events/\(eventId.uuidString)/leaderboard", as: LeaderboardResponse.self)
+    }
+
     // MARK: - Image upload (presigned PUT)
     public func presignUpload(contentType: String, ext: String) async throws -> UploadResponse {
         struct Body: Encodable { let contentType: String; let ext: String }

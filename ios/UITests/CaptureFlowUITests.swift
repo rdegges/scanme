@@ -204,6 +204,54 @@ final class CaptureFlowUITests: XCTestCase {
         )
     }
 
+    /// View the in-app Stats & Leaderboard: open an event's stats, confirm the personal tiles,
+    /// the event totals, the leaderboard standings + "your rank" render (from the in-memory
+    /// canned board), and that switching leaderboard categories keeps the board on screen.
+    func testViewLeaderboardAndStats() {
+        launchApp()
+        let eventName = "Stats Booth"
+
+        let createButton = app.buttons["events.empty.create"]
+        XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
+        createButton.tap()
+        let nameField = app.textFields["createEvent.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        nameField.tap()
+        nameField.typeText(eventName)
+        app.buttons["createEvent.submit"].tap()
+        app.staticTexts[eventName].tap()
+        expectScreen(app.navigationBars[eventName], "event detail")
+
+        let statsLink = app.buttons["event.stats"]
+        XCTAssertTrue(statsLink.waitForExistence(timeout: 5), "Leaderboard & stats action missing.")
+        statsLink.tap()
+        expectScreen(app.navigationBars["Stats"], "stats screen")
+
+        // Personal + event numbers rendered.
+        XCTAssertTrue(anyElement("stats.myLeads").waitForExistence(timeout: 5), "Personal leads tile missing.")
+        XCTAssertTrue(anyElement("stats.totalLeads").exists, "Event total leads missing.")
+
+        // Leaderboard: top standing, the caller's rank, and the category control all render.
+        XCTAssertTrue(anyElement("standing.1").waitForExistence(timeout: 5), "Top standing missing.")
+        XCTAssertTrue(anyElement("leaderboard.myRank").exists, "Your-rank row missing.")
+
+        // Switch category; the board should re-render under the new category.
+        let bestNotes = app.buttons["Best Notes"]
+        XCTAssertTrue(bestNotes.waitForExistence(timeout: 5), "Best Notes category missing.")
+        bestNotes.tap()
+        XCTAssertTrue(
+            anyElement("standing.1").waitForExistence(timeout: 5),
+            "Standings should still render after switching category."
+        )
+    }
+
+    /// Find an element by accessibility identifier regardless of its element type — the stat
+    /// tiles and standing rows use `.accessibilityElement(children: .combine)`, so they surface
+    /// as combined elements rather than plain static texts.
+    private func anyElement(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
     /// Assert we reached an expected screen, dumping the live hierarchy if we didn't.
     private func expectScreen(_ element: XCUIElement, _ description: String) {
         if !element.waitForExistence(timeout: 5) {

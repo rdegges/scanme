@@ -164,6 +164,83 @@ public struct LeadPatch: Codable, Sendable, Equatable {
     }
 }
 
+// MARK: - Stats & leaderboard (M2, BUILD_PLAN §12/§13)
+
+/// One rep's rollup row — the single source of truth shared by /stats and /leaderboard.
+public struct TeammateStat: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID { userId }
+    public let userId: UUID
+    public let displayName: String
+    public let totalLeads: Int
+    public let scorableLeads: Int
+    public let leadsWithNotes: Int
+    public let hotLeads: Int
+    public let leadsWithCustomFields: Int
+    public let score: Int
+    public let noteRate: Double?
+}
+
+public struct LeadsOverTimeBucket: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { hour }
+    public let hour: String  // event-local hour, ISO-8601 naive (no offset)
+    public let count: Int
+}
+
+public struct EventStatsOut: Codable, Sendable, Equatable {
+    public let eventId: UUID
+    public let totalLeads: Int
+    public let uniqueReps: Int
+    public let hotLeads: Int
+    public let leadsWithNotes: Int
+    public let noteRate: Double?  // nil when there are no leads (undefined, not zero)
+    public let leadsOverTime: [LeadsOverTimeBucket]
+    public let byTeammate: [TeammateStat]
+    public let computedAt: String
+}
+
+public struct PersonalStatsOut: Codable, Sendable, Equatable {
+    public let eventId: UUID
+    public let userId: UUID
+    public let myLeads: Int
+    public let myLeadsToday: Int
+    public let myNotes: Int
+    public let myHotLeads: Int
+    public let noteRate: Double?
+    public let computedAt: String
+}
+
+public struct LeaderboardStanding: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID { userId }
+    public let rank: Int
+    public let userId: UUID
+    public let displayName: String
+    public let totalLeads: Int
+    public let scorableLeads: Int
+    public let leadsWithNotes: Int
+    public let hotLeads: Int
+    public let leadsWithCustomFields: Int
+    public let score: Int
+    public let noteRate: Double?
+}
+
+public struct LeaderboardWeights: Codable, Sendable, Equatable {
+    public let scorable: Int
+    public let notes: Int
+    public let hot: Int
+    public let custom: Int
+}
+
+public struct LeaderboardResponse: Codable, Sendable, Equatable {
+    public let eventId: UUID
+    public let enabled: Bool  // the competitive view is per-event toggleable (§13.6)
+    public let weights: LeaderboardWeights
+    public let myRank: Int?  // the caller's rank on the primary (most-leads) board
+    public let mostLeads: [LeaderboardStanding]
+    public let bestNotes: [LeaderboardStanding]
+    public let mostHot: [LeaderboardStanding]
+    public let computedAt: String
+}
+
 public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let clientUuid: UUID

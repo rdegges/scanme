@@ -21,6 +21,9 @@ public protocol ScanmeAPI: Sendable {
     func extractionStatus(leadId: UUID) async throws -> ExtractionStatusOut
     func presignUpload(contentType: String, ext: String) async throws -> UploadResponse
     func uploadImage(to url: URL, fileURL: URL, contentType: String) async throws
+    func eventStats(eventId: UUID) async throws -> EventStatsOut
+    func myStats(eventId: UUID) async throws -> PersonalStatsOut
+    func leaderboard(eventId: UUID) async throws -> LeaderboardResponse
 }
 
 extension APIClient: ScanmeAPI {}
@@ -204,5 +207,88 @@ public actor FakeAPI: ScanmeAPI {
         }
         extractable.remove(id)  // reviewed/edited — stop simulating extraction for it
         return updated
+    }
+
+    // MARK: - Stats & leaderboard (canned, deterministic — like the extraction stub above)
+    // A fixed 3-rep board including the seeded QA user (rank 2) so the screen, categories, and
+    // "your rank" all render in UI tests regardless of what's been captured.
+    private static let graceId = UUID(uuidString: "00000000-0000-0000-0000-0000000000A1")!
+    private static let alanId = UUID(uuidString: "00000000-0000-0000-0000-0000000000A2")!
+    private static let computedAt = "2026-05-04T18:00:00Z"
+
+    private struct Rep {
+        let userId: UUID, name: String
+        let leads, scorable, notes, hot, custom, score: Int
+        let noteRate: Double
+    }
+
+    private func demoReps() -> [Rep] {
+        // Pre-sorted by score desc (weights 1/2/3/2): Grace 29 > QA 19 > Alan 9.
+        [
+            Rep(userId: Self.graceId, name: "Grace Hopper", leads: 6, scorable: 6, notes: 5,
+                hot: 3, custom: 2, score: 29, noteRate: 5.0 / 6.0),
+            Rep(userId: userId, name: "QA Rep", leads: 5, scorable: 5, notes: 3,
+                hot: 2, custom: 1, score: 19, noteRate: 0.6),
+            Rep(userId: Self.alanId, name: "Alan Turing", leads: 4, scorable: 4, notes: 1,
+                hot: 1, custom: 0, score: 9, noteRate: 0.25),
+        ]
+    }
+
+    private func teammate(_ r: Rep) -> TeammateStat {
+        TeammateStat(
+            userId: r.userId, displayName: r.name, totalLeads: r.leads, scorableLeads: r.scorable,
+            leadsWithNotes: r.notes, hotLeads: r.hot, leadsWithCustomFields: r.custom,
+            score: r.score, noteRate: r.noteRate
+        )
+    }
+
+    private func standing(_ r: Rep, rank: Int) -> LeaderboardStanding {
+        LeaderboardStanding(
+            rank: rank, userId: r.userId, displayName: r.name, totalLeads: r.leads,
+            scorableLeads: r.scorable, leadsWithNotes: r.notes, hotLeads: r.hot,
+            leadsWithCustomFields: r.custom, score: r.score, noteRate: r.noteRate
+        )
+    }
+
+    private func requireEvent(_ id: UUID) throws {
+        guard events.contains(where: { $0.id == id }) else {
+            throw APIError(status: 404, message: "event not found")
+        }
+    }
+
+    public func eventStats(eventId: UUID) async throws -> EventStatsOut {
+        try requireEvent(eventId)
+        let reps = demoReps()
+        return EventStatsOut(
+            eventId: eventId, totalLeads: 15, uniqueReps: reps.count, hotLeads: 6,
+            leadsWithNotes: 9, noteRate: 0.6,
+            leadsOverTime: [
+                LeadsOverTimeBucket(hour: "2026-05-04T10:00:00", count: 5),
+                LeadsOverTimeBucket(hour: "2026-05-04T11:00:00", count: 6),
+                LeadsOverTimeBucket(hour: "2026-05-04T12:00:00", count: 4),
+            ],
+            byTeammate: reps.map(teammate), computedAt: Self.computedAt
+        )
+    }
+
+    public func myStats(eventId: UUID) async throws -> PersonalStatsOut {
+        try requireEvent(eventId)
+        return PersonalStatsOut(
+            eventId: eventId, userId: userId, myLeads: 5, myLeadsToday: 2, myNotes: 3,
+            myHotLeads: 2, noteRate: 0.6, computedAt: Self.computedAt
+        )
+    }
+
+    public func leaderboard(eventId: UUID) async throws -> LeaderboardResponse {
+        try requireEvent(eventId)
+        let reps = demoReps()
+        // note-rate and hot orderings happen to match the score order for this canned board.
+        let ranked = reps.enumerated().map { standing($0.element, rank: $0.offset + 1) }
+        return LeaderboardResponse(
+            eventId: eventId, enabled: true,
+            weights: LeaderboardWeights(scorable: 1, notes: 2, hot: 3, custom: 2),
+            myRank: 2, mostLeads: ranked, bestNotes: ranked, mostHot: ranked,
+            computedAt: Self.computedAt
+        )
     }
 }
