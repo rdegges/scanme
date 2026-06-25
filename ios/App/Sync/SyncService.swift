@@ -59,7 +59,35 @@ final class SyncService {
         for record in (try? context.fetch(resume)) ?? [] {
             if let id = record.serverLeadID { await pollAndMerge(record, serverId: id, maxAttempts: 2) }
         }
+
+        // Push any rep edits to already-synced leads (PATCH, not re-ingest).
+        let edited = FetchDescriptor<LeadRecord>(
+            predicate: #Predicate { $0.statusRaw == synced && $0.pendingEditSync == true }
+        )
+        for record in (try? context.fetch(edited)) ?? [] {
+            await syncEdit(record)
+        }
         refreshPendingCount()
+    }
+
+    /// PATCH an already-synced lead the rep edited. No-op if it never synced (the pending ingest
+    /// carries the edits). Clears the flag on success; leaves it set to retry on failure.
+    func syncEdit(_ lead: LeadRecord) async {
+        guard lead.pendingEditSync, let serverId = lead.serverLeadID else { return }
+        do {
+            _ = try await api.patchLead(serverId, lead.toLeadPatch())
+            lead.pendingEditSync = false
+            lead.lastError = nil
+            try? context.save()
+        } catch let error as APIError where (400..<500).contains(error.status) && error.status != 429 {
+            // Non-retryable (e.g. an invalid field → 422). Drop the patch to avoid an endless
+            // retry loop; the local edit stands and the rep can re-edit to fix it.
+            lead.pendingEditSync = false
+            lead.lastError = "edit not synced (\(error.status)): \(error.message)"
+            try? context.save()
+        } catch {
+            // Transient (5xx / network / 429) — leave pendingEditSync set; syncPending retries.
+        }
     }
 
     /// Sync a single record immediately after capture; for a photo lead, poll extraction to

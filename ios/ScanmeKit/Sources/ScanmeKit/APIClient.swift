@@ -166,6 +166,10 @@ public final class APIClient: Sendable {
         try await get("v1/leads/\(id.uuidString)", as: LeadOut.self)
     }
 
+    public func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
+        try await send(.patch, "v1/leads/\(id.uuidString)", body: patch, as: LeadOut.self)
+    }
+
     public func extractionStatus(leadId: UUID) async throws -> ExtractionStatusOut {
         try await get("v1/leads/\(leadId.uuidString)/extraction", as: ExtractionStatusOut.self)
     }

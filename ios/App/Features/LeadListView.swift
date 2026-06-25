@@ -31,7 +31,11 @@ struct LeadListView: View {
                 List {
                     Section {
                         ForEach(leads) { lead in
-                            LeadRow(lead: lead)
+                            NavigationLink {
+                                LeadDetailView(lead: lead)
+                            } label: {
+                                LeadRow(lead: lead)
+                            }
                         }
                     } header: {
                         header

@@ -17,6 +17,7 @@ public protocol ScanmeAPI: Sendable {
     func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut
     func listLeads(eventId: UUID) async throws -> LeadListResponse
     func lead(_ id: UUID) async throws -> LeadOut
+    func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut
     func extractionStatus(leadId: UUID) async throws -> ExtractionStatusOut
     func presignUpload(contentType: String, ext: String) async throws -> UploadResponse
     func uploadImage(to url: URL, fileURL: URL, contentType: String) async throws
@@ -181,5 +182,27 @@ public actor FakeAPI: ScanmeAPI {
             consentMethod: base.consentMethod, dedupState: base.dedupState,
             capturedAt: base.capturedAt, createdAt: base.createdAt
         )
+    }
+
+    public func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
+        guard let base = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
+        let updated = LeadOut(
+            id: base.id, clientUuid: base.clientUuid, eventId: base.eventId, capturedBy: base.capturedBy,
+            email: patch.email ?? base.email, firstName: patch.firstName ?? base.firstName,
+            lastName: patch.lastName ?? base.lastName, company: patch.company ?? base.company,
+            jobTitle: patch.jobTitle ?? base.jobTitle, country: patch.country ?? base.country,
+            notes: patch.notes ?? base.notes, hotFlag: patch.hotFlag ?? base.hotFlag,
+            scorable: base.scorable, sourceType: base.sourceType, extractionState: base.extractionState,
+            needsReview: patch.needsReview ?? base.needsReview, consentBasis: base.consentBasis,
+            consentMethod: base.consentMethod, dedupState: base.dedupState,
+            capturedAt: base.capturedAt, createdAt: base.createdAt
+        )
+        leadsById[id] = updated
+        if var arr = leadsByEvent[updated.eventId], let idx = arr.firstIndex(where: { $0.id == id }) {
+            arr[idx] = updated
+            leadsByEvent[updated.eventId] = arr
+        }
+        extractable.remove(id)  // reviewed/edited — stop simulating extraction for it
+        return updated
     }
 }

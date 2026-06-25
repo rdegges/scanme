@@ -1,0 +1,155 @@
+import ScanmeKit
+import SwiftData
+import SwiftUI
+import UIKit
+
+/// Review + correct a captured/extracted lead (M1 §15). Edits are held in a local draft and only
+/// applied to the on-device `LeadRecord` on Save (Back discards), so a half-typed correction never
+/// leaks into the store. Save clears `needsReview` and queues a PATCH that the SyncService drains
+/// (re-ingest would 422 on the idempotency key), so edits survive offline + retry.
+struct LeadDetailView: View {
+    let lead: LeadRecord
+
+    @Environment(SyncService.self) private var sync
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+
+    // Draft copies — committed to the record only on Save.
+    @State private var firstName: String
+    @State private var lastName: String
+    @State private var company: String
+    @State private var jobTitle: String
+    @State private var email: String
+    @State private var phone: String
+    @State private var country: String
+    @State private var notes: String
+    @State private var hotFlag: Bool
+    @State private var emailInvalid = false
+
+    init(lead: LeadRecord) {
+        self.lead = lead
+        _firstName = State(initialValue: lead.firstName ?? "")
+        _lastName = State(initialValue: lead.lastName ?? "")
+        _company = State(initialValue: lead.company ?? "")
+        _jobTitle = State(initialValue: lead.jobTitle ?? "")
+        _email = State(initialValue: lead.email ?? "")
+        _phone = State(initialValue: lead.phoneRaw ?? "")
+        _country = State(initialValue: lead.country ?? "")
+        _notes = State(initialValue: lead.notes ?? "")
+        _hotFlag = State(initialValue: lead.hotFlag)
+    }
+
+    var body: some View {
+        Form {
+            if lead.needsReview {
+                Label("Review the extracted details", systemImage: "exclamationmark.triangle.fill")
+                    .font(Theme.Typography.secondary)
+                    .foregroundStyle(Theme.Palette.warning)
+                    .listRowBackground(Theme.Palette.warning.opacity(0.12))
+            }
+
+            if let image = capturedImage {
+                Section("Captured photo") {
+                    Image(uiImage: image)
+                        .resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 220)
+                        .accessibilityLabel("Captured badge photo")
+                }
+            }
+
+            Section("Lead") {
+                TextField("First name", text: $firstName).textContentType(.givenName)
+                    .accessibilityIdentifier("lead.firstName")
+                TextField("Last name", text: $lastName).textContentType(.familyName)
+                    .accessibilityIdentifier("lead.lastName")
+                TextField("Company", text: $company).textContentType(.organizationName)
+                    .accessibilityIdentifier("lead.company")
+                TextField("Job title", text: $jobTitle).textContentType(.jobTitle)
+                    .accessibilityIdentifier("lead.jobTitle")
+            }
+
+            Section("Contact") {
+                TextField("Email", text: $email)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("lead.email")
+                if emailInvalid {
+                    Text("Enter a valid email, or clear it.")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.Palette.error)
+                }
+                TextField("Phone", text: $phone).keyboardType(.phonePad)
+                    .accessibilityIdentifier("lead.phone")
+                TextField("Country", text: $country).accessibilityIdentifier("lead.country")
+            }
+
+            Section("Notes") {
+                TextField("Notes", text: $notes, axis: .vertical).lineLimit(3...6)
+                    .accessibilityIdentifier("lead.notes")
+            }
+
+            Section {
+                Toggle(isOn: $hotFlag) {
+                    Label("Hot lead", systemImage: hotFlag ? "flame.fill" : "flame")
+                }
+                .tint(Theme.Palette.hot)
+            }
+        }
+        .navigationTitle(displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save", action: save).accessibilityIdentifier("lead.save")
+            }
+        }
+    }
+
+    private var displayName: String {
+        let name = [firstName, lastName].filter { !$0.isEmpty }.joined(separator: " ")
+        if !name.isEmpty { return name }
+        return email.isEmpty ? "Lead" : email
+    }
+
+    private var capturedImage: UIImage? {
+        guard let path = lead.imageLocalPath,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+        return UIImage(data: data)
+    }
+
+    /// Catch obvious bad emails client-side so we don't queue a PATCH the server will 422 forever.
+    private func looksLikeEmail(_ s: String) -> Bool {
+        let parts = s.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty else { return false }
+        let domain = parts[1]
+        return domain.contains(".") && !domain.hasSuffix(".") && !domain.hasPrefix(".")
+    }
+
+    private func save() {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespaces)
+        if !trimmedEmail.isEmpty, !looksLikeEmail(trimmedEmail) {
+            emailInvalid = true
+            return
+        }
+        func clean(_ s: String) -> String? {
+            let t = s.trimmingCharacters(in: .whitespaces)
+            return t.isEmpty ? nil : t
+        }
+        lead.firstName = clean(firstName)
+        lead.lastName = clean(lastName)
+        lead.company = clean(company)
+        lead.jobTitle = clean(jobTitle)
+        lead.email = clean(trimmedEmail)
+        lead.phoneRaw = clean(phone)
+        lead.country = clean(country)
+        lead.notes = clean(notes)
+        lead.hotFlag = hotFlag
+        lead.needsReview = false
+        // Always queue a PATCH so an edit made during the first ingest isn't lost; the sweep
+        // applies it once the lead has a server id (no-op until then).
+        lead.pendingEditSync = true
+        try? context.save()
+        dismiss()
+        Task { await sync.syncEdit(lead) }
+    }
+}

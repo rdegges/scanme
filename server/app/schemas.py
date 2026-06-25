@@ -171,6 +171,8 @@ class LeadPatch(BaseModel):
     linkedin_url: str | None = None
     notes: str | None = None
     hot_flag: bool | None = None
+    # A rep reviewing an extracted lead can clear the flag server-side too.
+    needs_review: bool | None = None
     custom_values: list[LeadCustomValueIn] | None = None
 
 

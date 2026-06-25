@@ -161,6 +161,49 @@ final class CaptureFlowUITests: XCTestCase {
         )
     }
 
+    /// Review + edit: open an extracted lead, correct a field, save, and confirm the lead list
+    /// reflects the edit (and the local store persisted it).
+    func testReviewAndEditLead() {
+        launchApp()
+        let eventName = "Edit Test"
+
+        let createButton = app.buttons["events.empty.create"]
+        XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
+        createButton.tap()
+        let nameField = app.textFields["createEvent.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        nameField.tap()
+        nameField.typeText(eventName)
+        app.buttons["createEvent.submit"].tap()
+        app.staticTexts[eventName].tap()
+        expectScreen(app.navigationBars[eventName], "event detail")
+
+        // Scan a badge -> FakeAPI fills the lead's fields (Ada Lovelace / Analytical Engines).
+        app.buttons["event.scan"].tap()
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
+        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
+        shutter.tap()
+
+        let leadsLink = app.buttons["event.viewLeads"]
+        XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing.")
+        leadsLink.tap()
+        let row = app.staticTexts["Ada Lovelace"]
+        XCTAssertTrue(row.waitForExistence(timeout: 12), "Extracted lead should appear.")
+        row.tap()
+
+        // Correct the company on the detail screen, then save.
+        expectScreen(app.navigationBars["Ada Lovelace"], "lead detail")
+        clearAndType(into: "lead.company", "Northwind Labs")
+        app.buttons["lead.save"].tap()
+
+        // Back on the lead list, the row reflects the edit (the @Query store updated).
+        XCTAssertTrue(
+            app.staticTexts["Northwind Labs"].waitForExistence(timeout: 8),
+            "Edited company should show in the lead list."
+        )
+    }
+
     /// Assert we reached an expected screen, dumping the live hierarchy if we didn't.
     private func expectScreen(_ element: XCUIElement, _ description: String) {
         if !element.waitForExistence(timeout: 5) {
@@ -177,6 +220,20 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 8), "Text field \(identifier) not found.")
         field.tap()
         _ = app.keyboards.element.waitForExistence(timeout: 4)
+        app.textFields[identifier].typeText(text)
+    }
+
+    /// Clear a text field's current contents, then type a replacement.
+    private func clearAndType(into identifier: String, _ text: String) {
+        let field = app.textFields[identifier]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "Text field \(identifier) not found.")
+        field.tap()
+        _ = app.keyboards.element.waitForExistence(timeout: 4)
+        let current = (field.value as? String) ?? ""
+        if !current.isEmpty {
+            let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count)
+            app.textFields[identifier].typeText(deletes)
+        }
         app.textFields[identifier].typeText(text)
     }
 }

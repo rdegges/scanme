@@ -108,3 +108,22 @@ async def test_batch_ingest(client):
     assert len(r.json()["results"]) == 3
     r = await client.get(f"/v1/events/{event_id}/leads", headers=auth(token))
     assert r.json()["count"] == 3
+
+
+async def test_patch_lead_edits_fields_and_clears_needs_review(client):
+    # A rep reviewing an extracted lead can correct fields and clear needs_review server-side.
+    token, event_id = await _setup(client)
+    body = _lead_body()
+    headers = {**auth(token), "Idempotency-Key": body["client_uuid"]}
+    r = await client.post(f"/v1/events/{event_id}/leads", json=body, headers=headers)
+    assert r.status_code == 201
+    lead_id = r.json()["id"]
+
+    p = await client.patch(
+        f"/v1/leads/{lead_id}",
+        json={"job_title": "VP Engineering", "needs_review": False},
+        headers=auth(token),
+    )
+    assert p.status_code == 200, p.text
+    assert p.json()["job_title"] == "VP Engineering"
+    assert p.json()["needs_review"] is False

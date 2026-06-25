@@ -32,6 +32,9 @@ final class LeadRecord {
     // Defaults so SwiftData can lightweight-migrate an existing on-disk store (these fields
     // are new this release) without failing container creation.
     var needsReview: Bool = false
+    // Set when the rep edits an already-synced lead — the SyncService PATCHes it to the server
+    // (re-ingesting would 422 on the idempotency key), so edits survive offline + retry.
+    var pendingEditSync: Bool = false
 
     // Sync bookkeeping
     var statusRaw: String
@@ -106,6 +109,15 @@ final class LeadRecord {
             hotFlag: hotFlag,
             imageObjectKey: imageObjectKey,
             optedIn: optedIn
+        )
+    }
+
+    /// Current editable values for a PATCH (rep reviewed/corrected the lead).
+    func toLeadPatch() -> LeadPatch {
+        LeadPatch(
+            email: email, firstName: firstName, lastName: lastName, company: company,
+            jobTitle: jobTitle, phoneRaw: phoneRaw, country: country, notes: notes,
+            hotFlag: hotFlag, needsReview: needsReview
         )
     }
 }

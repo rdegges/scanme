@@ -137,6 +137,33 @@ public struct LeadCreate: Codable, Sendable, Equatable {
     }
 }
 
+/// Partial update for a lead (rep reviewing/correcting an extracted lead). nil fields are
+/// omitted by the encoder, so only the values the rep set are sent (`exclude_unset` on the
+/// server) — filling missing fields without clobbering others.
+public struct LeadPatch: Codable, Sendable, Equatable {
+    public var email: String?
+    public var firstName: String?
+    public var lastName: String?
+    public var company: String?
+    public var jobTitle: String?
+    public var phoneRaw: String?
+    public var country: String?
+    public var notes: String?
+    public var hotFlag: Bool?
+    public var needsReview: Bool?
+
+    public init(
+        email: String? = nil, firstName: String? = nil, lastName: String? = nil,
+        company: String? = nil, jobTitle: String? = nil, phoneRaw: String? = nil,
+        country: String? = nil, notes: String? = nil, hotFlag: Bool? = nil, needsReview: Bool? = nil
+    ) {
+        self.email = email; self.firstName = firstName; self.lastName = lastName
+        self.company = company; self.jobTitle = jobTitle; self.phoneRaw = phoneRaw
+        self.country = country; self.notes = notes; self.hotFlag = hotFlag
+        self.needsReview = needsReview
+    }
+}
+
 public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let clientUuid: UUID
