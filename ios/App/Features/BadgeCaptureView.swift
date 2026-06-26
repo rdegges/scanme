@@ -46,6 +46,7 @@ struct BadgeCaptureView: View {
                 Color.black.ignoresSafeArea()
                 if let img = UIImage(named: "sample_badge") {
                     Image(uiImage: img).resizable().scaledToFit().padding(Theme.Spacing.lg)
+                        .accessibilityHidden(true)  // decorative viewfinder stand-in
                 }
             }
         }

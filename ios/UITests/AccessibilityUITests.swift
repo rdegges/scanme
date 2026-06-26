@@ -1,0 +1,63 @@
+import XCTest
+
+/// Automated accessibility audit over the core screens (BUILD_PLAN §17 a11y gate). XCTest's
+/// `performAccessibilityAudit` is run on the simulator in CI; it catches missing VoiceOver
+/// descriptions across the capture + review surfaces. The fuller gate — live VoiceOver flow,
+/// 4.5:1 contrast, Dynamic Type at AX5, Reduce Transparency/Motion — is the on-device check.
+///
+/// Scoped to `.sufficientElementDescription` (every control is described) — the highest-signal,
+/// lowest-false-positive audit for a custom SwiftUI app. Contrast / Dynamic Type are deliberately
+/// left to the on-device pass, where they're verified for real rather than against the simulator.
+@MainActor
+final class AccessibilityUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    func testCoreScreensPassAccessibilityAudit() throws {
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST"] = "1"
+        app.launch()
+
+        // Events home (empty state).
+        XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 10),
+                      "Events home did not appear.")
+        try auditDescriptions()
+
+        // Create-event sheet.
+        app.buttons["events.empty.create"].tap()
+        let nameField = app.textFields["createEvent.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        try auditDescriptions()
+        nameField.tap()
+        nameField.typeText("A11y Event")
+        app.buttons["createEvent.submit"].tap()
+
+        // Event detail.
+        app.staticTexts["A11y Event"].tap()
+        XCTAssertTrue(app.navigationBars["A11y Event"].waitForExistence(timeout: 5),
+                      "Event detail did not appear.")
+        try auditDescriptions()
+
+        // Manual capture form.
+        app.buttons["event.capture"].tap()
+        XCTAssertTrue(app.navigationBars["New lead"].waitForExistence(timeout: 5),
+                      "Capture form did not appear.")
+        try auditDescriptions()
+        app.navigationBars.buttons["Cancel"].tap()
+
+        // Stats & leaderboard.
+        let stats = app.buttons["event.stats"]
+        XCTAssertTrue(stats.waitForExistence(timeout: 5), "Stats action missing.")
+        stats.tap()
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 5),
+                      "Stats screen did not appear.")
+        try auditDescriptions()
+    }
+
+    private func auditDescriptions() throws {
+        try app.performAccessibilityAudit(for: [.sufficientElementDescription])
+    }
+}
