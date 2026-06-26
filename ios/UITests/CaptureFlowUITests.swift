@@ -16,9 +16,12 @@ final class CaptureFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchApp() {
+    private func launchApp(offline: Bool = false) {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
+        if offline {
+            app.launchEnvironment["UITEST_OFFLINE"] = "1"
+        }
         app.launch()
     }
 
@@ -243,6 +246,27 @@ final class CaptureFlowUITests: XCTestCase {
             anyElement("standing.1").waitForExistence(timeout: 5),
             "Standings should still render after switching category."
         )
+    }
+
+    /// Offline mode is auto-detected (no user action): launched offline, the persistent
+    /// "Offline …" banner is visible app-wide, and the app still lands on the Events home.
+    func testOfflineBannerShowsWhenOffline() {
+        launchApp(offline: true)
+        XCTAssertTrue(
+            app.navigationBars["Events"].waitForExistence(timeout: 10),
+            "App should still reach the Events home while offline."
+        )
+        XCTAssertTrue(
+            anyElement("offline.banner").waitForExistence(timeout: 5),
+            "The offline banner should be visible when launched offline."
+        )
+    }
+
+    /// Online (the default UI-test mode), the offline banner must NOT be present.
+    func testOfflineBannerHiddenWhenOnline() {
+        launchApp()
+        XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 10), "Events home missing.")
+        XCTAssertFalse(anyElement("offline.banner").exists, "Offline banner should be hidden online.")
     }
 
     /// Find an element by accessibility identifier regardless of its element type — the stat
