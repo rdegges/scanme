@@ -77,6 +77,12 @@ services:
       S3_ACCESS_KEY_ID: minioadmin
       S3_SECRET_ACCESS_KEY: minioadmin
       APPLE_BUNDLE_ID: co.scanme.app
+      # Real Claude badge OCR locally. Compose interpolates these from server/.env
+      # (the file next to this one) — put your key there. With no key the stack still
+      # runs; photo leads route to manual review and the image is kept for a later re-run.
+      EXTRACTION_PROVIDER: ${EXTRACTION_PROVIDER:-claude}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      EXTRACTION_MODEL_ID: ${EXTRACTION_MODEL_ID:-claude-sonnet-4-6}
     ports:
       - "8000:8000"
     volumes:
@@ -86,6 +92,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # Bucket must exist before the first presigned upload, or it 404s (NoSuchBucket).
+      createbuckets:
+        condition: service_completed_successfully
 
   worker:
     build: .
@@ -101,6 +110,10 @@ services:
       S3_BUCKET: scanme-uploads
       S3_ACCESS_KEY_ID: minioadmin
       S3_SECRET_ACCESS_KEY: minioadmin
+      # The worker makes the actual Claude call — it needs the key too.
+      EXTRACTION_PROVIDER: ${EXTRACTION_PROVIDER:-claude}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      EXTRACTION_MODEL_ID: ${EXTRACTION_MODEL_ID:-claude-sonnet-4-6}
     volumes:
       - .:/app
     depends_on:
@@ -108,6 +121,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      createbuckets:
+        condition: service_completed_successfully
 
 volumes:
   db_data:

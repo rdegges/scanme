@@ -1,0 +1,105 @@
+import ScanmeKit
+import SwiftUI
+
+/// Account + deployment settings (ELEVATION_PLAN Wave 5). The load-bearing piece for a self-hosted
+/// OSS tool is the **server URL** — before this there was no in-app way to point the app at your own
+/// backend. Also the home for account info, sign-out, and about.
+struct SettingsView: View {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var serverURL = BackendConfig.url.absoluteString
+    @State private var urlError: String?
+    @State private var urlSaved = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                accountSection
+                serverSection
+                aboutSection
+                Section {
+                    Button("Sign Out", role: .destructive) {
+                        env.signOut()
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("settings.signOut")
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var accountSection: some View {
+        Section("Account") {
+            if let me = env.session.me {
+                LabeledContent("Organization", value: me.orgName)
+                LabeledContent("Signed in as", value: me.email)
+                LabeledContent("Role", value: me.role.capitalized)
+            }
+        }
+    }
+
+    private var serverSection: some View {
+        Section {
+            TextField("https://your-backend.example.com", text: $serverURL)
+                .textContentType(.URL)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("settings.serverURL")
+                .onChange(of: serverURL) { _, _ in urlSaved = false; urlError = nil }
+            if let urlError {
+                Text(urlError).font(Theme.Typography.caption).foregroundStyle(Theme.Palette.error)
+            }
+            Button("Save server URL", action: saveServerURL)
+                .disabled(serverURL.trimmingCharacters(in: .whitespaces).isEmpty)
+            if urlSaved {
+                Label("Saved — relaunch scanme to connect to the new server.", systemImage: "checkmark.circle.fill")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(Theme.Palette.success)
+            }
+        } header: {
+            Text("Server")
+        } footer: {
+            Text("The backend this app syncs to. Self-hosters point this at their own deployment; a "
+                 + "packaged build ships with one baked in. Applies on next launch.")
+        }
+    }
+
+    private var aboutSection: some View {
+        Section("About") {
+            LabeledContent("Version", value: Self.appVersion)
+            Link(destination: URL(string: "https://github.com/rdegges/scanme")!) {
+                Label("Source & docs on GitHub", systemImage: "book.closed")
+            }
+            Text("Open-source event lead capture · MIT-licensed.")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func saveServerURL() {
+        let trimmed = serverURL.trimmingCharacters(in: .whitespaces)
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", url.host != nil else {
+            urlError = "Enter a full URL, e.g. https://scanme.acme.com"
+            return
+        }
+        BackendConfig.url = url
+        urlError = nil
+        urlSaved = true
+    }
+
+    static var appVersion: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "\(v) (\(b))"
+    }
+}

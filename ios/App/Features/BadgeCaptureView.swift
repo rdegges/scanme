@@ -1,11 +1,19 @@
+import PhotosUI
 import ScanmeKit
 import SwiftData
 import SwiftUI
+import Vision
 
-/// Photo capture (M1 §9.2/§15): frame a badge/business card, shoot, and save a `photo` lead
-/// immediately + offline. The image uploads and Claude extraction fills the fields in the
-/// background (SyncService), so the rep is never blocked. On the Simulator/CI the capture
-/// source is the bundled sample badge (no camera there).
+/// Continuous badge capture (M1 §9.2/§15, ELEVATION_PLAN Wave 1) — the booth loop.
+///
+/// The old flow shot one badge and dismissed to a menu; a rep working a line then paid a nav
+/// round-trip + camera cold-start per person. This stays live: shoot → a success flash + haptic
+/// fire, a live "recent captures" strip answers *who did I just scan* as extraction resolves, and
+/// the shutter re-arms instantly. Done leaves the loop.
+///
+/// Three ways in, one save path: the live camera (device), the photo library (everywhere — this is
+/// how you feed a REAL badge through the pipeline in the Simulator, which has no camera), and the
+/// bundled sample (Simulator/CI shutter, keeps the flow test hermetic).
 struct BadgeCaptureView: View {
     let eventID: UUID
 
@@ -17,38 +25,113 @@ struct BadgeCaptureView: View {
     @State private var source: (any CaptureSource)?
     @State private var phase: Phase = .preparing
     @State private var capturing = false
+    @State private var flash = false
+    @State private var pickerItem: PhotosPickerItem?
+    /// Leads captured in THIS session, newest first — drives the counter + the confirmation strip.
+    /// They're @Model objects, so the strip updates live as the SyncService merges extracted fields.
+    @State private var captured: [LeadRecord] = []
+    @State private var reviewing: LeadRecord?
 
     enum Phase: Equatable { case preparing, ready, denied, failed(String) }
+
+    private var hasCamera: Bool { source is CameraCaptureSource }
 
     var body: some View {
         ZStack {
             preview
+            flashOverlay
             VStack(spacing: Theme.Spacing.md) {
+                topBar
+                Spacer()
+                if hasCamera || source is SampleImageCaptureSource { reticle }
                 Spacer()
                 statusBanner
-                shutter
+                recentStrip
+                controls
             }
+            .padding(.horizontal, Theme.Spacing.lg)
             .padding(.bottom, Theme.Spacing.xl)
+            .padding(.top, Theme.Spacing.sm)
         }
-        .navigationTitle("Scan a badge")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .task { await prepare() }
         .onDisappear { source?.stop() }
+        .onChange(of: pickerItem) { _, item in
+            guard let item else { return }
+            Task { await importFromLibrary(item) }
+        }
+        .sheet(item: $reviewing) { lead in
+            NavigationStack { LeadDetailView(lead: lead) }
+        }
     }
+
+    // MARK: - Preview / viewfinder
 
     @ViewBuilder
     private var preview: some View {
         if let cam = source as? CameraCaptureSource {
             CameraPreview(session: cam.session).ignoresSafeArea()
         } else {
-            // Simulator / UI test: show the bundled sample badge as a stand-in viewfinder.
             ZStack {
-                Color.black.ignoresSafeArea()
+                LinearGradient(colors: [Color(white: 0.10), Color(white: 0.03)],
+                               startPoint: .top, endPoint: .bottom).ignoresSafeArea()
                 if let img = UIImage(named: "sample_badge") {
-                    Image(uiImage: img).resizable().scaledToFit().padding(Theme.Spacing.lg)
-                        .accessibilityHidden(true)  // decorative viewfinder stand-in
+                    Image(uiImage: img).resizable().scaledToFit()
+                        .padding(Theme.Spacing.xxl)
+                        .opacity(0.5)
+                        .accessibilityHidden(true)
                 }
             }
+        }
+    }
+
+    private var flashOverlay: some View {
+        Color.white
+            .ignoresSafeArea()
+            .opacity(flash ? 0.85 : 0)
+            .allowsHitTesting(false)
+    }
+
+    /// Animated corner brackets — frames the badge and gives the shot a target. Cosmetic; auto-detect
+    /// framing on a live feed is a device-QA follow-up (Wave 2).
+    private var reticle: some View {
+        GeometryReader { geo in
+            let w = geo.size.width * 0.82
+            let h = w * 0.64
+            ReticleShape()
+                .stroke(Theme.Palette.accent.opacity(0.9), style: .init(lineWidth: 3, lineCap: .round))
+                .frame(width: w, height: h)
+                .shadow(color: Theme.Palette.accent.opacity(0.5), radius: 8)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                .opacity(phase == .ready ? 1 : 0.3)
+                .animation(Theme.Motion.standard, value: phase)
+        }
+        .accessibilityHidden(true)
+    }
+
+    // MARK: - Chrome
+
+    private var topBar: some View {
+        HStack {
+            if !captured.isEmpty {
+                Label("\(captured.count) captured", systemImage: "checkmark.circle.fill")
+                    .font(Theme.Typography.secondary.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, Theme.Spacing.md)
+                    .padding(.vertical, Theme.Spacing.sm)
+                    .glassChrome(Capsule())
+                    .accessibilityIdentifier("capture.count")
+                    .transition(.scale.combined(with: .opacity))
+            }
+            Spacer()
+            Button("Done") { Haptics.tick(); dismiss() }
+                .font(Theme.Typography.heading)
+                .foregroundStyle(.white)
+                .padding(.horizontal, Theme.Spacing.md)
+                .padding(.vertical, Theme.Spacing.sm)
+                .glassChrome(Capsule())
+                .accessibilityIdentifier("capture.done")
         }
     }
 
@@ -56,16 +139,16 @@ struct BadgeCaptureView: View {
     private var statusBanner: some View {
         switch phase {
         case .denied:
-            banner("Camera access is off. Enable it in Settings, or go back and enter the lead manually.")
+            banner("Camera access is off. Turn it on in Settings, or import a photo below.")
         case .failed(let message):
-            banner("Couldn't start the camera: \(message)")
+            banner("Couldn't start the camera: \(message). You can still import a photo.")
         case .preparing:
             banner("Preparing camera…")
         case .ready:
-            if source is CameraCaptureSource {
-                banner("Frame the badge or business card, then tap to capture.")
+            if hasCamera {
+                banner("Frame the badge, then tap to capture. Keep scanning — tap Done when you're finished.")
             } else {
-                banner("Simulator — tap to capture the bundled sample badge.")
+                banner("No camera here — import a real badge photo to run it through extraction.")
             }
         }
     }
@@ -75,25 +158,70 @@ struct BadgeCaptureView: View {
             .font(Theme.Typography.caption)
             .foregroundStyle(.white)
             .multilineTextAlignment(.center)
-            .padding(Theme.Spacing.sm)
-            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: Theme.Radius.sm))
-            .padding(.horizontal, Theme.Spacing.lg)
+            .padding(.horizontal, Theme.Spacing.md)
+            .padding(.vertical, Theme.Spacing.sm)
+            .frame(maxWidth: .infinity)
+            .glassChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+    }
+
+    /// The confirmation strip — the answer to "who did I just scan." Each chip shows the captured
+    /// photo and resolves from "Extracting…" to the extracted name as the merge lands.
+    @ViewBuilder
+    private var recentStrip: some View {
+        if !captured.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Theme.Spacing.sm) {
+                    ForEach(captured) { lead in
+                        RecentCaptureChip(lead: lead,
+                                          onTap: { reviewing = lead },
+                                          onHot: { toggleHot(lead) })
+                    }
+                }
+                .padding(.vertical, Theme.Spacing.xs)
+            }
+            .frame(height: 96)
+            .transition(.opacity)
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: Theme.Spacing.xl) {
+            // Photo library — the universal path; the only one that works in the Simulator.
+            PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
+                ControlIcon(systemName: "photo.on.rectangle")
+            }
+            .accessibilityIdentifier("capture.library")
+            .accessibilityLabel("Import a badge photo from the library")
+
+            shutter
+
+            // Manual entry — for a badge with no code and no legible print, or a business card.
+            NavigationLink { CaptureView(eventID: eventID) } label: {
+                ControlIcon(systemName: "keyboard")
+            }
+            .accessibilityIdentifier("capture.manual")
+            .accessibilityLabel("Enter a lead manually")
+        }
     }
 
     private var shutter: some View {
-        Button(action: { Task { await capture() } }) {
-            Image(systemName: "camera.fill")
-                .font(.title)
-                .foregroundStyle(.black)
-                .frame(width: 76, height: 76)
-                .background(.white, in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.6), lineWidth: 4).padding(-6))
+        Button(action: { Task { await captureFromCamera() } }) {
+            ZStack {
+                Circle().fill(.white).frame(width: 74, height: 74)
+                Circle().stroke(.white.opacity(0.7), lineWidth: 4).frame(width: 88, height: 88)
+                Image(systemName: hasCamera ? "camera.fill" : "sparkles.rectangle.stack")
+                    .font(.title3).foregroundStyle(.black)
+            }
         }
         .accessibilityIdentifier("capture.shutter")
-        .accessibilityLabel("Capture badge photo")
+        .accessibilityLabel(hasCamera ? "Capture badge photo" : "Capture the sample badge")
         .disabled(phase != .ready || capturing)
         .opacity(phase == .ready ? 1 : 0.4)
+        .scaleEffect(capturing ? 0.9 : 1)
+        .animation(Theme.Motion.pop, value: capturing)
     }
+
+    // MARK: - Actions
 
     private func prepare() async {
         let s = env.makeCaptureSource()
@@ -109,20 +237,215 @@ struct BadgeCaptureView: View {
         }
     }
 
-    /// Offline-first: persist a photo lead + dismiss immediately; upload + extraction run after.
-    private func capture() async {
+    private func captureFromCamera() async {
         guard let source, !capturing else { return }
         capturing = true
         defer { capturing = false }
         do {
             let photo = try await source.capturePhoto()
-            let record = LeadRecord(eventID: eventID, sourceType: "photo", imageLocalPath: photo.fileURL.path)
-            context.insert(record)
-            try? context.save()
-            dismiss()
-            Task { await sync.sync(record) }
+            addPhotoLead(imageLocalPath: photo.fileURL.path)
         } catch {
             phase = .failed("\(error)")
         }
+    }
+
+    private func importFromLibrary(_ item: PhotosPickerItem) async {
+        pickerItem = nil
+        guard !capturing else { return }
+        capturing = true
+        defer { capturing = false }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self) else { return }
+            // QR/barcode fast-path (Wave 2): if the badge carries a decodable contact card, parse it
+            // on-device and save a complete lead instantly — no upload, no server OCR, no review.
+            if let parsed = decodeBadge(from: data) {
+                addQRLead(parsed)
+            } else {
+                let photo = try ImagePipeline.downscaleJPEGToDisk(data, name: "\(UUID().uuidString).jpg")
+                addPhotoLead(imageLocalPath: photo.fileURL.path)
+            }
+        } catch {
+            phase = .failed("Couldn't read that photo: \(error.localizedDescription)")
+        }
+    }
+
+    /// Decode a 1D/2D barcode from image bytes with Vision and parse it. Returns a parsed badge only
+    /// when it's *actionable* (a vCard/MECARD/email/tel with a name or address); an opaque attendee id
+    /// returns nil so the image falls through to photo OCR instead. Runs on device — testable in the
+    /// Simulator by importing a badge photo that contains a QR code (the live camera fast-lane is a
+    /// device-QA follow-up).
+    private func decodeBadge(from data: Data) -> ParsedBadge? {
+        guard let cg = UIImage(data: data)?.cgImage else { return nil }
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr, .aztec, .pdf417, .dataMatrix, .code128, .code39, .ean13]
+        try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
+        guard let payload = request.results?
+            .compactMap(\.payloadStringValue)
+            .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        else { return nil }
+        let parsed = BadgePayloadParser.parse(payload)
+        return parsed.isActionable ? parsed : nil
+    }
+
+    /// Save a complete lead parsed from a badge code — zero server round-trip, zero review.
+    private func addQRLead(_ parsed: ParsedBadge) {
+        let record = LeadRecord(
+            eventID: eventID,
+            email: parsed.email,
+            firstName: parsed.firstName,
+            lastName: parsed.lastName,
+            company: parsed.company,
+            jobTitle: parsed.jobTitle,
+            phoneRaw: parsed.phone,
+            sourceType: "qr"
+        )
+        record.badgeRawPayload = parsed.rawPayload
+        record.badgeSymbology = parsed.symbology
+        context.insert(record)
+        try? context.save()
+        Haptics.capture()
+        withAnimation(Theme.Motion.pop) {
+            captured.insert(record, at: 0)
+            flash = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            withAnimation(Theme.Motion.quick) { flash = false }
+        }
+        Task { await sync.sync(record) }
+    }
+
+    /// Offline-first: persist a photo lead immediately, celebrate, and keep the loop going. Upload +
+    /// extraction run in the background (SyncService); the strip reflects the result as it lands.
+    private func addPhotoLead(imageLocalPath: String) {
+        let record = LeadRecord(eventID: eventID, sourceType: "photo", imageLocalPath: imageLocalPath)
+        context.insert(record)
+        try? context.save()
+        Haptics.capture()
+        withAnimation(Theme.Motion.pop) {
+            captured.insert(record, at: 0)
+            flash = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            withAnimation(Theme.Motion.quick) { flash = false }
+        }
+        Task { await sync.sync(record) }
+    }
+
+    private func toggleHot(_ lead: LeadRecord) {
+        lead.hotFlag.toggle()
+        if lead.status == .synced { lead.pendingEditSync = true }
+        try? context.save()
+        Haptics.tick()
+        if lead.pendingEditSync { Task { await sync.syncEdit(lead) } }
+    }
+}
+
+/// A circular glass control button icon (library / manual entry).
+private struct ControlIcon: View {
+    let systemName: String
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.title2)
+            .foregroundStyle(.white)
+            .frame(width: 56, height: 56)
+            .glassChrome(Circle())
+    }
+}
+
+// MARK: - Recent capture chip
+
+/// One just-captured lead in the confirmation strip. Resolves live: photo → "Extracting…" → the
+/// extracted name (or "Needs review"). One tap opens review; the flame is a one-tap hot toggle.
+private struct RecentCaptureChip: View {
+    let lead: LeadRecord
+    let onTap: () -> Void
+    let onHot: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: Theme.Spacing.sm) {
+                thumbnail
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(Theme.Typography.caption.weight(.semibold)).lineLimit(1)
+                    subtitle
+                }
+                Button(action: onHot) {
+                    Image(systemName: lead.hotFlag ? "flame.fill" : "flame")
+                        .foregroundStyle(lead.hotFlag ? Theme.Palette.hot : .white.opacity(0.7))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(lead.hotFlag ? "Unmark hot" : "Mark hot")
+            }
+            .padding(Theme.Spacing.sm)
+            .frame(width: 210, alignment: .leading)
+            .foregroundStyle(.white)
+            .glassChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var thumbnail: some View {
+        Group {
+            if let path = lead.imageLocalPath, let img = UIImage(contentsOfFile: path) {
+                Image(uiImage: img).resizable().scaledToFill()
+            } else {
+                Image(systemName: "person.crop.rectangle").font(.title3).foregroundStyle(.white.opacity(0.6))
+            }
+        }
+        .frame(width: 44, height: 44)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+    }
+
+    private var title: String {
+        let name = [lead.firstName, lead.lastName].compactMap { $0 }.joined(separator: " ")
+        if !name.isEmpty { return name }
+        if let email = lead.email, !email.isEmpty { return email }
+        return lead.extractionState == .pending ? "Reading badge…" : "New lead"
+    }
+
+    @ViewBuilder
+    private var subtitle: some View {
+        if lead.extractionState == .pending {
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini).tint(.white)
+                Text("Extracting…").font(Theme.Typography.caption).foregroundStyle(.white.opacity(0.8))
+            }
+        } else if lead.needsReview {
+            Text("Tap to review").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.warning)
+        } else if let company = lead.company, !company.isEmpty {
+            Text(company).font(Theme.Typography.caption).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+        } else {
+            Text("Saved").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.success)
+        }
+    }
+}
+
+/// Four rounded corner brackets (a classic scan reticle), drawn as one stroked path.
+private struct ReticleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let c = min(rect.width, rect.height) * 0.22   // corner arm length
+        let r: CGFloat = 14                            // corner radius
+        // top-left
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY + c))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        p.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.minX + c, y: rect.minY))
+        // top-right
+        p.move(to: CGPoint(x: rect.maxX - c, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + r), control: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + c))
+        // bottom-right
+        p.move(to: CGPoint(x: rect.maxX, y: rect.maxY - c))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.maxX - c, y: rect.maxY))
+        // bottom-left
+        p.move(to: CGPoint(x: rect.minX + c, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r), control: CGPoint(x: rect.minX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - c))
+        return p
     }
 }

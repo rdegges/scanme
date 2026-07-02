@@ -148,7 +148,11 @@ final class CaptureFlowUITests: XCTestCase {
         wait(for: [shutterReady], timeout: 5)
         shutter.tap()
 
-        // Capture pops back to the event; the photo lead extracts + merges in the background.
+        // Continuous capture stays in the scanner (a live "recent captures" chip appears); the rep
+        // taps Done to leave the loop. The photo lead extracts + merges in the background.
+        let done = app.buttons["capture.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Done button missing in the capture loop.")
+        done.tap()
         let leadsLink = app.buttons["event.viewLeads"]
         XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing after capture.")
         leadsLink.tap()
@@ -187,6 +191,9 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
         wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
         shutter.tap()
+        let done = app.buttons["capture.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Done button missing in the capture loop.")
+        done.tap()
 
         let leadsLink = app.buttons["event.viewLeads"]
         XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing.")

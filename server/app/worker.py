@@ -15,10 +15,11 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 from arq import Retry
 from arq.connections import RedisSettings
-from sqlalchemy import update
+from sqlalchemy import and_, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -75,16 +76,25 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
     job_id = uuid.UUID(str(job_id))
     lead_id = uuid.UUID(str(lead_id))
 
-    # 1) Atomically claim the job (queued/failed -> running). The single UPDATE makes the
-    #    transition exclusive, so a redelivery can't double-process. 0 rows means either the
-    #    ingest commit hasn't landed yet (retry) or another worker already owns/finished it.
+    # 1) Atomically claim the job. queued/failed are always claimable; a 'running' job is only
+    #    re-claimable once its started_at is older than the stale timeout (a worker that was
+    #    killed/timed-out mid-flight). The single UPDATE makes the transition exclusive, so a
+    #    redelivery can't double-process a FRESH running job. 0 rows means either the ingest
+    #    commit hasn't landed yet (retry) or the job is done/refused/actively running elsewhere.
+    stale_before = now() - timedelta(seconds=settings.extraction_stale_running_seconds)
     async with _session() as db:
         claimed = (
             await db.execute(
                 update(ExtractionJob)
                 .where(
                     ExtractionJob.id == job_id,
-                    ExtractionJob.state.in_(("queued", "failed")),
+                    or_(
+                        ExtractionJob.state.in_(("queued", "failed")),
+                        and_(
+                            ExtractionJob.state == "running",
+                            ExtractionJob.started_at < stale_before,
+                        ),
+                    ),
                 )
                 .values(state="running", started_at=now(), attempts=ExtractionJob.attempts + 1)
                 .returning(ExtractionJob.id)
@@ -94,7 +104,7 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
             existing = await db.get(ExtractionJob, job_id)
             if existing is None:
                 raise Retry(defer=2.0)  # ingest's commit hasn't landed; ARQ retries
-            return existing.state  # already running/done/refused elsewhere — don't re-run
+            return existing.state  # done/refused, or freshly running elsewhere — don't re-run
 
     # 2) Resolve the provider, fetch the image, and extract — all OUTSIDE a DB transaction
     #    (the vision call is multi-second) and all guarded so nothing leaves the job stuck
@@ -106,24 +116,21 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
                         job_state="failed", error=f"provider_init_failed: {exc}")
         return "failed"
     if provider is None:
-        # No AI configured (self-host without a key): keep the lead, route to manual review,
-        # and purge the now-useless server image (extraction will never run).
+        # No AI configured (self-host without a key, or the key wasn't wired into the worker):
+        # route the lead to manual review but KEEP the image and leave the job re-runnable
+        # (state 'failed' is re-claimable) so extraction can complete once a key is configured.
+        # Purging here would silently destroy the only copy of the capture (ELEVATION_PLAN C1).
         await _finalize(job_id, lead_id, lead_state="needs_review",
                         job_state="failed", error="extraction_provider_unavailable")
-        await _maybe_purge(object_key)
         return "needs_review"
     try:
         image_bytes = await asyncio.to_thread(storage.get_object, object_key)
     except Exception as exc:  # noqa: BLE001 — transient/ordering; keep image for a retry
-        await _finalize(job_id, lead_id, lead_state="failed",
-                        job_state="failed", error=f"image_fetch_failed: {exc}")
-        return "failed"
+        return await _fail_or_retry(ctx, job_id, lead_id, f"image_fetch_failed: {exc}")
     try:
         result = await asyncio.to_thread(provider.extract, image_bytes)
     except Exception as exc:  # noqa: BLE001 — keep image for a retry/manual re-trigger
-        await _finalize(job_id, lead_id, lead_state="failed",
-                        job_state="failed", error=f"extraction_failed: {exc}")
-        return "failed"
+        return await _fail_or_retry(ctx, job_id, lead_id, f"extraction_failed: {exc}")
 
     # 3) Write back, then purge — we got what we needed from the image.
     state = await _apply_result(job_id, lead_id, result)
@@ -147,7 +154,7 @@ async def _apply_result(job_id, lead_id, result) -> str:
             return "failed"
         if result.refused:
             lead.extraction_state, lead.needs_review = "needs_review", True
-            job.state = "refused"
+            job.state, job.error = "refused", None
             return "needs_review"
 
         # Drop an invalid email rather than persisting garbage.
@@ -181,7 +188,10 @@ async def _apply_result(job_id, lead_id, result) -> str:
         )
         lead.needs_review = bool(reasons)
         lead.extraction_state = "needs_review" if reasons else "done"
-        job.state = "done"
+        # Clear any stale error from a prior failed attempt (e.g. a provider-unavailable run that
+        # later succeeded once the key was configured) so the poll endpoint doesn't report done +
+        # a stale error (codex P2).
+        job.state, job.error = "done", None
         return lead.extraction_state
 
 
@@ -195,7 +205,27 @@ async def _finalize(job_id, lead_id, *, lead_state, job_state, error) -> None:
             lead.extraction_state, lead.needs_review = lead_state, True
 
 
+async def _fail_or_retry(ctx: dict, job_id, lead_id, error: str) -> str:
+    """A TRANSIENT failure (image fetch / extraction call): retry via ARQ until the try count
+    reaches settings.extraction_max_tries, then finalize to 'failed' on the last attempt so it
+    can't loop forever (B2). On a retry, release the claim (running -> queued) and record the
+    error but DON'T finalize the lead — it stays 'pending' so the next attempt can re-claim it.
+    The image is retained either way so a retry/manual re-trigger can still read it."""
+    job_try = ctx.get("job_try", 1)
+    if job_try < settings.extraction_max_tries:
+        async with _session() as db:
+            job = await db.get(ExtractionJob, job_id)
+            if job is not None:
+                job.state, job.error = "queued", error
+        raise Retry(defer=min(2**job_try, 30))
+    await _finalize(job_id, lead_id, lead_state="failed", job_state="failed", error=error)
+    return "failed"
+
+
 class WorkerSettings:
     functions = [ping, extract_vision]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_tries = settings.extraction_max_tries
+    # Bound a single attempt so a hung vision call can't hold a job 'running' forever; a job
+    # exceeding this is picked up again once it passes the stale-running threshold (B2).
+    job_timeout = settings.extraction_job_timeout_seconds

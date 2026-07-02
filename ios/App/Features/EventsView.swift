@@ -8,6 +8,7 @@ struct EventsView: View {
     @Environment(SyncService.self) private var sync
     @State private var model = EventsModel()
     @State private var showingCreate = false
+    @State private var showingSettings = false
 
     var body: some View {
         NavigationStack {
@@ -19,6 +20,9 @@ struct EventsView: View {
                 .toolbar { toolbarContent }
                 .sheet(isPresented: $showingCreate) {
                     CreateEventSheet(model: model)
+                }
+                .sheet(isPresented: $showingSettings) {
+                    SettingsView()
                 }
                 .task { await model.load(api: env.api) }
                 .refreshable { await model.load(api: env.api) }
@@ -54,14 +58,14 @@ struct EventsView: View {
     }
 
     private var emptyState: some View {
-        ContentUnavailableView {
-            Label("No events yet", systemImage: "calendar.badge.plus")
-        } description: {
-            Text("Create your first event to start capturing leads.")
-        } actions: {
-            Button("Create Event") { showingCreate = true }
+        ScanmeEmptyState(
+            icon: "calendar.badge.plus",
+            title: "No events yet",
+            message: "Create your first event, then start capturing booth leads in seconds."
+        ) {
+            Button("Create your first event") { showingCreate = true }
                 .buttonStyle(PrimaryButtonStyle())
-                .frame(maxWidth: 260)
+                .frame(maxWidth: 280)
                 .accessibilityIdentifier("events.empty.create")
         }
     }
@@ -73,12 +77,14 @@ struct EventsView: View {
                 if let email = env.session.me?.email {
                     Section(orgName) { Text(email) }
                 }
+                Button("Settings", systemImage: "gearshape") { showingSettings = true }
                 Button("Sign Out", role: .destructive) { env.signOut() }
             } label: {
                 Label(orgName, systemImage: "building.2")
                     .font(Theme.Typography.secondary)
             }
             .accessibilityLabel("Organization \(orgName) and account menu")
+            .accessibilityIdentifier("events.accountMenu")
         }
 
         ToolbarItem(placement: .topBarTrailing) {

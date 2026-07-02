@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class ORMModel(BaseModel):
@@ -117,7 +117,18 @@ class JoinResponse(BaseModel):
 # --- uploads ---
 class UploadRequest(BaseModel):
     content_type: str = "image/jpeg"
-    ext: str = "jpg"
+    # Bounded, alphanumeric-only so a hostile ext can't inject '/' into the key path or push the
+    # minted key past lead.image_object_key's column width (a later ingest would 500) (B5).
+    ext: str = Field(default="jpg", min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$")
+
+    @field_validator("content_type")
+    @classmethod
+    def _image_only(cls, v: str) -> str:
+        # Only image uploads are ever legitimate here; reject anything else so a presigned URL
+        # can't be minted for arbitrary content the worker would then fetch (B5).
+        if not v.lower().startswith("image/"):
+            raise ValueError("content_type must be an image/* type")
+        return v
 
 
 class UploadResponse(BaseModel):

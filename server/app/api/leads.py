@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import now
@@ -50,32 +51,44 @@ def _scorable(email, first_name, last_name, full_name_raw, company) -> bool:
     return bool(email) or (has_name and bool(company))
 
 
-async def _validate_custom_field_ids(
-    db: AsyncSession, event_id: uuid.UUID, field_ids: set[uuid.UUID]
-) -> None:
-    """Reject custom values whose field_id isn't a live custom field of THIS event. Without
-    this a rep could attach an arbitrary UUID + value and earn the leaderboard custom-field
-    score term (§13) without answering a real qualifier — and orphan a lead_custom_value row."""
-    if not field_ids:
+def _validate_image_object_key(image_object_key: str | None, user: CurrentUser) -> None:
+    """A presigned key is minted server-side as '<user_id>/<uuid>.<ext>'. Reject any
+    client-supplied key not namespaced to the caller so a lead can't reference (and later
+    trigger the worker to read/delete) another user's uploaded image (B1)."""
+    if image_object_key is None:
         return
-    valid = set(
-        (
+    if image_object_key.split("/", 1)[0] != str(user.id):
+        raise HTTPException(422, "image_object_key is not owned by the caller")
+
+
+async def _custom_field_keys(
+    db: AsyncSession, event_id: uuid.UUID, field_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """Return {field_id: key} for live custom fields of THIS event, rejecting any unknown id.
+    Without the id check a rep could attach an arbitrary UUID + value and earn the leaderboard
+    custom-field score term (§13) without answering a real qualifier — and orphan a
+    lead_custom_value row. The stored key is looked up here (never taken from the client) so it
+    always matches the field's real key used as the export label (B9)."""
+    if not field_ids:
+        return {}
+    keys = {
+        fid: key
+        for fid, key in (
             await db.execute(
-                select(EventCustomField.id).where(
+                select(EventCustomField.id, EventCustomField.key).where(
                     EventCustomField.event_id == event_id,
                     EventCustomField.id.in_(field_ids),
                     EventCustomField.deleted_at.is_(None),
                 )
             )
-        )
-        .scalars()
-        .all()
-    )
-    unknown = field_ids - valid
+        ).all()
+    }
+    unknown = field_ids - keys.keys()
     if unknown:
         raise HTTPException(
             422, f"unknown custom field id(s) for this event: {sorted(map(str, unknown))}"
         )
+    return keys
 
 
 def _lead_out(lead: Lead) -> dict:
@@ -93,7 +106,11 @@ async def _create_lead_with_dedup(
     db: AsyncSession, event: Event, user: CurrentUser, body: LeadCreate
 ) -> tuple[int, dict, dict | None]:
     email = str(body.email).lower() if body.email else None
-    await _validate_custom_field_ids(db, event.id, {cv.field_id for cv in body.custom_values})
+    _validate_image_object_key(body.image_object_key, user)
+    # De-dupe custom values by field_id (last-wins) so a repeated field_id in one request can't
+    # violate UNIQUE(lead_id, event_custom_field_id) and 500 the whole capture (B4).
+    deduped_values = {cv.field_id: cv for cv in body.custom_values}
+    field_keys = await _custom_field_keys(db, event.id, set(deduped_values))
 
     # Transport/idempotent dedup backstop: same capture replayed.
     existing = (
@@ -176,12 +193,12 @@ async def _create_lead_with_dedup(
             raise HTTPException(status.HTTP_409_CONFLICT, "duplicate lead")
         return status.HTTP_200_OK, _lead_out(winner), None
 
-    for cv in body.custom_values:
+    for field_id, cv in deduped_values.items():
         db.add(
             LeadCustomValue(
                 lead_id=new_id,
-                event_custom_field_id=cv.field_id,
-                key=cv.key,
+                event_custom_field_id=field_id,
+                key=field_keys[field_id],  # server-authoritative key, not the client's (B9)
                 value=cv.value,
             )
         )
@@ -369,20 +386,31 @@ async def patch_lead(
         lead.email, lead.first_name, lead.last_name, lead.full_name_raw, lead.company
     )
     if custom_values is not None:
-        await _validate_custom_field_ids(
-            db, lead.event_id, {cv["field_id"] for cv in custom_values}
-        )
+        # Last-wins de-dupe by field_id so a repeated field_id can't violate the unique
+        # constraint and 500 (B4); the key is looked up server-side, not taken from client (B9).
+        deduped = {cv["field_id"]: cv for cv in custom_values}
+        field_keys = await _custom_field_keys(db, lead.event_id, set(deduped))
         await db.execute(delete(LeadCustomValue).where(LeadCustomValue.lead_id == lead.id))
-        for cv in custom_values:
+        for field_id, cv in deduped.items():
             db.add(
                 LeadCustomValue(
                     lead_id=lead.id,
-                    event_custom_field_id=cv["field_id"],
-                    key=cv["key"],
+                    event_custom_field_id=field_id,
+                    key=field_keys[field_id],
                     value=cv["value"],
                 )
             )
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        # Editing the email to one already held by another primary lead in this event collides
+        # with uq_lead_event_email — surface a clean 409 instead of a 500 (B3).
+        if "uq_lead_event_email" in str(exc.orig):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "another lead in this event already uses that email",
+            ) from exc
+        raise
     await db.refresh(lead)
     return LeadOut.model_validate(lead)
 

@@ -36,6 +36,20 @@ struct LeadListView: View {
                             } label: {
                                 LeadRow(lead: lead)
                             }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                // A failed lead is never stranded — auto-sync skips non-retryable
+                                // 4xx and backs off retryable errors, so the rep can always force a
+                                // fresh attempt here (resets the attempt budget). (red-team I1)
+                                if lead.status == .failed {
+                                    Button {
+                                        Task { await sync.retry(lead) }
+                                    } label: {
+                                        Label("Retry", systemImage: "arrow.clockwise")
+                                    }
+                                    .tint(Theme.Palette.accent)
+                                    .accessibilityIdentifier("lead.retry")
+                                }
+                            }
                         }
                     } header: {
                         header
@@ -63,11 +77,11 @@ struct LeadListView: View {
     }
 
     private var emptyState: some View {
-        ContentUnavailableView {
-            Label("No leads yet", systemImage: "person.crop.circle.badge.plus")
-        } description: {
-            Text("Captured leads will appear here, even offline.")
-        }
+        ScanmeEmptyState(
+            icon: "person.crop.rectangle.badge.plus",
+            title: "No leads yet",
+            message: "Scan a badge or add one by hand — captured leads show up here instantly, even offline."
+        ) { EmptyView() }
     }
 }
 

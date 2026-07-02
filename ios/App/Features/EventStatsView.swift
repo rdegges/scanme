@@ -1,16 +1,19 @@
+import Charts
 import ScanmeKit
 import SwiftUI
 
-/// In-app Stats & Leaderboard for one event (BUILD_PLAN §12/§13). Read-only view over the
-/// server-computed rollup: the rep's own numbers, the booth's totals "as of last sync", and the
-/// quality-weighted leaderboard with its three categories. Scores are authoritative server-side
-/// (§13.3); this screen just renders the latest snapshot.
+/// In-app Stats & Leaderboard for one event (BUILD_PLAN §12/§13, ELEVATION_PLAN Wave 4). A read-only
+/// view over the server-computed rollup, but presented as the competitive hook it needs to be: a hero
+/// rank card, a medal podium, a leads-over-time chart, and a celebration when the rep takes #1. Scores
+/// stay authoritative server-side (§13.3); this screen renders the latest snapshot.
 struct EventStatsView: View {
     let eventID: UUID
 
     @Environment(AppEnvironment.self) private var env
     @State private var model = Model()
     @State private var category: Category = .mostLeads
+    @State private var celebrated = false
+    @State private var showConfetti = false
 
     enum Category: String, CaseIterable, Identifiable {
         case mostLeads = "Most Leads"
@@ -20,23 +23,34 @@ struct EventStatsView: View {
     }
 
     var body: some View {
-        List {
+        ScrollView {
             if model.isLoading {
-                loadingRow
+                loadingRow.padding(.top, Theme.Spacing.xxl)
             } else if let message = model.errorMessage {
                 Text(message)
                     .font(Theme.Typography.secondary)
                     .foregroundStyle(Theme.Palette.error)
+                    .padding(Theme.Spacing.lg)
             } else {
-                personalSection
-                eventSection
-                leaderboardSection
+                VStack(spacing: Theme.Spacing.md) {
+                    heroRankCard
+                    personalCard
+                    trendCard
+                    leaderboardCard
+                    eventTotalsCard
+                }
+                .padding(Theme.Spacing.md)
             }
         }
+        .background(Theme.Palette.background)
+        .overlay { if showConfetti { ConfettiView().allowsHitTesting(false).transition(.opacity) } }
         .navigationTitle("Stats")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.load(eventID: eventID, api: env.api) }
-        .task { await model.load(eventID: eventID, api: env.api) }
+        .task {
+            await model.load(eventID: eventID, api: env.api)
+            maybeCelebrate()
+        }
     }
 
     private var loadingRow: some View {
@@ -46,42 +60,105 @@ struct EventStatsView: View {
         }
     }
 
+    // MARK: - Hero rank
+
+    @ViewBuilder
+    private var heroRankCard: some View {
+        if let board = model.board, board.enabled, let rank = board.myRank {
+            Card {
+                HStack(spacing: Theme.Spacing.lg) {
+                    VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                        Text(rank == 1 ? "You're in the lead" : "Your rank")
+                            .font(Theme.Typography.secondary).foregroundStyle(.secondary)
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.xs) {
+                            Text("#\(rank)")
+                                .font(Theme.Typography.metricLarge)
+                                .foregroundStyle(Theme.Palette.accent)
+                            if rank == 1 {
+                                Image(systemName: "trophy.fill")
+                                    .font(.title)
+                                    .foregroundStyle(Theme.Palette.gold)
+                                    .symbolEffect(.bounce, value: celebrated)
+                            }
+                        }
+                        Text(rankSubtitle(board: board, rank: rank))
+                            .font(Theme.Typography.secondary)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+            }
+            .accessibilityIdentifier("leaderboard.myRank")
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Your rank number \(rank)")
+        }
+    }
+
+    /// "4 points to #2" / "You're #1 — X ahead of #2". Uses the primary (most-leads) board scores.
+    private func rankSubtitle(board: LeaderboardResponse, rank: Int) -> String {
+        let rows = board.mostLeads
+        guard let mine = rows.first(where: { $0.userId == env.session.me?.id }) else {
+            return "Keep scanning to climb the board."
+        }
+        if rank == 1 {
+            if let second = rows.first(where: { $0.rank == 2 }) {
+                return "\(mine.score - second.score) pts ahead of #2. Keep it up!"
+            }
+            return "Top of the board. Keep it up!"
+        }
+        if let above = rows.first(where: { $0.rank == rank - 1 }) {
+            let gap = max(0, above.score - mine.score) + 1
+            return "\(gap) pt\(gap == 1 ? "" : "s") to catch #\(rank - 1)."
+        }
+        return "Keep scanning to climb the board."
+    }
+
     // MARK: - Personal
 
     @ViewBuilder
-    private var personalSection: some View {
+    private var personalCard: some View {
         if let me = model.personal {
-            Section("My event") {
-                HStack(spacing: Theme.Spacing.sm) {
-                    StatTile(value: "\(me.myLeads)", label: "Leads", id: "stats.myLeads")
-                    StatTile(value: "\(me.myLeadsToday)", label: "Today", id: "stats.today")
-                    StatTile(value: "\(me.myNotes)", label: "Notes", id: "stats.myNotes")
-                    StatTile(value: "\(me.myHotLeads)", label: "Hot", id: "stats.myHot",
-                             tint: Theme.Palette.hot)
+            Card {
+                VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                    SectionHeader(title: "Your event", systemImage: "person.fill")
+                    HStack(spacing: Theme.Spacing.sm) {
+                        StatTile(value: "\(me.myLeads)", label: "Leads", systemImage: "person.crop.rectangle",
+                                 id: "stats.myLeads")
+                        StatTile(value: "\(me.myLeadsToday)", label: "Today", systemImage: "sun.max",
+                                 id: "stats.today")
+                        StatTile(value: "\(me.myNotes)", label: "Notes", systemImage: "note.text",
+                                 id: "stats.myNotes")
+                        StatTile(value: "\(me.myHotLeads)", label: "Hot", systemImage: "flame.fill",
+                                 tint: Theme.Palette.hot, id: "stats.myHot")
+                    }
+                    LabeledContent("Note rate", value: Self.percent(me.noteRate))
+                        .font(Theme.Typography.secondary)
+                        .accessibilityIdentifier("stats.myNoteRate")
                 }
-                .listRowInsets(EdgeInsets(top: Theme.Spacing.sm, leading: Theme.Spacing.md,
-                                          bottom: Theme.Spacing.sm, trailing: Theme.Spacing.md))
-                LabeledContent("My note rate", value: Self.percent(me.noteRate))
-                    .accessibilityIdentifier("stats.myNoteRate")
             }
         }
     }
 
-    // MARK: - Event totals
+    // MARK: - Trend chart
 
     @ViewBuilder
-    private var eventSection: some View {
-        if let s = model.stats {
-            Section {
-                LabeledContent("Total leads", value: "\(s.totalLeads)")
-                    .accessibilityIdentifier("stats.totalLeads")
-                LabeledContent("Reps", value: "\(s.uniqueReps)")
-                LabeledContent("Hot leads", value: "\(s.hotLeads)")
-                LabeledContent("Note rate", value: Self.percent(s.noteRate))
-            } header: {
-                Text("Event")
-            } footer: {
-                Text("As of \(Self.asOf(s.computedAt))")
+    private var trendCard: some View {
+        if let s = model.stats, !s.leadsOverTime.isEmpty {
+            Card {
+                VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                    SectionHeader(title: "Leads over time", systemImage: "chart.bar.fill")
+                    Chart(s.leadsOverTime) { bucket in
+                        BarMark(
+                            x: .value("Hour", Self.hourLabel(bucket.hour)),
+                            y: .value("Leads", bucket.count)
+                        )
+                        .foregroundStyle(Theme.Palette.accent.gradient)
+                        .cornerRadius(4)
+                    }
+                    .chartYAxis { AxisMarks(position: .leading) }
+                    .frame(height: 160)
+                    .accessibilityLabel("Leads captured per hour")
+                }
             }
         }
     }
@@ -89,43 +166,61 @@ struct EventStatsView: View {
     // MARK: - Leaderboard
 
     @ViewBuilder
-    private var leaderboardSection: some View {
+    private var leaderboardCard: some View {
         if let board = model.board {
-            if board.enabled {
-                Section {
-                    Picker("Category", selection: $category) {
-                        ForEach(Category.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("leaderboard.category")
-                    .listRowInsets(EdgeInsets(top: Theme.Spacing.sm, leading: Theme.Spacing.md,
-                                              bottom: Theme.Spacing.sm, trailing: Theme.Spacing.md))
+            Card {
+                VStack(alignment: .leading, spacing: Theme.Spacing.md) {
+                    SectionHeader(title: "Leaderboard", systemImage: "trophy.fill")
+                    if board.enabled {
+                        Picker("Category", selection: $category) {
+                            ForEach(Category.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("leaderboard.category")
 
-                    if let rank = board.myRank {
-                        LabeledContent("Your rank", value: "#\(rank)")
-                            .font(Theme.Typography.heading)
-                            .accessibilityIdentifier("leaderboard.myRank")
+                        let rows = standings(board)
+                        Podium(top: Array(rows.prefix(3)), category: category, meId: env.session.me?.id)
+                        ForEach(rows.dropFirst(3)) { row in
+                            StandingRow(standing: row, category: category, isMe: row.userId == env.session.me?.id)
+                        }
+                        Text("Score = scorable + \(board.weights.notes)×notes + "
+                             + "\(board.weights.hot)×hot + \(board.weights.custom)×custom fields.")
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("The leaderboard is turned off for this event.")
+                            .font(Theme.Typography.secondary)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("leaderboard.disabled")
                     }
-
-                    ForEach(standings(board)) { row in
-                        StandingRow(standing: row, category: category,
-                                    isMe: row.userId == env.session.me?.id)
-                    }
-                } header: {
-                    Text("Leaderboard")
-                } footer: {
-                    Text("Score = scorable + \(board.weights.notes)×notes + "
-                         + "\(board.weights.hot)×hot + \(board.weights.custom)×custom fields.")
-                }
-            } else {
-                Section("Leaderboard") {
-                    Text("The leaderboard is turned off for this event.")
-                        .font(Theme.Typography.secondary)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("leaderboard.disabled")
                 }
             }
         }
+    }
+
+    // MARK: - Event totals
+
+    @ViewBuilder
+    private var eventTotalsCard: some View {
+        if let s = model.stats {
+            Card {
+                VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                    SectionHeader(title: "Event totals", systemImage: "building.2.fill")
+                    row("Total leads", "\(s.totalLeads)", id: "stats.totalLeads")
+                    row("Reps", "\(s.uniqueReps)")
+                    row("Hot leads", "\(s.hotLeads)")
+                    row("Note rate", Self.percent(s.noteRate))
+                    Text("As of \(Self.asOf(s.computedAt))")
+                        .font(Theme.Typography.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func row(_ label: String, _ value: String, id: String? = nil) -> some View {
+        LabeledContent(label, value: value)
+            .font(Theme.Typography.body)
+            .accessibilityIdentifier(id ?? "")
     }
 
     private func standings(_ board: LeaderboardResponse) -> [LeaderboardStanding] {
@@ -136,6 +231,16 @@ struct EventStatsView: View {
         }
     }
 
+    private func maybeCelebrate() {
+        guard !celebrated, model.board?.enabled == true, model.board?.myRank == 1 else { return }
+        celebrated = true
+        Haptics.celebrate()
+        withAnimation(Theme.Motion.standard) { showConfetti = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+            withAnimation(Theme.Motion.standard) { showConfetti = false }
+        }
+    }
+
     // MARK: - Formatting
 
     static func percent(_ rate: Double?) -> String {
@@ -143,38 +248,113 @@ struct EventStatsView: View {
         return rate.formatted(.percent.precision(.fractionLength(0)))
     }
 
-    /// Parse the server's ISO-8601 `computed_at` for a friendly "as of" time, falling back to
-    /// the raw string so we never hide the value.
     static func asOf(_ iso: String) -> String {
         let withFractional = ISO8601DateFormatter()
         withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let date = withFractional.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
         return date.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? iso
     }
-}
 
-/// A compact metric card for the personal-stats row.
-private struct StatTile: View {
-    let value: String
-    let label: String
-    let id: String
-    var tint: Color = Theme.Palette.accent
-
-    var body: some View {
-        VStack(spacing: 2) {
-            Text(value).font(Theme.Typography.title).foregroundStyle(tint)
-            Text(label).font(Theme.Typography.caption).foregroundStyle(.secondary)
+    /// The bucket hour is an event-local naive ISO string ("2026-05-04T10:00:00"); show just the hour.
+    static func hourLabel(_ iso: String) -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        if let date = ISO8601DateFormatter().date(from: iso + "Z") ?? f.date(from: iso) {
+            let h = Calendar.current.component(.hour, from: date)
+            return "\(h)"
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, Theme.Spacing.sm)
-        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.Radius.md))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(label): \(value)")
-        .accessibilityIdentifier(id)
+        // Fallback: take the "HH" out of "...THH:.."
+        if let t = iso.split(separator: "T").last, let hh = t.split(separator: ":").first {
+            return String(hh)
+        }
+        return iso
     }
 }
 
-/// One leaderboard row: rank, name, the category's headline metric, and the raw score.
+// MARK: - Podium
+
+/// Top-three medal podium — gold center (tallest), silver left, bronze right. The competitive
+/// centerpiece; each column carries `standing.<rank>` so it's the primary rank surface.
+private struct Podium: View {
+    let top: [LeaderboardStanding]
+    let category: EventStatsView.Category
+    let meId: UUID?
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: Theme.Spacing.sm) {
+            column(rank: 2, height: 84)
+            column(rank: 1, height: 108)
+            column(rank: 3, height: 68)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func column(rank: Int, height: CGFloat) -> some View {
+        if let s = top.first(where: { $0.rank == rank }) {
+            VStack(spacing: Theme.Spacing.xs) {
+                Avatar(name: s.displayName, medal: medal(rank), isMe: s.userId == meId)
+                Text(s.displayName + (s.userId == meId ? " (you)" : ""))
+                    .font(Theme.Typography.caption.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Text("\(s.score)")
+                    .font(Theme.Typography.heading.monospacedDigit())
+                    .foregroundStyle(Theme.Palette.accent)
+                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                    .fill(medal(rank).opacity(0.22))
+                    .frame(height: height)
+                    .overlay(
+                        Text("#\(rank)").font(Theme.Typography.title).foregroundStyle(medal(rank))
+                    )
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("standing.\(rank)")
+            .accessibilityLabel("Rank \(rank), \(s.displayName), score \(s.score)")
+        } else {
+            Color.clear.frame(maxWidth: .infinity)
+        }
+    }
+
+    private func medal(_ rank: Int) -> Color {
+        switch rank {
+        case 1: Theme.Palette.gold
+        case 2: Theme.Palette.silver
+        default: Theme.Palette.bronze
+        }
+    }
+}
+
+/// A circular initials avatar ringed in the rep's medal color; a small badge marks "you".
+private struct Avatar: View {
+    let name: String
+    let medal: Color
+    let isMe: Bool
+
+    var body: some View {
+        ZStack {
+            Circle().fill(medal.opacity(0.18))
+            Circle().stroke(medal, lineWidth: 2.5)
+            Text(initials).font(.headline).foregroundStyle(.primary)
+        }
+        .frame(width: 56, height: 56)
+        .overlay(alignment: .bottomTrailing) {
+            if isMe {
+                Image(systemName: "person.fill.checkmark")
+                    .font(.caption2).foregroundStyle(Theme.Palette.accent)
+                    .padding(3).background(Theme.Palette.surface, in: Circle())
+            }
+        }
+    }
+
+    private var initials: String {
+        let parts = name.split(separator: " ").prefix(2)
+        let letters = parts.compactMap { $0.first }.map(String.init).joined()
+        return letters.isEmpty ? "?" : letters.uppercased()
+    }
+}
+
+/// One below-the-podium leaderboard row: rank, name, the category's headline metric, and the score.
 private struct StandingRow: View {
     let standing: LeaderboardStanding
     let category: EventStatsView.Category
@@ -188,8 +368,7 @@ private struct StandingRow: View {
                 .frame(minWidth: 36, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(standing.displayName + (isMe ? " (you)" : ""))
-                    .font(Theme.Typography.heading)
-                    .lineLimit(1)
+                    .font(Theme.Typography.heading).lineLimit(1)
                 Text(metric).font(Theme.Typography.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: Theme.Spacing.sm)
@@ -198,18 +377,52 @@ private struct StandingRow: View {
                 .foregroundStyle(Theme.Palette.accent)
         }
         .padding(.vertical, Theme.Spacing.xs)
-        .listRowBackground(isMe ? Theme.Palette.accent.opacity(0.12) : nil)
+        .padding(.horizontal, Theme.Spacing.sm)
+        .background(
+            isMe ? Theme.Palette.accentSoft : Color.clear,
+            in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+        )
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("standing.\(standing.rank)")
     }
 
-    /// The headline number for the selected category (score is always shown trailing).
     private var metric: String {
         switch category {
         case .mostLeads: "\(standing.scorableLeads) leads · \(standing.leadsWithNotes) notes"
         case .bestNotes: "\(EventStatsView.percent(standing.noteRate)) note rate"
         case .mostHot: "\(standing.hotLeads) hot"
         }
+    }
+}
+
+// MARK: - Confetti
+
+/// A lightweight, self-dismissing confetti burst for the #1 moment. Deliberately modest (no physics
+/// engine): ~24 colored shards fall + spin once. Cosmetic and accessibility-hidden.
+private struct ConfettiView: View {
+    @State private var fall = false
+    private let colors: [Color] = [
+        Theme.Palette.accent, Theme.Palette.gold, Theme.Palette.hot, Theme.Palette.info, Theme.Palette.success,
+    ]
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                ForEach(0..<24, id: \.self) { i in
+                    let x = (CGFloat((i * 53) % 100) / 100) * geo.size.width
+                    let delay = Double(i % 6) * 0.06
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(colors[i % colors.count])
+                        .frame(width: 7, height: 12)
+                        .position(x: x, y: fall ? geo.size.height + 40 : -40)
+                        .rotationEffect(.degrees(fall ? Double((i * 47) % 360) : 0))
+                        .opacity(fall ? 0.0 : 1.0)
+                        .animation(.easeIn(duration: 1.9).delay(delay), value: fall)
+                }
+            }
+        }
+        .onAppear { fall = true }
+        .accessibilityHidden(true)
     }
 }
 

@@ -57,14 +57,26 @@ struct SignInView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+        VStack(spacing: Theme.Spacing.sm) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(Theme.Palette.accentSoft)
+                    .frame(width: 92, height: 92)
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.system(size: 46, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.accent)
+            }
+            .accessibilityHidden(true)
             Text("scanme")
-                .font(Theme.Typography.display)
-            Text("Capture event leads in seconds.")
+                .font(Theme.Typography.hero)
+            Text("Capture booth leads in seconds — scan a badge, ship a clean lead.")
                 .font(Theme.Typography.secondary)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
-        .padding(.top, Theme.Spacing.xxl)
+        .frame(maxWidth: .infinity)
+        .padding(.top, Theme.Spacing.xl)
+        .padding(.bottom, Theme.Spacing.sm)
     }
 
     @ViewBuilder

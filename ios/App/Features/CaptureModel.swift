@@ -20,6 +20,12 @@ final class CaptureModel {
     var hot = false
     var optedIn = false
 
+    /// The event's custom-field definitions and the rep's answers (fieldId → raw string value).
+    /// Wired through so a configured qualifier ("Product interest", "Timeline") can actually be
+    /// answered — the backend, leaderboard, and export already accept these (feature-gap #4).
+    var customFields: [CustomFieldOut] = []
+    var customValues: [UUID: String] = [:]
+
     /// Whether anything worth saving has been entered (avoids persisting empty drafts).
     var hasContent: Bool {
         Normalize.email(email) != nil
@@ -30,12 +36,22 @@ final class CaptureModel {
             || Normalize.text(phone) != nil
             || Normalize.text(country) != nil
             || Normalize.text(notes) != nil
+            || !filledCustomValues.isEmpty
+    }
+
+    /// Non-empty custom answers as ingest DTOs, keyed to their field definition.
+    var filledCustomValues: [LeadCustomValueIn] {
+        customFields.compactMap { field in
+            guard let raw = customValues[field.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { return nil }
+            return LeadCustomValueIn(fieldId: field.id, key: field.key, value: raw)
+        }
     }
 
     /// Build the on-device record. Normalization is light + lossless (see `Normalize`);
     /// the raw value is preserved upstream by the backend.
     func makeRecord(eventID: UUID) -> LeadRecord {
-        LeadRecord(
+        let record = LeadRecord(
             eventID: eventID,
             email: Normalize.email(email),
             firstName: Normalize.name(firstName),
@@ -48,5 +64,7 @@ final class CaptureModel {
             hotFlag: hot,
             optedIn: optedIn
         )
+        record.customValues = filledCustomValues
+        return record
     }
 }

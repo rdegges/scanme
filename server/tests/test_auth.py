@@ -27,6 +27,63 @@ async def test_email_domain_allowlist(client, monkeypatch):
     assert good.status_code == 200
 
 
+async def test_production_empty_allowlist_refuses_signin(client, monkeypatch):
+    """B6: in production an empty ALLOWED_EMAIL_DOMAINS must fail closed (an open sign-in +
+    first-user-owner is an owner land-grab). Dev behavior (empty = open) is unchanged."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "allowed_email_domains", "")
+    r = await client.post("/v1/auth/email/start", json={"email": "anyone@evil.com"})
+    assert r.status_code == 503, r.text
+
+    # With a domain configured, production sign-in works again.
+    monkeypatch.setattr(settings, "allowed_email_domains", "snyk.io")
+    ok = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    assert ok.status_code == 200, ok.text
+
+
+async def test_dev_empty_allowlist_stays_open(client, monkeypatch):
+    """B6 guard must not change local/dev behavior: empty allowlist stays open in development."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setattr(settings, "allowed_email_domains", "")
+    r = await client.post("/v1/auth/email/start", json={"email": "anyone@evil.com"})
+    assert r.status_code == 200, r.text
+
+
+async def test_otp_resend_is_throttled(client):
+    """B7: a second OTP request for the same email before the resend interval is rejected."""
+    r1 = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    assert r1.status_code == 200
+    r2 = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    assert r2.status_code == 429, r2.text
+
+
+async def test_consumed_auth_requests_are_purged(client):
+    """B7: stale (consumed/expired) auth_request rows are purged opportunistically so the
+    table can't grow unbounded — and a consumed row no longer throttles a fresh request."""
+    from sqlalchemy import func, select
+
+    from app.database import SessionLocal
+    from app.models import AuthRequest
+
+    await otp_login(client, "rep@snyk.io")  # creates then consumes one row
+    r = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    assert r.status_code == 200, r.text  # consumed row doesn't count toward the throttle
+
+    async with SessionLocal() as s:
+        n = (
+            await s.execute(
+                select(func.count())
+                .select_from(AuthRequest)
+                .where(AuthRequest.email == "rep@snyk.io")
+            )
+        ).scalar_one()
+    assert n == 1  # the consumed row was purged; only the fresh unconsumed one remains
+
+
 async def test_bad_otp_rejected(client):
     r = await client.post("/v1/auth/email/start", json={"email": "x@snyk.io"})
     auth_request_id = r.json()["auth_request_id"]

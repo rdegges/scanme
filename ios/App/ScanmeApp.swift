@@ -59,10 +59,15 @@ struct RootView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { OfflineBanner() }
+        .tint(Theme.Palette.accent)  // brand-teal accent app-wide (links, share, disclosure, chevrons)
         .animation(.default, value: env.session.isSignedIn)
         .task {
             guard !didBootstrap else { return }
             didBootstrap = true
+            // A refresh-token expiry mid-shift (a 401 the token refresh can't fix) routes back to
+            // sign-in instead of silently marking every subsequent lead Failed (red-team I2). The
+            // captured leads stay on-device and drain after re-auth.
+            sync.onAuthExpired = { env.signOut() }
             await env.bootstrap()
             await sync.syncPending()
         }

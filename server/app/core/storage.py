@@ -6,6 +6,10 @@ from botocore.config import Config
 from app.config import settings
 
 
+class ObjectTooLarge(Exception):
+    """An object exceeded the configured size cap while being read server-side."""
+
+
 def _client(endpoint: str):
     return boto3.client(
         "s3",
@@ -17,8 +21,11 @@ def _client(endpoint: str):
     )
 
 
-def new_object_key(ext: str = "jpg") -> str:
-    return f"{uuid.uuid4()}.{ext.lstrip('.')}"
+def new_object_key(user_id, ext: str = "jpg") -> str:
+    """Mint a server-generated key namespaced by the uploading user: '<user_id>/<uuid>.<ext>'.
+    Namespacing lets ingest bind a supplied key to its owner so a lead can't reference another
+    user's image (B1). The client never chooses the key path."""
+    return f"{user_id}/{uuid.uuid4()}.{ext.lstrip('.')}"
 
 
 def presign_put(object_key: str, content_type: str = "image/jpeg") -> dict:
@@ -40,12 +47,34 @@ def presign_put(object_key: str, content_type: str = "image/jpeg") -> dict:
     }
 
 
-def get_object(object_key: str) -> bytes:
+def get_object(object_key: str, *, max_bytes: int | None = None) -> bytes:
     """Read an uploaded object's bytes (server-side, via the internal endpoint). Blocking —
-    call from a thread in async code."""
+    call from a thread in async code. Streams with a hard size cap so a hostile/huge object
+    can't OOM the worker (B5); raises ObjectTooLarge past the cap."""
+    limit = settings.max_upload_bytes if max_bytes is None else max_bytes
     client = _client(settings.s3_endpoint_url)
     resp = client.get_object(Bucket=settings.s3_bucket, Key=object_key)
-    return resp["Body"].read()
+    body = resp["Body"]
+    # Primary guard: S3/MinIO always report Content-Length, so reject an oversized object
+    # before reading a single byte. The streamed read below is defense-in-depth.
+    declared = resp.get("ContentLength")
+    if declared is not None and declared > limit:
+        body.close()
+        raise ObjectTooLarge(f"object {object_key} exceeds max size of {limit} bytes")
+    try:
+        chunks: list[bytes] = []
+        total = 0
+        while total <= limit:
+            chunk = body.read(limit + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    finally:
+        body.close()
+    if total > limit:
+        raise ObjectTooLarge(f"object {object_key} exceeds max size of {limit} bytes")
+    return b"".join(chunks)
 
 
 def delete_object(object_key: str) -> None:

@@ -1,0 +1,49 @@
+# scanme — local dev shortcuts. Run from server/.
+# Quickstart:  make dev   (bring the whole stack up)  ->  make seed  ->  make ios
+.DEFAULT_GOAL := help
+.PHONY: help dev up down reset seed otp logs test eval ios ps
+
+help: ## Show this help
+	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
+	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}'
+
+dev: ## Build + start the whole stack (api, worker, db, redis, minio) and wait until healthy
+	@test -f .env || { echo "!! server/.env is missing — copy .env.example and set ANTHROPIC_API_KEY"; exit 1; }
+	@grep -q '^ANTHROPIC_API_KEY=.\+' .env || echo "!! WARNING: ANTHROPIC_API_KEY looks empty in server/.env — real badge OCR will be disabled (leads route to manual review)."
+	docker compose up --build --wait
+	@echo ""
+	@echo "  API      -> http://localhost:8000   (Swagger: http://localhost:8000/docs)"
+	@echo "  MinIO    -> http://localhost:9001    (console; minioadmin / minioadmin)"
+	@echo "  Next     -> 'make seed' to create a demo event, then 'make ios' to open the app."
+	@echo "  OTP      -> sign-in codes print to the api log; run 'make otp' to read the latest."
+
+up: ## Start the stack without rebuilding
+	docker compose up -d --wait
+
+down: ## Stop the stack (keep data)
+	docker compose down
+
+reset: ## Stop the stack AND wipe all data (db + uploaded images)
+	docker compose down -v
+
+ps: ## Show container status
+	docker compose ps
+
+seed: ## Create a demo owner user + event with custom fields (idempotent)
+	docker compose run --rm --no-deps api uv run python -m app.seed
+
+otp: ## Print the most recent sign-in codes from the api log
+	@docker compose logs api 2>&1 | grep -a 'console-email' | tail -8 || echo "no OTPs yet — request one from the app first"
+
+logs: ## Tail the api + worker logs
+	docker compose logs -f api worker
+
+test: ## Run ruff + pytest the way CI does (needs db+redis up)
+	docker compose up -d --wait db redis
+	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests && uv run pytest -q"
+
+eval: ## Run the extraction eval against the labeled corpus (uses ANTHROPIC_API_KEY from the stack)
+	docker compose run --rm --no-deps api uv run python eval/run_eval.py
+
+ios: ## Regenerate the Xcode project and open it (build/run the app in the Simulator from Xcode)
+	cd ../ios && xcodegen generate && open Scanme.xcodeproj

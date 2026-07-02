@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     refresh_grace_seconds: int = 60
     otp_ttl_seconds: int = 10 * 60
     otp_max_attempts: int = 5
+    # Min seconds between OTP requests for the same email — throttles email bombing (B7).
+    otp_resend_interval_seconds: int = 60
 
     # Sign in with Apple
     apple_bundle_id: str = "co.scanme.app"
@@ -45,6 +47,9 @@ class Settings(BaseSettings):
     s3_access_key_id: str = "minioadmin"
     s3_secret_access_key: str = "minioadmin"
     upload_url_ttl_seconds: int = 300
+    # Hard cap on a capture image (bytes). Enforced when the worker streams the object back
+    # so a hostile/huge upload can't OOM the worker (B5).
+    max_upload_bytes: int = 15 * 1024 * 1024
 
     # Single-tenant deployment: the one company this instance serves. Surfaced via /me so the
     # client shows it without baking it into the app build.
@@ -69,6 +74,10 @@ class Settings(BaseSettings):
     # when the model id changes (M1 §15.5).
     extraction_confidence_threshold: float = 0.85
     extraction_max_tries: int = 3
+    # A job stuck 'running' longer than this (worker killed/timed-out mid-flight) is
+    # re-claimable so the lead isn't stranded; the ARQ job_timeout bounds a single attempt (B2).
+    extraction_job_timeout_seconds: int = 120
+    extraction_stale_running_seconds: int = 300
     # PII default: delete the captured image once extraction reaches a terminal state.
     retain_capture_image: bool = False
 
@@ -84,7 +93,10 @@ class Settings(BaseSettings):
     # lead can't top the note-rate board (§13.2).
     leaderboard_best_notes_min_leads: int = 3
 
-    cors_origins: list[str] = ["*"]
+    # This is a native, bearer-token API — no browser origin is involved, so ship no CORS
+    # policy by default. Set explicit origins ONLY if a browser client is added; credentials
+    # are enabled solely for configured origins (never with a "*" wildcard) (B8).
+    cors_origins: list[str] = []
 
     @staticmethod
     def _to_asyncpg(url: str) -> str:

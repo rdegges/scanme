@@ -9,6 +9,7 @@ import SwiftUI
 struct CaptureView: View {
     let eventID: UUID
 
+    @Environment(AppEnvironment.self) private var env
     @Environment(\.modelContext) private var context
     @Environment(SyncService.self) private var sync
     @Environment(\.dismiss) private var dismiss
@@ -49,6 +50,8 @@ struct CaptureView: View {
                     .textContentType(.countryName)
             }
 
+            customFieldsSection
+
             Section("Notes") {
                 TextField("Notes", text: $model.notes, axis: .vertical)
                     .lineLimit(3...6)
@@ -74,6 +77,34 @@ struct CaptureView: View {
             saveBar
         }
         .onAppear { firstNameFocused = true }
+        .task { await loadCustomFields() }
+    }
+
+    /// The event's configured qualifier fields (Product interest, Timeline, …). Renders nothing when
+    /// the event has none, so the form is unchanged for events that don't use custom fields.
+    @ViewBuilder
+    private var customFieldsSection: some View {
+        if !model.customFields.isEmpty {
+            Section("Details") {
+                ForEach(model.customFields) { field in
+                    CustomFieldInput(
+                        field: field,
+                        value: Binding(
+                            get: { model.customValues[field.id] ?? "" },
+                            set: { model.customValues[field.id] = $0 }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private func loadCustomFields() async {
+        guard model.customFields.isEmpty,
+              let detail = try? await env.api.event(eventID) else { return }
+        model.customFields = detail.customFields
+            .filter { $0.scope == "lead" }
+            .sorted { $0.sortOrder < $1.sortOrder }
     }
 
     // One-tap hot-lead flame. Distinct hot tint, never the brand accent.
@@ -125,5 +156,68 @@ struct CaptureView: View {
         try? context.save()
         dismiss()
         Task { await sync.sync(record) }
+    }
+}
+
+/// One event custom field rendered as the right control for its type. Values are stored as strings
+/// (the backend's custom-value column is JSONB and accepts a string); booleans as "true"/"false",
+/// multi-select as a comma-joined list.
+private struct CustomFieldInput: View {
+    let field: CustomFieldOut
+    @Binding var value: String
+
+    var body: some View {
+        content
+            .accessibilityIdentifier("custom.\(field.key)")
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch field.fieldType {
+        case "boolean":
+            Toggle(labelText, isOn: Binding(
+                get: { value == "true" },
+                set: { value = $0 ? "true" : "false" }
+            ))
+            .tint(Theme.Palette.accent)
+        case "single_select":
+            Picker(labelText, selection: $value) {
+                Text("—").tag("")
+                ForEach(field.options ?? [], id: \.self) { Text($0).tag($0) }
+            }
+        case "multi_select":
+            Menu {
+                ForEach(field.options ?? [], id: \.self) { option in
+                    Button { toggle(option) } label: {
+                        Label(option, systemImage: selected.contains(option) ? "checkmark" : "circle")
+                    }
+                }
+            } label: {
+                LabeledContent(labelText, value: value.isEmpty ? "None" : value)
+            }
+        case "number":
+            LabeledContent(labelText) {
+                TextField("", text: $value)
+                    .keyboardType(.numbersAndPunctuation)
+                    .multilineTextAlignment(.trailing)
+            }
+        default:  // text
+            LabeledContent(labelText) {
+                TextField("", text: $value)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+    }
+
+    private var labelText: String { field.required ? "\(field.label) *" : field.label }
+
+    private var selected: [String] {
+        value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    private func toggle(_ option: String) {
+        var set = selected
+        if let idx = set.firstIndex(of: option) { set.remove(at: idx) } else { set.append(option) }
+        value = set.joined(separator: ", ")
     }
 }

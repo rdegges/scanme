@@ -201,9 +201,55 @@ func apiChecks() async {
     } catch { c.ok(false, "me() auto-refresh threw: \(error)") }
 }
 
+func badgeParserChecks() {
+    // vCard
+    let vcard = """
+    BEGIN:VCARD
+    VERSION:3.0
+    FN:Ada Lovelace
+    N:Lovelace;Ada;;;
+    ORG:Analytical Engines;R&D
+    TITLE:Chief Mathematician
+    EMAIL;TYPE=WORK:ada@analyticalengines.example
+    TEL;TYPE=CELL:+1-555-0100
+    URL:https://www.linkedin.com/in/ada
+    END:VCARD
+    """
+    let v = BadgePayloadParser.parse(vcard)
+    c.eq(v.symbology, "vcard", "vcard detected")
+    c.eq(v.fullName, "Ada Lovelace", "vcard FN")
+    c.eq(v.firstName, "Ada", "vcard N given")
+    c.eq(v.lastName, "Lovelace", "vcard N family")
+    c.eq(v.email, "ada@analyticalengines.example", "vcard email (params + lowercase)")
+    c.eq(v.company, "Analytical Engines", "vcard ORG first component")
+    c.eq(v.jobTitle, "Chief Mathematician", "vcard title")
+    c.eq(v.phone, "+1-555-0100", "vcard tel")
+    c.ok(v.linkedinURL?.contains("linkedin") == true, "vcard linkedin url")
+    c.ok(v.isActionable, "vcard is actionable")
+
+    // MECARD
+    let m = BadgePayloadParser.parse("MECARD:N:Stone,Bob;TEL:5551234;EMAIL:bob@ex.io;ORG:Acme;;")
+    c.eq(m.symbology, "mecard", "mecard detected")
+    c.eq(m.firstName, "Bob", "mecard given")
+    c.eq(m.lastName, "Stone", "mecard family")
+    c.eq(m.email, "bob@ex.io", "mecard email")
+    c.eq(m.company, "Acme", "mecard org")
+    c.eq(m.fullName, "Bob Stone", "mecard synthesized full name")
+
+    // mailto / tel / plain email / opaque
+    c.eq(BadgePayloadParser.parse("mailto:Jane@Corp.COM?subject=hi").email, "jane@corp.com", "mailto lowercased")
+    c.eq(BadgePayloadParser.parse("tel:+1 555 0000").phone, "+1 555 0000", "tel")
+    c.eq(BadgePayloadParser.parse("dev@snyk.io").symbology, "email", "bare email detected")
+    let opaque = BadgePayloadParser.parse("ATT-9F3E-2213")
+    c.eq(opaque.symbology, "text", "opaque id -> text")
+    c.ok(!opaque.isActionable, "opaque id is not actionable")
+    c.eq(opaque.rawPayload, "ATT-9F3E-2213", "opaque payload preserved")
+}
+
 // MARK: - run
 
 normalizationChecks()
 syncChecks()
+badgeParserChecks()
 await apiChecks()
 c.summary()

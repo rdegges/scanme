@@ -2,7 +2,7 @@ import asyncio
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -41,9 +41,18 @@ async def issue_tokens(db: AsyncSession, user: User, device_id: str | None) -> T
 
 
 def _email_allowed(email: str) -> bool:
-    """Gate sign-in to the company's email domain(s). Empty allowlist = open."""
+    """Gate sign-in to the company's email domain(s). Empty allowlist = open (dev only).
+
+    In production an empty allowlist is a misconfiguration that would let anyone who can
+    receive an OTP sign in — and the first user to authenticate becomes the owner. Fail closed
+    with a clear error instead of silently granting an owner land-grab (B6)."""
     domains = [d.strip().lower() for d in settings.allowed_email_domains.split(",") if d.strip()]
     if not domains:
+        if settings.is_production:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "sign-in is not configured: set ALLOWED_EMAIL_DOMAINS",
+            )
         return True
     return email.lower().rsplit("@", 1)[-1] in domains
 
@@ -62,11 +71,37 @@ async def _new_user_role(db: AsyncSession) -> str:
 async def email_start(body: EmailStartRequest, db: AsyncSession = Depends(get_db)):
     if not _email_allowed(str(body.email)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "this email domain is not permitted")
+    email = str(body.email).lower()
+    now_ = security.now()
+    # Opportunistically purge stale rows (expired or already consumed) so the table can't grow
+    # unbounded from OTP traffic (B7).
+    await db.execute(
+        delete(AuthRequest).where(
+            (AuthRequest.expires_at < now_) | (AuthRequest.consumed_at.is_not(None))
+        )
+    )
+    # Throttle: if an unconsumed code was just issued for this email, don't send another —
+    # blocks email bombing (B7).
+    recent = (
+        await db.execute(
+            select(AuthRequest.id).where(
+                AuthRequest.email == email,
+                AuthRequest.consumed_at.is_(None),
+                AuthRequest.created_at
+                > now_ - timedelta(seconds=settings.otp_resend_interval_seconds),
+            )
+        )
+    ).first()
+    if recent is not None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "an OTP was recently sent to this email; wait before requesting another",
+        )
     code = security.generate_otp()
     req = AuthRequest(
-        email=str(body.email).lower(),
+        email=email,
         code_hash=security.hash_otp(code),
-        expires_at=security.now() + timedelta(seconds=settings.otp_ttl_seconds),
+        expires_at=now_ + timedelta(seconds=settings.otp_ttl_seconds),
     )
     db.add(req)
     await db.flush()

@@ -29,6 +29,10 @@ final class LeadRecord {
     var imageLocalPath: String?
     var imageObjectKey: String?
     var extractionStateRaw: String?
+    // QR/barcode fast-path (Wave 2): the raw scanned payload + detected symbology, preserved even
+    // when it's an opaque attendee id (for later reconciliation). Default nil for migration safety.
+    var badgeRawPayload: String? = nil
+    var badgeSymbology: String? = nil
     // Defaults so SwiftData can lightweight-migrate an existing on-disk store (these fields
     // are new this release) without failing container creation.
     var needsReview: Bool = false
@@ -42,6 +46,17 @@ final class LeadRecord {
     var lastError: String?
     var serverLeadID: UUID?
     var syncedAt: Date?
+    // Backoff gate: the earliest a retryable failure may be re-attempted. Prevents a burst of
+    // pull-to-refresh / foreground cycles from burning the whole attempt budget in seconds (I1).
+    var nextAttemptAt: Date? = nil
+    // A non-retryable client error (4xx except 429, e.g. a 422 the server will always reject).
+    // Auto-sync skips these so they don't loop to the attempt cliff; the rep retries manually (I1).
+    var nonRetryable: Bool = false
+
+    // Event custom-field answers, stored as JSON so the SwiftData model stays flat (default nil so
+    // an existing on-disk store lightweight-migrates). The backend, leaderboard (+custom term), and
+    // export all consume these — the app just hadn't been sending them (feature-gap #4).
+    var customValuesJSON: String? = nil
 
     init(
         clientUUID: UUID = UUID(),
@@ -92,6 +107,18 @@ final class LeadRecord {
         set { extractionStateRaw = newValue?.rawValue }
     }
 
+    /// Event custom-field answers as typed DTOs (round-tripped through `customValuesJSON`).
+    var customValues: [LeadCustomValueIn] {
+        get {
+            guard let json = customValuesJSON, let data = json.data(using: .utf8) else { return [] }
+            return (try? JSONDecoder().decode([LeadCustomValueIn].self, from: data)) ?? []
+        }
+        set {
+            customValuesJSON = (try? JSONEncoder().encode(newValue))
+                .flatMap { String(data: $0, encoding: .utf8) }
+        }
+    }
+
     /// Map the on-device record to the ScanmeKit ingest DTO.
     func toLeadCreate() -> LeadCreate {
         LeadCreate(
@@ -107,8 +134,11 @@ final class LeadRecord {
             country: country,
             notes: notes,
             hotFlag: hotFlag,
+            badgeRawPayload: badgeRawPayload,
+            badgeSymbology: badgeSymbology,
             imageObjectKey: imageObjectKey,
-            optedIn: optedIn
+            optedIn: optedIn,
+            customValues: customValues
         )
     }
 

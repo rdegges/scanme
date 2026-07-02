@@ -40,13 +40,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Only mount CORS when origins are explicitly configured. A native bearer-token API needs no
+# browser origins, and shipping allow_origins=["*"] with allow_credentials=True is invalid /
+# unsafe — credentials are enabled solely for the configured origins (B8).
+if settings.cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 # /health is unversioned (infra); everything else is mounted under /v1.
 app.include_router(health.router)
