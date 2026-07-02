@@ -49,15 +49,15 @@ final class SyncService {
         }
 
         // Resume extraction for leads that synced but whose extraction was still pending (e.g. a
-        // poll timeout, or a just-drained offline photo lead). A short check each pass; repeated
-        // syncs (pull-to-refresh / scene active) make progress without starving the queue.
+        // poll timeout, or a just-drained offline photo lead). Fetch synced leads and filter in
+        // Swift: a #Predicate comparing the OPTIONAL `extractionStateRaw` to a non-optional string
+        // silently matches nothing in SwiftData, which stranded photo leads as never-merged.
         let synced = SyncStatus.synced.rawValue
-        let extracting = ExtractionState.pending.rawValue
-        let resume = FetchDescriptor<LeadRecord>(
-            predicate: #Predicate { $0.statusRaw == synced && $0.extractionStateRaw == extracting }
-        )
-        for record in (try? context.fetch(resume)) ?? [] {
-            if let id = record.serverLeadID { await pollAndMerge(record, serverId: id, maxAttempts: 2) }
+        let syncedLeads = FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.statusRaw == synced })
+        for record in (try? context.fetch(syncedLeads)) ?? [] {
+            guard let id = record.serverLeadID, record.imageObjectKey != nil,
+                  record.extractionState == .pending else { continue }
+            await pollAndMerge(record, serverId: id, maxAttempts: 2)
         }
 
         // Push any rep edits to already-synced leads (PATCH, not re-ingest).
@@ -98,6 +98,18 @@ final class SyncService {
             await pollAndMerge(record, serverId: id, maxAttempts: 12)
         }
         refreshPendingCount()
+    }
+
+    /// Pull the latest server state for an already-synced lead and merge it into the local record
+    /// (rep-edits-win: only fills empty fields). Lets the review screen show extracted fields
+    /// reliably on open, independent of the background poll's timing.
+    func refreshFromServer(_ record: LeadRecord) async {
+        guard let serverId = record.serverLeadID,
+              let lead = try? await api.lead(serverId) else { return }
+        mergeExtracted(lead, into: record)
+        record.needsReview = lead.needsReview
+        if let state = lead.extractionState { record.extractionState = ExtractionState(rawValue: state) }
+        try? context.save()
     }
 
     private func send(_ record: LeadRecord) async {

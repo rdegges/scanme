@@ -98,6 +98,20 @@ struct LeadDetailView: View {
         }
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            // Pull the latest server state (e.g. Claude-extracted fields) and fill any empty
+            // drafts, so the review screen shows extracted data even if the background poll
+            // hasn't merged it yet. Only fills blanks — never clobbers what the rep typed.
+            await sync.refreshFromServer(lead)
+            if firstName.isEmpty { firstName = lead.firstName ?? "" }
+            if lastName.isEmpty { lastName = lead.lastName ?? "" }
+            if company.isEmpty { company = lead.company ?? "" }
+            if jobTitle.isEmpty { jobTitle = lead.jobTitle ?? "" }
+            if email.isEmpty { email = lead.email ?? "" }
+            if phone.isEmpty { phone = lead.phoneRaw ?? "" }
+            if country.isEmpty { country = lead.country ?? "" }
+            if notes.isEmpty { notes = lead.notes ?? "" }
+        }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save", action: save).accessibilityIdentifier("lead.save")

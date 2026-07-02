@@ -36,6 +36,8 @@ final class Checks {
 // Requests run serially here — the main actor is parked awaiting each one while its mock
 // handler runs — so there's no real concurrent access; this opts out of the isolation check.
 nonisolated(unsafe) let c = Checks()
+// Serial requests (main actor parked awaiting each), so a plain counter is safe here.
+nonisolated(unsafe) var authRefreshMeCalls = 0
 
 // MARK: - Normalization
 
@@ -172,6 +174,31 @@ func apiChecks() async {
         c.eq(e.status, 401, "APIError status")
         c.eq(e.message, "incorrect code", "APIError message from detail")
     } catch { c.ok(false, "unexpected error: \(error)") }
+
+    // 401 on an authorized call auto-refreshes the token once and retries (so the app doesn't
+    // silently de-auth when the short-lived access token expires mid-session).
+    let store5 = InMemoryTokenStore(accessToken: "expired", refreshToken: "r")
+    authRefreshMeCalls = 0
+    MockURLProtocol.handler = { req in
+        let path = req.url!.path
+        if path.hasSuffix("/v1/auth/refresh") {
+            return ok200(#"{"access_token":"acc2","refresh_token":"ref2","token_type":"bearer","expires_in":900}"#, req)
+        }
+        // /v1/me: 401 the first time (expired token), 200 on the retry after refresh.
+        authRefreshMeCalls += 1
+        if authRefreshMeCalls == 1 {
+            return (HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+                    Data(#"{"detail":"token expired"}"#.utf8))
+        }
+        c.eq(req.value(forHTTPHeaderField: "Authorization"), "Bearer acc2", "retry carries the refreshed token")
+        return ok200(#"{"id":"\#(UUID())","email":"rep@x.io","full_name":null,"role":"owner","org_name":"Test"}"#, req)
+    }
+    do {
+        let me = try await makeClient(store5).me()
+        c.eq(me.email, "rep@x.io", "me() succeeds after auto-refresh on 401")
+        c.eq(store5.accessToken, "acc2", "401 triggered a token refresh")
+        c.eq(authRefreshMeCalls, 2, "me() retried exactly once after refreshing")
+    } catch { c.ok(false, "me() auto-refresh threw: \(error)") }
 }
 
 // MARK: - run

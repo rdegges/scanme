@@ -82,6 +82,21 @@ public final class APIClient: Sendable {
         return try Self.decoder().decode(T.self, from: data)
     }
 
+    /// Run an authorized request; on a 401 (access token expired) refresh once and retry, so the
+    /// app doesn't silently de-auth when the short-lived access token lapses mid-session. The
+    /// request is rebuilt on retry so it picks up the refreshed token. Auth endpoints pass
+    /// `authorized: false`, so `refresh()` itself never recurses here.
+    private func performAuthed<T: Decodable>(
+        as type: T.Type, authorized: Bool, _ build: () -> URLRequest
+    ) async throws -> T {
+        do {
+            return try await perform(build(), as: type)
+        } catch let error as APIError where error.status == 401 && authorized {
+            guard tokens.refreshToken != nil, (try? await refresh()) != nil else { throw error }
+            return try await perform(build(), as: type)  // retry once with the refreshed token
+        }
+    }
+
     private func send<Body: Encodable, T: Decodable>(
         _ method: HTTPMethod,
         _ path: String,
@@ -92,15 +107,18 @@ public final class APIClient: Sendable {
         bearerOverride: String? = nil
     ) async throws -> T {
         let data = try Self.encoder().encode(body)
-        let req = makeRequest(
-            method, path, body: data, authorized: authorized,
-            idempotencyKey: idempotencyKey, bearerOverride: bearerOverride
-        )
-        return try await perform(req, as: T.self)
+        return try await performAuthed(as: T.self, authorized: authorized && bearerOverride == nil) {
+            self.makeRequest(
+                method, path, body: data, authorized: authorized,
+                idempotencyKey: idempotencyKey, bearerOverride: bearerOverride
+            )
+        }
     }
 
     private func get<T: Decodable>(_ path: String, as: T.Type) async throws -> T {
-        try await perform(makeRequest(.get, path, authorized: true), as: T.self)
+        try await performAuthed(as: T.self, authorized: true) {
+            self.makeRequest(.get, path, authorized: true)
+        }
     }
 
     // MARK: - Auth
