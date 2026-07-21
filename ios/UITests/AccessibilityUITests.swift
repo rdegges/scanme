@@ -58,6 +58,16 @@ final class AccessibilityUITests: XCTestCase {
     }
 
     private func auditDescriptions() throws {
-        try app.performAccessibilityAudit(for: [.sufficientElementDescription])
+        try app.performAccessibilityAudit(for: [.sufficientElementDescription]) { issue in
+            // Ignore the software keyboard's QuickType prediction-bar cells: they're Apple's UI
+            // and fail the description audit on CI runners, where the software keyboard shows
+            // (locally the hardware-keyboard setting keeps it hidden). Matched by the issue's own
+            // description — the keyboard lives in another process, so `issue.element` can't be
+            // reliably resolved (a frame-containment check already failed on CI).
+            if issue.detailedDescription.contains("TUIPredictionViewCell") { return true }
+            guard let element = issue.element else { return false }
+            let keyboard = self.app.keyboards.firstMatch
+            return keyboard.exists && keyboard.frame.contains(element.frame)
+        }
     }
 }

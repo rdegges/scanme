@@ -46,8 +46,8 @@ struct CaptureView: View {
                 TextField("Phone", text: $model.phone)
                     .textContentType(.telephoneNumber)
                     .keyboardType(.phonePad)
-                TextField("Country", text: $model.country)
-                    .textContentType(.countryName)
+                CountryField(label: "Country", value: $model.country)
+                    .accessibilityIdentifier("capture.country")
             }
 
             customFieldsSection
@@ -201,10 +201,15 @@ private struct CustomFieldInput: View {
                     .keyboardType(.numbersAndPunctuation)
                     .multilineTextAlignment(.trailing)
             }
-        default:  // text
-            LabeledContent(labelText) {
-                TextField("", text: $value)
-                    .multilineTextAlignment(.trailing)
+        default:  // text — full width, label above (LabeledContent squishes prose into a trailing sliver)
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Text(labelText)
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                TextField("", text: $value, axis: .vertical)
+                    .lineLimit(2...5)
+                    // The visible label is a sibling Text, so VoiceOver needs it restated here.
+                    .accessibilityLabel(labelText)
             }
         }
     }

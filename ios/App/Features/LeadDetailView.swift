@@ -81,7 +81,7 @@ struct LeadDetailView: View {
                 }
                 TextField("Phone", text: $phone).keyboardType(.phonePad)
                     .accessibilityIdentifier("lead.phone")
-                TextField("Country", text: $country).accessibilityIdentifier("lead.country")
+                CountryField(label: "Country", value: $country).accessibilityIdentifier("lead.country")
             }
 
             Section("Notes") {

@@ -12,6 +12,7 @@ struct SignInView: View {
     /// Raw nonce for the in-flight SIWA request; we send its SHA-256 to Apple and the raw
     /// value to our backend, which re-derives the hash to verify the token.
     @State private var currentNonce: String?
+    @State private var showingSettings = false
     @FocusState private var focusedField: Field?
 
     private enum Field { case email, code }
@@ -54,6 +55,21 @@ struct SignInView: View {
                 ProgressView().controlSize(.large)
             }
         }
+        // Pre-auth entry to Settings so a self-hoster can point the app at their backend BEFORE
+        // signing in — otherwise the app is stuck trying to authenticate against an unreachable
+        // default server with no way to change it (the server URL field lives in Settings).
+        .overlay(alignment: .topTrailing) {
+            Button { showingSettings = true } label: {
+                Image(systemName: "gearshape")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .padding(Theme.Spacing.md)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Server settings")
+            .accessibilityIdentifier("signin.settings")
+        }
+        .sheet(isPresented: $showingSettings) { SettingsView() }
     }
 
     private var header: some View {
@@ -73,6 +89,13 @@ struct SignInView: View {
                 .font(Theme.Typography.secondary)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            // Always show which deployment receives the credentials entered below — on a shared
+            // booth device, a silently repointed server URL must be visible, not discoverable
+            // only by opening Settings.
+            Text("Server: \(BackendConfig.url.host() ?? BackendConfig.url.absoluteString)")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.tertiary)
+                .accessibilityIdentifier("signin.server")
         }
         .frame(maxWidth: .infinity)
         .padding(.top, Theme.Spacing.xl)

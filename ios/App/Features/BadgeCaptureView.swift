@@ -1,3 +1,4 @@
+import CoreImage
 import PhotosUI
 import ScanmeKit
 import SwiftData
@@ -258,7 +259,9 @@ struct BadgeCaptureView: View {
             guard let data = try await item.loadTransferable(type: Data.self) else { return }
             // QR/barcode fast-path (Wave 2): if the badge carries a decodable contact card, parse it
             // on-device and save a complete lead instantly — no upload, no server OCR, no review.
-            if let parsed = decodeBadge(from: data) {
+            // Decode off the main actor: for a badge with no barcode (the common photo path) BOTH
+            // detectors run over the full image, which would freeze the capture UI on large photos.
+            if let parsed = await Task.detached(priority: .userInitiated, operation: { Self.decodeBadge(from: data) }).value {
                 addQRLead(parsed)
             } else {
                 let photo = try ImagePipeline.downscaleJPEGToDisk(data, name: "\(UUID().uuidString).jpg")
@@ -274,17 +277,40 @@ struct BadgeCaptureView: View {
     /// returns nil so the image falls through to photo OCR instead. Runs on device — testable in the
     /// Simulator by importing a badge photo that contains a QR code (the live camera fast-lane is a
     /// device-QA follow-up).
-    private func decodeBadge(from data: Data) -> ParsedBadge? {
-        guard let cg = UIImage(data: data)?.cgImage else { return nil }
+    private nonisolated static func decodeBadge(from data: Data) -> ParsedBadge? {
+        guard let cg = UIImage(data: data)?.cgImage,
+              let payload = barcodePayload(in: cg) else { return nil }
+        let parsed = BadgePayloadParser.parse(payload)
+        return parsed.isActionable ? parsed : nil
+    }
+
+    /// First non-empty barcode payload in the image. Vision covers the full symbology set on device,
+    /// but its barcode detector is a no-op on the iOS Simulator (returns zero results), so we fall
+    /// back to Core Image's QR detector, which works in both. QR is the dominant badge format, so this
+    /// keeps the Simulator (and CI) test path honest. A badge with no barcode at all (the normal photo
+    /// path) runs both detectors, so this whole routine stays off the main actor and the fallback
+    /// downscales first.
+    private nonisolated static func barcodePayload(in cg: CGImage) -> String? {
         let request = VNDetectBarcodesRequest()
         request.symbologies = [.qr, .aztec, .pdf417, .dataMatrix, .code128, .code39, .ean13]
         try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
-        guard let payload = request.results?
-            .compactMap(\.payloadStringValue)
-            .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        else { return nil }
-        let parsed = BadgePayloadParser.parse(payload)
-        return parsed.isActionable ? parsed : nil
+        let nonEmpty: (String) -> Bool = { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if let payload = request.results?.compactMap(\.payloadStringValue).first(where: nonEmpty) {
+            return payload
+        }
+        // Bound the fallback's cost: CIDetector over a full-resolution photo is the expensive
+        // path, and badge QR codes survive a 2048px downscale easily.
+        var image = CIImage(cgImage: cg)
+        let maxDim = max(image.extent.width, image.extent.height)
+        if maxDim > 2048 {
+            let scale = 2048 / maxDim
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                  options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        return detector?.features(in: image)
+            .compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+            .first(where: nonEmpty)
     }
 
     /// Save a complete lead parsed from a badge code — zero server round-trip, zero review.

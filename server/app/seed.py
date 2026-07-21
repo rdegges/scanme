@@ -32,7 +32,11 @@ from app.models import Event, EventCustomField, EventMembership, User
 SEED_EMAIL = os.environ.get("SEED_EMAIL", "demo@scanme.app")
 SEED_EVENT_NAME = os.environ.get("SEED_EVENT_NAME", "Demo Conference 2026")
 
-# Realistic booth custom fields so the review screen + export have something to qualify on.
+# A realistic booth qualifier so the review screen + export have something to qualify on. Kept to a
+# single single-select example on purpose: free-form conversation notes belong in the lead's
+# built-in Notes field (every lead has one), so a "conversation summary" custom field duplicated it.
+# Custom fields are per-event server-side config — self-hosters define whatever qualifiers they want
+# via POST /v1/events/{id}/custom-fields; this is only the demo seed's starter set.
 _CUSTOM_FIELDS = [
     {
         "key": "product_interest",
@@ -40,13 +44,6 @@ _CUSTOM_FIELDS = [
         "field_type": "single_select",
         "options": ["Code", "Open Source", "Container", "IaC", "Not sure yet"],
         "sort_order": 0,
-    },
-    {
-        "key": "conversation",
-        "label": "Conversation summary",
-        "field_type": "text",
-        "options": None,
-        "sort_order": 1,
     },
 ]
 

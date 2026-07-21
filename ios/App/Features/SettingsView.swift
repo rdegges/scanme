@@ -18,12 +18,18 @@ struct SettingsView: View {
                 accountSection
                 serverSection
                 aboutSection
-                Section {
-                    Button("Sign Out", role: .destructive) {
-                        env.signOut()
-                        dismiss()
+                // Sign-out only makes sense once credentials exist — this screen is also reachable
+                // pre-auth (from the sign-in screen) so a self-hoster can point at their backend
+                // first. Gate on stored tokens, not session.me: /me hydration can fail while tokens
+                // persist, and the user still needs a way to clear them.
+                if env.session.me != nil || env.tokenStore.accessToken != nil {
+                    Section {
+                        Button("Sign Out", role: .destructive) {
+                            env.signOut()
+                            dismiss()
+                        }
+                        .accessibilityIdentifier("settings.signOut")
                     }
-                    .accessibilityIdentifier("settings.signOut")
                 }
             }
             .navigationTitle("Settings")
@@ -91,6 +97,11 @@ struct SettingsView: View {
               scheme == "http" || scheme == "https", url.host != nil else {
             urlError = "Enter a full URL, e.g. https://scanme.acme.com"
             return
+        }
+        // Switching deployments invalidates the session AND must drop the stored tokens —
+        // otherwise the next launch would send the old server's bearer tokens to the new one.
+        if url != BackendConfig.url {
+            env.signOut()
         }
         BackendConfig.url = url
         urlError = nil
