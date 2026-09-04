@@ -152,6 +152,7 @@ struct CaptureView: View {
     /// Offline-first: insert + persist + dismiss synchronously, then sync in the background.
     private func save() {
         let record = model.makeRecord(eventID: eventID)
+        record.capturedBy = env.session.me?.id  // mine, before the server confirms it
         context.insert(record)
         try? context.save()
         dismiss()

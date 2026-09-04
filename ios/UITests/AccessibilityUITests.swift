@@ -19,6 +19,7 @@ final class AccessibilityUITests: XCTestCase {
     func testCoreScreensPassAccessibilityAudit() throws {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
+        app.launchEnvironment["UITEST_TEAMMATE"] = "present"  // so the lead list renders rows, filters, attribution
         app.launch()
 
         // Events home (empty state).
@@ -47,6 +48,16 @@ final class AccessibilityUITests: XCTestCase {
                       "Capture form did not appear.")
         try auditDescriptions()
         app.navigationBars.buttons["Cancel"].tap()
+
+        // Lead list with a teammate's lead: segmented filters, search, attribution, then a
+        // per-filter empty state.
+        app.buttons["event.viewLeads"].tap()
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10), "Lead list did not appear.")
+        try auditDescriptions()
+        app.segmentedControls["leads.filter"].buttons["Needs review"].tap()
+        XCTAssertTrue(app.staticTexts["Nothing needs review"].waitForExistence(timeout: 5), "Filter empty state did not appear.")
+        try auditDescriptions()
+        app.navigationBars.buttons.firstMatch.tap()
 
         // Stats & leaderboard.
         let stats = app.buttons["event.stats"]

@@ -374,6 +374,42 @@ do {
     c.eq(LeadField.customValues.rawValue, "custom_values", "field names are the server's PATCH keys")
 } catch { c.ok(false, "dirty-only LeadPatch threw: \(error)") }
 
+// MARK: - Lead list rules (filters, search, attribution)
+
+print("LeadListRules")
+do {
+    let me = UUID(), grace = UUID()
+    let mineUnsynced = LeadListItem(firstName: "Ada", lastName: "Lovelace", company: "Analytical Engines")
+    let mineSynced = LeadListItem(firstName: "Ada", capturedBy: me, hotFlag: true)
+    let hers = LeadListItem(firstName: "José", lastName: "Núñez", company: "US Navy", email: "jose@navy.mil",
+                            capturedBy: grace, needsReview: true)
+    c.ok(LeadListRules.matches(mineUnsynced, filter: .mine, me: me), "a not-yet-synced capture counts as mine")
+    c.ok(LeadListRules.matches(mineSynced, filter: .mine, me: me), "a synced capture of mine is mine")
+    c.ok(!LeadListRules.matches(hers, filter: .mine, me: me), "a teammate's lead is not mine")
+    c.ok(LeadListRules.matches(hers, filter: .needsReview, me: me) && !LeadListRules.matches(mineSynced, filter: .needsReview, me: me), "needs review filter")
+    c.ok(LeadListRules.matches(mineSynced, filter: .hot, me: me) && !LeadListRules.matches(hers, filter: .hot, me: me), "hot filter")
+    c.ok(LeadListRules.matches(hers, filter: .all, me: nil), "all keeps everything")
+    c.ok(LeadListRules.matches(hers, search: "  "), "blank search matches")
+    c.ok(LeadListRules.matches(hers, search: "jose navy"), "every term must match; case and accents ignored")
+    c.ok(!LeadListRules.matches(hers, search: "jose army"), "a term that matches nothing excludes the lead")
+    c.ok(LeadListRules.matches(hers, search: "NAVY.MIL"), "email is searched")
+    c.ok(LeadListRules.matches(LeadListItem(company: "ＡＣＭＥ"), search: "acme"), "full-width text matches its ASCII spelling")
+    c.eq(LeadListRules.attribution(capturedBy: grace, capturedByName: "  ", updatedBy: nil, updatedByName: nil, me: me),
+         "Captured by a teammate", "a missing capturer name never renders a blank")
+    c.eq(LeadListRules.attribution(capturedBy: grace, capturedByName: nil, updatedBy: me, updatedByName: nil, me: me),
+         "Captured by a teammate · edited by you", "my edit still shows when the server sent no names")
+    c.eq(LeadListRules.attribution(capturedBy: nil, capturedByName: nil, updatedBy: nil, updatedByName: nil, me: me), nil,
+         "my unsynced lead has no attribution line")
+    c.eq(LeadListRules.attribution(capturedBy: me, capturedByName: "QA Rep", updatedBy: me, updatedByName: "QA Rep", me: me), nil,
+         "my lead edited only by me has no attribution line")
+    c.eq(LeadListRules.attribution(capturedBy: me, capturedByName: "QA Rep", updatedBy: grace, updatedByName: "Grace Hopper", me: me),
+         "Edited by Grace Hopper", "a teammate editing my lead is called out")
+    c.eq(LeadListRules.attribution(capturedBy: grace, capturedByName: "Grace Hopper", updatedBy: nil, updatedByName: nil, me: me),
+         "Captured by Grace Hopper", "a teammate's lead names its capturer")
+    c.eq(LeadListRules.attribution(capturedBy: grace, capturedByName: "Grace Hopper", updatedBy: me, updatedByName: "QA Rep", me: me),
+         "Captured by Grace Hopper · edited by you", "my edit to a teammate's lead reads as 'you'")
+}
+
 // MARK: - LeadReconciler (pull + reconcile rules)
 
 print("LeadReconciler")

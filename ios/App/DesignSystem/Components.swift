@@ -168,6 +168,7 @@ struct ScanmeEmptyState<Actions: View>: View {
                     .font(.system(size: 40, weight: .semibold))
                     .foregroundStyle(Theme.Palette.accent)
             }
+            .accessibilityHidden(true)  // decorative; the title and message carry the meaning
             VStack(spacing: Theme.Spacing.xs) {
                 Text(title).font(Theme.Typography.title)
                 Text(message)

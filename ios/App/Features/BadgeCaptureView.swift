@@ -325,6 +325,7 @@ struct BadgeCaptureView: View {
             phoneRaw: parsed.phone,
             sourceType: "qr"
         )
+        record.capturedBy = env.session.me?.id
         record.badgeRawPayload = parsed.rawPayload
         record.badgeSymbology = parsed.symbology
         context.insert(record)

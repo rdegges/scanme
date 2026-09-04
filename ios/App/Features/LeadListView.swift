@@ -10,7 +10,10 @@ struct LeadListView: View {
     let eventID: UUID
 
     @Environment(SyncService.self) private var sync
+    @Environment(AppEnvironment.self) private var env
     @Query private var leads: [LeadRecord]
+    @State private var filter: LeadFilter = .all
+    @State private var search = ""
 
     init(eventID: UUID) {
         self.eventID = eventID
@@ -23,39 +26,40 @@ struct LeadListView: View {
         )
     }
 
+    /// The rows the current filter and search keep. Filtering runs in Swift over the event's
+    /// leads (a few hundred at most), so the rules stay in ScanmeKit where they are checked.
+    private var visible: [LeadRecord] {
+        let me = env.session.me?.id
+        let query = LeadListRules.SearchQuery(search)
+        return leads.filter {
+            let item = $0.listItem
+            return LeadListRules.matches(item, filter: filter, me: me) && query.matches(item)
+        }
+    }
+
     var body: some View {
+        // Computed once per render; the header, the rows, and the empty check all read it.
+        let visible = self.visible
         Group {
             if leads.isEmpty {
                 emptyState
             } else {
-                List {
-                    Section {
-                        ForEach(leads) { lead in
-                            NavigationLink {
-                                LeadDetailView(lead: lead)
-                            } label: {
-                                LeadRow(lead: lead)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                // A failed lead is never stranded — auto-sync skips non-retryable
-                                // 4xx and backs off retryable errors, so the rep can always force a
-                                // fresh attempt here (resets the attempt budget). (red-team I1)
-                                if lead.status == .failed {
-                                    Button {
-                                        Task { await sync.retry(lead) }
-                                    } label: {
-                                        Label("Retry", systemImage: "arrow.clockwise")
-                                    }
-                                    .tint(Theme.Palette.accent)
-                                    .accessibilityIdentifier("lead.retry")
-                                }
-                            }
-                        }
-                    } header: {
-                        header
+                VStack(spacing: 0) {
+                    Picker("Filter", selection: $filter) {
+                        ForEach(LeadFilter.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, Theme.Spacing.md)
+                    .padding(.vertical, Theme.Spacing.xs)
+                    .accessibilityIdentifier("leads.filter")
+                    if visible.isEmpty {
+                        // A ScrollView keeps pull-to-refresh alive while nothing passes the filter.
+                        ScrollView { filterEmptyState }
+                    } else {
+                        list(visible)
                     }
                 }
-                .listStyle(.insetGrouped)
+                .searchable(text: $search, prompt: "Name, company, title, or email")
             }
         }
         .navigationTitle("Leads")
@@ -66,9 +70,44 @@ struct LeadListView: View {
         }
     }
 
-    private var header: some View {
+    private func list(_ visible: [LeadRecord]) -> some View {
+        List {
+            Section {
+                ForEach(visible) { lead in
+                    NavigationLink {
+                        LeadDetailView(lead: lead)
+                    } label: {
+                        LeadRow(lead: lead, me: env.session.me?.id)
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        // A failed lead is never stranded — auto-sync skips non-retryable
+                        // 4xx and backs off retryable errors, so the rep can always force a
+                        // fresh attempt here (resets the attempt budget). (red-team I1)
+                        if lead.status == .failed {
+                            Button {
+                                Task { await sync.retry(lead) }
+                            } label: {
+                                Label("Retry", systemImage: "arrow.clockwise")
+                            }
+                            .tint(Theme.Palette.accent)
+                            .accessibilityIdentifier("lead.retry")
+                        }
+                    }
+                }
+            } header: {
+                header(visible)
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    private func header(_ visible: [LeadRecord]) -> some View {
         HStack(spacing: Theme.Spacing.sm) {
-            Text("\(leads.count) total")
+            if visible.count == leads.count {
+                Text("\(leads.count) total")
+            } else {
+                Text("\(visible.count) of \(leads.count)")
+            }
             if sync.pendingCount > 0 {
                 Text("·")
                 Text("\(sync.pendingCount) queued")
@@ -87,6 +126,41 @@ struct LeadListView: View {
             message: "Scan a badge or add one by hand — captured leads show up here instantly, even offline."
         ) { EmptyView() }
     }
+
+    /// Leads exist, but none pass the filter or search. Say which, so the rep knows what to change.
+    private var filterEmptyState: some View {
+        let searching = !search.trimmingCharacters(in: .whitespaces).isEmpty
+        let (icon, title, message): (String, String, String) = switch filter {
+        // `.all` with a blank search never empties a non-empty list, so this branch only runs for a search.
+        case .all: ("magnifyingglass", "No matches", "No leads match “\(search)”. Try another name, company, title, or email.")
+        case _ where searching:
+            ("magnifyingglass", "No matches", "No leads match “\(search)” in \(filter.title). Clear the search or the filter.")
+        case .mine: ("person.crop.circle", "None of yours yet",
+                     "Leads you capture at this event show up here, even offline.")
+        case .needsReview: ("checkmark.circle", "Nothing needs review",
+                            "Leads with an incomplete or uncertain scan land here until someone checks them.")
+        case .hot: ("flame", "No hot leads yet",
+                    "Flag a lead as hot when it deserves a fast follow-up. They collect here.")
+        }
+        return ScanmeEmptyState(icon: icon, title: title, message: message) {
+            Button("Show all leads") {
+                filter = .all
+                search = ""
+            }
+            .buttonStyle(SecondaryButtonStyle())
+            .frame(maxWidth: 280)
+            .accessibilityIdentifier("leads.reset")
+        }
+    }
+}
+
+private extension LeadRecord {
+    var listItem: LeadListItem {
+        LeadListItem(
+            firstName: firstName, lastName: lastName, company: company, jobTitle: jobTitle, email: email,
+            capturedBy: capturedBy, needsReview: needsReview, hotFlag: hotFlag
+        )
+    }
 }
 
 /// One captured lead. Name falls back from full name → email → a generic placeholder so a
@@ -94,6 +168,7 @@ struct LeadListView: View {
 /// `SyncStatus`; a failed sync also shows its last error as a footnote.
 private struct LeadRow: View {
     let lead: LeadRecord
+    let me: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
@@ -133,6 +208,16 @@ private struct LeadRow: View {
                         Text("Needs review")
                             .font(Theme.Typography.caption.weight(.semibold))
                             .foregroundStyle(Theme.Palette.warning)
+                    }
+                    if let attribution = LeadListRules.attribution(
+                        capturedBy: lead.capturedBy, capturedByName: lead.capturedByName,
+                        updatedBy: lead.updatedBy, updatedByName: lead.updatedByName, me: me
+                    ) {
+                        Text(attribution)
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("lead.attribution")
                     }
                 }
                 Spacer(minLength: Theme.Spacing.sm)
