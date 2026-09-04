@@ -394,6 +394,7 @@ final class SyncService {
         }
         EventsCache.clear()
         MeCache.clear()
+        ExportFiles.removeAll()
         URLCache.shared.removeAllCachedResponses()
         if ok { LocalDataOwner.clear() }
         refreshPendingCount()

@@ -10,6 +10,7 @@ struct ScanmeApp: App {
     private let container: ModelContainer
 
     init() {
+        ExportFiles.removeAll()  // an export left by a kill mid-share must not outlive the app
         let env = AppEnvironment()
         let container: ModelContainer
         do {

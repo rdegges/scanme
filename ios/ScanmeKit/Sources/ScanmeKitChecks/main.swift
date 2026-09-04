@@ -197,6 +197,24 @@ func deadSessionChecks() async {
     c.ok(fired2.error != nil && fired2.error?.isAccountDisabled == false, "an ordinary expiry is reported as an expiry")
 }
 
+/// The export request as the server sees it: the format must travel as a query, not as a
+/// percent-escaped path segment, or every real export 404s.
+@MainActor
+func exportRequestChecks() async {
+    print("APIClient export request")
+    let store = InMemoryTokenStore(accessToken: "t", refreshToken: "r")
+    MockURLProtocol.handler = { req in
+        c.ok(req.url!.path.hasSuffix("/export"), "export path ends at /export, got \(req.url!.path)")
+        c.eq(req.url!.query, "format=csv", "the format is a query string")
+        c.eq(req.value(forHTTPHeaderField: "Authorization"), "Bearer t", "the export is authorized")
+        return ok200("a,b\n1,2\n", req)
+    }
+    do {
+        let data = try await makeClient(store).exportLeads(eventId: UUID(), format: .csv)
+        c.eq(String(decoding: data, as: UTF8.self), "a,b\n1,2\n", "the raw body comes back untouched")
+    } catch { c.ok(false, "exportLeads threw: \(error)") }
+}
+
 @MainActor
 func apiChecks() async {
     print("APIClient")
@@ -327,6 +345,7 @@ normalizationChecks()
 syncChecks()
 badgeParserChecks()
 await apiChecks()
+await exportRequestChecks()
 await deadSessionChecks()
 await authFlowChecks()
 
@@ -501,6 +520,24 @@ do {
     c.eq(String(decoding: try enc.encode(UserPatch(disabled: false)), as: UTF8.self), #"{"disabled":false}"#, "a user patch sends only what is set")
     c.eq(user(other, "member").displayName, "x@example.com", "a teammate without a name shows their email")
 } catch { c.ok(false, "TeamRules threw: \(error)") }
+
+// MARK: - Export (path, file name, temp files)
+
+print("Export")
+do {
+    let id = UUID(uuidString: "00000000-0000-0000-0000-00000000E001")!
+    c.eq(Export.path(eventId: id, format: .csv), "v1/events/00000000-0000-0000-0000-00000000E001/export?format=csv", "csv export path")
+    c.eq(Export.path(eventId: id, format: .json), "v1/events/00000000-0000-0000-0000-00000000E001/export?format=json", "json export path")
+    let day = Calendar.current.date(from: DateComponents(year: 2026, month: 9, day: 3, hour: 12))!  // local noon, Sept 3
+    c.eq(Export.filename(eventName: "Café Expo: Booth #12 (West)", format: .csv, on: day), "scanme-cafe-expo-booth-12-west-2026-09-03.csv",
+         "file names are ASCII, dashed, dated, and typed")
+    c.eq(Export.filename(eventName: "🎉", format: .json, on: day), "scanme-event-2026-09-03.json", "an unusable name falls back")
+    ExportFiles.removeAll()
+    let url = try ExportFiles.write(Data("a,b\n".utf8), named: "x.csv")
+    c.ok(FileManager.default.fileExists(atPath: url.path) && !ExportFiles.isEmpty, "an export is written to the temp folder")
+    ExportFiles.removeAll()
+    c.ok(ExportFiles.isEmpty, "removeAll leaves nothing behind")
+} catch { c.ok(false, "Export threw: \(error)") }
 
 // MARK: - LeadReconciler (pull + reconcile rules)
 

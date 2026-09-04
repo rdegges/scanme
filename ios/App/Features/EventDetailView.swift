@@ -16,6 +16,7 @@ struct EventDetailView: View {
     @Query private var leads: [LeadRecord]
     @State private var model = Model()
     @State private var showingEdit = false
+    @State private var showingExport = false
 
     init(event: EventOut) {
         _event = State(initialValue: event)
@@ -43,6 +44,18 @@ struct EventDetailView: View {
                         .accessibilityIdentifier("event.edit")
                 }
             }
+            // The handoff to marketing ops: a bulk PII extract, so admins and the owner only. The
+            // trailing share icon is where iOS puts "get this out of the app".
+            if env.session.role == "admin" || env.session.role == "owner" {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingExport = true
+                    } label: {
+                        Label("Export leads", systemImage: "square.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("event.export")
+                }
+            }
         }
         .sheet(isPresented: $showingEdit, onDismiss: {
             // Custom fields commit on their own screen, so the details card refreshes after any visit.
@@ -55,6 +68,7 @@ struct EventDetailView: View {
                 if archivedChanged { dismiss() }  // the event changed lists, so go back to them
             }
         }
+        .sheet(isPresented: $showingExport) { ExportSheet(event: event) }
     }
 
     // MARK: - Capture (the money action)

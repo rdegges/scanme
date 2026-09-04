@@ -65,7 +65,7 @@ public final class APIClient: Sendable {
         idempotencyKey: String? = nil,
         bearerOverride: String? = nil
     ) -> URLRequest {
-        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        var req = URLRequest(url: url(for: path))
         req.httpMethod = method.rawValue
         if let body {
             req.httpBody = body
@@ -82,6 +82,18 @@ public final class APIClient: Sendable {
         return req
     }
 
+    /// A path may carry a query ("v1/events/…/export?format=csv"). `appendingPathComponent` would
+    /// escape the "?" into the path, so the query is split off and set as a query.
+    private func url(for path: String) -> URL {
+        let parts = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        var url = baseURL.appendingPathComponent(String(parts[0]))
+        if parts.count == 2, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.percentEncodedQuery = String(parts[1])
+            url = components.url ?? url
+        }
+        return url
+    }
+
     private func perform<T: Decodable>(_ req: URLRequest, as: T.Type) async throws -> T {
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else {
@@ -93,6 +105,9 @@ public final class APIClient: Sendable {
         }
         if T.self == EmptyResponse.self {
             return EmptyResponse() as! T  // swiftlint:disable:this force_cast
+        }
+        if T.self == Data.self {
+            return data as! T  // swiftlint:disable:this force_cast — raw body (exports)
         }
         return try Self.decoder().decode(T.self, from: data)
     }
@@ -218,6 +233,12 @@ public final class APIClient: Sendable {
 
     public func patchUser(_ id: UUID, _ patch: UserPatch) async throws -> UserOut {
         try await send(.patch, "v1/users/\(id.uuidString)", body: patch, as: UserOut.self)
+    }
+
+    public func exportLeads(eventId: UUID, format: ExportFormat) async throws -> Data {
+        try await performAuthed(as: Data.self, authorized: true) {
+            self.makeRequest(.get, Export.path(eventId: eventId, format: format), authorized: true)
+        }
     }
 
     // MARK: - Leads

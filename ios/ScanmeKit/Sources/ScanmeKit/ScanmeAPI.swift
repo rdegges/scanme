@@ -22,6 +22,8 @@ public protocol ScanmeAPI: Sendable {
     func deleteCustomField(eventId: UUID, fieldId: UUID) async throws
     func listUsers() async throws -> [UserOut]
     func patchUser(_ id: UUID, _ patch: UserPatch) async throws -> UserOut
+    /// The raw export body (admins and the owner). CSV is email-gated; JSON is complete.
+    func exportLeads(eventId: UUID, format: ExportFormat) async throws -> Data
     func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut
     func listLeads(eventId: UUID) async throws -> LeadListResponse
     func lead(_ id: UUID) async throws -> LeadOut
@@ -296,6 +298,29 @@ public actor FakeAPI: ScanmeAPI {
         )
         events[idx] = updated
         return updated
+    }
+
+    public func exportLeads(eventId: UUID, format: ExportFormat) async throws -> Data {
+        try checkAuth()
+        guard events.contains(where: { $0.id == eventId }) else {
+            throw APIError(status: 404, message: "event not found")
+        }
+        let leads = leadsByEvent[eventId] ?? []
+        switch format {
+        case .json:
+            struct Body: Encodable { let eventId: String; let count: Int; let leads: [LeadOut] }
+            let enc = JSONEncoder()
+            enc.keyEncodingStrategy = .convertToSnakeCase
+            return try enc.encode(Body(eventId: eventId.uuidString, count: leads.count, leads: leads))
+        case .csv:
+            // The server's template is longer; the fake keeps the rule that matters here: no email, no row.
+            var rows = ["Email Address,First Name,Last Name,Company Name,Job Title"]
+            for lead in leads where !(lead.email ?? "").isEmpty {
+                rows.append([lead.email, lead.firstName, lead.lastName, lead.company, lead.jobTitle]
+                    .map { ($0 ?? "").replacingOccurrences(of: ",", with: " ") }.joined(separator: ","))
+            }
+            return Data(rows.joined(separator: "\n").utf8)
+        }
     }
 
     public func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {
