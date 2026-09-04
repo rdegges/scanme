@@ -11,7 +11,6 @@ public protocol ScanmeAPI: Sendable {
     func listEvents() async throws -> [EventOut]
     func createEvent(_ event: EventCreate) async throws -> EventOut
     func event(_ id: UUID) async throws -> EventDetail
-    func joinEvent(_ id: UUID) async throws -> JoinResponse
     func addCustomField(eventId: UUID, field: CustomFieldCreate) async throws -> CustomFieldOut
     func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut
     func listLeads(eventId: UUID) async throws -> LeadListResponse
@@ -73,7 +72,7 @@ public actor FakeAPI: ScanmeAPI {
         let out = EventOut(
             id: UUID(), name: event.name, timezone: event.timezone,
             startsAt: event.startsAt, endsAt: event.endsAt ?? event.startsAt, location: event.location,
-            status: "active", joinCode: "UITEST", consentBasis: "legitimate_interest",
+            status: "active", consentBasis: "legitimate_interest",
             noticeVersion: "v1", createdBy: userId, createdAt: event.startsAt
         )
         events.insert(out, at: 0)
@@ -86,13 +85,9 @@ public actor FakeAPI: ScanmeAPI {
         }
         return EventDetail(
             id: e.id, name: e.name, timezone: e.timezone, startsAt: e.startsAt, endsAt: e.endsAt,
-            location: e.location, status: e.status, joinCode: e.joinCode, consentBasis: e.consentBasis,
+            location: e.location, status: e.status, consentBasis: e.consentBasis,
             noticeVersion: e.noticeVersion, createdBy: e.createdBy, createdAt: e.createdAt, customFields: []
         )
-    }
-
-    public func joinEvent(_ id: UUID) async throws -> JoinResponse {
-        JoinResponse(eventId: id, joined: true)
     }
 
     public func addCustomField(eventId: UUID, field: CustomFieldCreate) async throws -> CustomFieldOut {

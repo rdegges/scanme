@@ -123,7 +123,6 @@ class EventOut(ORMModel):
     ends_at: datetime | None
     location: str | None
     status: str
-    join_code: str
     consent_basis: str
     notice_version: str
     leaderboard_enabled: bool
@@ -133,11 +132,6 @@ class EventOut(ORMModel):
 
 class EventDetail(EventOut):
     custom_fields: list[CustomFieldOut] = []
-
-
-class JoinResponse(BaseModel):
-    event_id: uuid.UUID
-    joined: bool
 
 
 # --- uploads ---

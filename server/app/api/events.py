@@ -1,4 +1,3 @@
-import secrets
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -8,23 +7,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user, require_role
-from app.models import FIELD_SCOPES, FIELD_TYPES, Event, EventCustomField, EventMembership
+from app.models import FIELD_SCOPES, FIELD_TYPES, Event, EventCustomField
 from app.schemas import (
     CustomFieldCreate,
     CustomFieldOut,
     EventCreate,
     EventDetail,
     EventOut,
-    JoinResponse,
 )
 
 router = APIRouter(prefix="/events", tags=["events"])
-
-_JOIN_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-
-
-def _join_code() -> str:
-    return "".join(secrets.choice(_JOIN_ALPHABET) for _ in range(6))
 
 
 async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
@@ -59,15 +51,12 @@ async def create_event(
         starts_at=body.starts_at,
         ends_at=body.ends_at or body.starts_at,
         location=body.location,
-        join_code=_join_code(),
         consent_basis=body.consent_basis or "legitimate_interest",
         notice_version=body.notice_version or "v1",
         leaderboard_enabled=body.leaderboard_enabled,
         created_by=user.id,
     )
     db.add(event)
-    await db.flush()
-    db.add(EventMembership(event_id=event.id, user_id=user.id))
     await db.flush()
     await db.refresh(event)
     return EventOut.model_validate(event)
@@ -94,26 +83,6 @@ async def get_event(
     detail = EventDetail.model_validate(event)
     detail.custom_fields = [CustomFieldOut.model_validate(f) for f in fields]
     return detail
-
-
-@router.post("/{event_id}/join", response_model=JoinResponse)
-async def join_event(
-    event_id: uuid.UUID,
-    user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    await _get_event(db, event_id)  # 404 if the event doesn't exist
-    existing = (
-        await db.execute(
-            select(EventMembership).where(
-                EventMembership.event_id == event_id, EventMembership.user_id == user.id
-            )
-        )
-    ).scalar_one_or_none()
-    if existing is None:
-        db.add(EventMembership(event_id=event_id, user_id=user.id))
-        await db.flush()
-    return JoinResponse(event_id=event_id, joined=True)
 
 
 @router.get("/{event_id}/custom-fields", response_model=list[CustomFieldOut])

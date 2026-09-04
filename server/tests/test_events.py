@@ -1,7 +1,7 @@
 from tests.helpers import auth, create_event, otp_login
 
 
-async def test_create_event_custom_field_and_join(client):
+async def test_create_event_and_custom_field(client):
     # First user owns the deployment and can create events.
     owner = await otp_login(client, "owner@example.com")
     owner_token = owner["access_token"]
@@ -11,7 +11,6 @@ async def test_create_event_custom_field_and_join(client):
 
     event = await create_event(client, owner_token)
     assert event["timezone"] == "America/Los_Angeles"
-    assert event["join_code"]
 
     r = await client.post(
         f"/v1/events/{event['id']}/custom-fields",
@@ -24,17 +23,13 @@ async def test_create_event_custom_field_and_join(client):
     assert r.status_code == 200
     assert [f["key"] for f in r.json()["custom_fields"]] == ["campaign_name"]
 
-    # A second user (a member by bootstrap) signs in and joins the event.
+    # A second user (a member by bootstrap) sees the event with no join step: single-tenant.
     rep = await otp_login(client, "rep@example.com")
     rep_me = (await client.get("/v1/me", headers=auth(rep["access_token"]))).json()
     assert rep_me["role"] == "member"
 
-    r = await client.post(f"/v1/events/{event['id']}/join", headers=auth(rep["access_token"]))
-    assert r.status_code == 200, r.text
-    assert r.json()["joined"] is True
-
     r = await client.get("/v1/events", headers=auth(rep["access_token"]))
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
     assert [e["id"] for e in r.json()] == [event["id"]]
 
 

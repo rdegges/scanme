@@ -22,9 +22,8 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from app.api.events import _join_code
 from app.database import SessionLocal
-from app.models import Event, EventCustomField, EventMembership, User
+from app.models import Event, EventCustomField, User
 
 # NOTE: a real, RFC-valid domain — the OTP validator rejects reserved TLDs like `.local`, so a
 # `demo@scanme.local` account could be seeded but never signed into. `.app` is a real TLD; sign-in
@@ -80,16 +79,13 @@ async def seed() -> None:
             starts_at=starts,
             ends_at=starts + timedelta(days=2),
             location="Moscone Center, San Francisco",
-            join_code=_join_code(),
             created_by=user.id,
         )
         db.add(event)
         await db.flush()
-        db.add(EventMembership(event_id=event.id, user_id=user.id))
         for spec in _CUSTOM_FIELDS:
             db.add(EventCustomField(event_id=event.id, required=False, scope="lead", **spec))
-        print(f"seed: created event {event.name!r} (join code {event.join_code}) "
-              f"with {len(_CUSTOM_FIELDS)} custom fields")
+        print(f"seed: created event {event.name!r} with {len(_CUSTOM_FIELDS)} custom fields")
 
 
 if __name__ == "__main__":

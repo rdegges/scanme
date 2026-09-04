@@ -38,7 +38,6 @@ public struct EventOut: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let endsAt: String?
     public let location: String?
     public let status: String
-    public let joinCode: String
     public let consentBasis: String
     public let noticeVersion: String
     public let createdBy: UUID
@@ -53,7 +52,6 @@ public struct EventDetail: Codable, Sendable, Equatable, Identifiable {
     public let endsAt: String?
     public let location: String?
     public let status: String
-    public let joinCode: String
     public let consentBasis: String
     public let noticeVersion: String
     public let createdBy: UUID

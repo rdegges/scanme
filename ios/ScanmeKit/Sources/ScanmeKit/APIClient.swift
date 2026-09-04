@@ -153,10 +153,6 @@ public final class APIClient: Sendable {
         try await get("v1/events/\(id.uuidString)", as: EventDetail.self)
     }
 
-    public func joinEvent(_ id: UUID) async throws -> JoinResponse {
-        try await send(.post, "v1/events/\(id.uuidString)/join", body: EmptyBody(), as: JoinResponse.self)
-    }
-
     public func addCustomField(eventId: UUID, field: CustomFieldCreate) async throws -> CustomFieldOut {
         try await send(.post, "v1/events/\(eventId.uuidString)/custom-fields", body: field, as: CustomFieldOut.self)
     }
@@ -229,10 +225,8 @@ public final class APIClient: Sendable {
 
 // MARK: - small request/response shapes
 public struct EmailStartResponse: Codable, Sendable, Equatable { public let authRequestId: UUID }
-public struct JoinResponse: Codable, Sendable, Equatable { public let eventId: UUID; public let joined: Bool }
 public struct LeadListResponse: Codable, Sendable, Equatable { public let leads: [LeadOut]; public let count: Int }
 public struct EmptyResponse: Codable, Sendable, Equatable { public init() {} }
-struct EmptyBody: Encodable {}
 
 public struct UploadResponse: Codable, Sendable, Equatable {
     public let uploadUrl: String

@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Event home for the booth: action-first. A rep opening an event wants
 /// two things — capture the next lead, and see how they're doing — not timezone/config. So the big
-/// **Scan** CTA and a live local stat strip lead; the join code, dates, and configured fields are
+/// **Scan** CTA and a live local stat strip lead; the dates and configured fields are
 /// demoted into a collapsed "Event details". The stat strip reads the on-device store (`@Query`), so
 /// it's instant and correct offline.
 struct EventDetailView: View {
@@ -25,7 +25,6 @@ struct EventDetailView: View {
             VStack(spacing: Theme.Spacing.md) {
                 captureCard
                 statStrip
-                joinCodeCard
                 detailsCard
             }
             .padding(Theme.Spacing.md)
@@ -91,29 +90,6 @@ struct EventDetailView: View {
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 .accessibilityIdentifier("event.stats")
-            }
-        }
-    }
-
-    // MARK: - Join code
-
-    private var joinCodeCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                SectionHeader(title: "Join code", systemImage: "person.badge.plus")
-                Text("Share this so teammates can join and capture into the same event.")
-                    .font(Theme.Typography.caption).foregroundStyle(.secondary)
-                ShareLink(item: event.joinCode) {
-                    HStack {
-                        Text(event.joinCode)
-                            .font(Theme.Typography.title).monospaced().textSelection(.enabled)
-                        Spacer()
-                        Image(systemName: "square.and.arrow.up").foregroundStyle(Theme.Palette.accent)
-                    }
-                    .padding(Theme.Spacing.sm)
-                    .background(Theme.Palette.accentSoft, in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
-                }
-                .accessibilityLabel("Share join code \(event.joinCode)")
             }
         }
     }

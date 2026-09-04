@@ -107,7 +107,6 @@ class RefreshToken(Base):
 # --------------------------------------------------------------------------- #
 class Event(Base):
     __tablename__ = "event"
-    __table_args__ = (UniqueConstraint("join_code", name="event_join_code"),)
 
     id: Mapped[uuid.UUID] = _pk()
     name: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -116,7 +115,6 @@ class Event(Base):
     ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     location: Mapped[str | None] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)
-    join_code: Mapped[str] = mapped_column(String(16), nullable=False)
     consent_basis: Mapped[str] = mapped_column(
         String(24), default="legitimate_interest", nullable=False
     )
@@ -144,16 +142,6 @@ class EventCustomField(Base):
     scope: Mapped[str] = mapped_column(String(8), default="lead", nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = _created()
-
-
-class EventMembership(Base):
-    __tablename__ = "event_membership"
-    __table_args__ = (UniqueConstraint("event_id", "user_id", name="event_user"),)
-
-    id: Mapped[uuid.UUID] = _pk()
-    event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("event.id", ondelete="CASCADE"))
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = _created()
 
 
