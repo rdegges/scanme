@@ -1,7 +1,7 @@
 # scanme — local dev shortcuts. Run from server/.
 # Quickstart:  make dev   (bring the whole stack up)  ->  make seed  ->  make ios
 .DEFAULT_GOAL := help
-.PHONY: help dev up down reset seed otp logs test eval ios ps
+.PHONY: help dev up down reset seed otp logs test eval validate ios ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -44,6 +44,12 @@ test: ## Run ruff + pytest the way CI does (needs db+redis up)
 
 eval: ## Run the extraction eval against the labeled corpus (uses ANTHROPIC_API_KEY from the stack)
 	docker compose run --rm --no-deps api uv run python eval/run_eval.py
+
+validate: ## Check ../render.yaml with the Render CLI (fails closed: needs `render` signed in to a workspace)
+	@command -v render >/dev/null || { echo "!! render CLI not found — https://render.com/docs/cli"; exit 1; }
+	@command -v jq >/dev/null || { echo "!! jq not found"; exit 1; }
+	@out=$$(render blueprints validate ../render.yaml -o json 2>&1) || { echo "$$out"; exit 1; }; \
+	  echo "$$out" | jq -e '.valid == true' >/dev/null && echo "render.yaml is valid" || { echo "$$out"; exit 1; }
 
 ios: ## Regenerate the Xcode project and open it (build/run the app in the Simulator from Xcode)
 	cd ../ios && xcodegen generate && open Scanme.xcodeproj
