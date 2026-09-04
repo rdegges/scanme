@@ -62,8 +62,11 @@ def _needs_review_no_extraction(email, last_name, company) -> bool:
     threshold check is a no-op (overall_confidence/threshold both 1.0 -> never trips)."""
     return bool(
         review_reasons(
-            email=email, last_name=last_name, company=company,
-            overall_confidence=1.0, threshold=1.0,
+            email=email,
+            last_name=last_name,
+            company=company,
+            overall_confidence=1.0,
+            threshold=1.0,
         )
     )
 
@@ -79,9 +82,16 @@ def _validate_image_object_key(image_object_key: str | None, user: CurrentUser) 
 
 
 async def _custom_field_keys(
-    db: AsyncSession, event_id: uuid.UUID, field_ids: set[uuid.UUID]
+    db: AsyncSession,
+    event_id: uuid.UUID,
+    field_ids: set[uuid.UUID],
+    *,
+    include_deleted: bool = False,
 ) -> dict[uuid.UUID, str]:
-    """Return {field_id: key} for live custom fields of THIS event, rejecting any unknown id.
+    """Return {field_id: key} for custom fields of THIS event, rejecting any unknown id.
+    `include_deleted` is for ingest: a lead captured offline before an admin removed a field
+    still carries a value for it, and a schema edit must never turn that lead into a permanent
+    sync failure. Edits (patch) keep rejecting removed fields, since the form no longer shows them.
     Without the id check a rep could attach an arbitrary UUID + value and earn the leaderboard
     custom-field score term (§13) without answering a real qualifier — and orphan a
     lead_custom_value row. The stored key is looked up here (never taken from the client) so it
@@ -95,7 +105,7 @@ async def _custom_field_keys(
                 select(EventCustomField.id, EventCustomField.key).where(
                     EventCustomField.event_id == event_id,
                     EventCustomField.id.in_(field_ids),
-                    EventCustomField.deleted_at.is_(None),
+                    *([] if include_deleted else [EventCustomField.deleted_at.is_(None)]),
                 )
             )
         ).all()
@@ -127,7 +137,7 @@ async def _create_lead_with_dedup(
     # De-dupe custom values by field_id (last-wins) so a repeated field_id in one request can't
     # violate UNIQUE(lead_id, event_custom_field_id) and 500 the whole capture (B4).
     deduped_values = {cv.field_id: cv for cv in body.custom_values}
-    field_keys = await _custom_field_keys(db, event.id, set(deduped_values))
+    field_keys = await _custom_field_keys(db, event.id, set(deduped_values), include_deleted=True)
 
     # Transport/idempotent dedup backstop: same capture replayed.
     existing = (
@@ -381,12 +391,16 @@ async def get_extraction_status(
     if lead is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "lead not found")
     job = (
-        await db.execute(
-            select(ExtractionJob)
-            .where(ExtractionJob.lead_id == lead_id)
-            .order_by(ExtractionJob.created_at.desc())
+        (
+            await db.execute(
+                select(ExtractionJob)
+                .where(ExtractionJob.lead_id == lead_id)
+                .order_by(ExtractionJob.created_at.desc())
+            )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     return ExtractionStatusOut(
         lead_id=lead_id,
         job_id=job.id if job else None,
@@ -434,7 +448,17 @@ async def patch_lead(
         # constraint and 500 (B4); the key is looked up server-side, not taken from client (B9).
         deduped = {cv["field_id"]: cv for cv in custom_values}
         field_keys = await _custom_field_keys(db, lead.event_id, set(deduped))
-        await db.execute(delete(LeadCustomValue).where(LeadCustomValue.lead_id == lead.id))
+        # Replace the values of fields that are still on the form; values of removed fields
+        # are history and stay.
+        live_ids = select(EventCustomField.id).where(
+            EventCustomField.event_id == lead.event_id, EventCustomField.deleted_at.is_(None)
+        )
+        await db.execute(
+            delete(LeadCustomValue).where(
+                LeadCustomValue.lead_id == lead.id,
+                LeadCustomValue.event_custom_field_id.in_(live_ids),
+            )
+        )
         for field_id, cv in deduped.items():
             db.add(
                 LeadCustomValue(

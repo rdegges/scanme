@@ -1,10 +1,12 @@
 import uuid
+from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user, require_role
 from app.models import FIELD_SCOPES, FIELD_TYPES, Event, EventCustomField
@@ -14,6 +16,7 @@ from app.schemas import (
     EventCreate,
     EventDetail,
     EventOut,
+    EventPatch,
 )
 
 router = APIRouter(prefix="/events", tags=["events"])
@@ -26,12 +29,24 @@ async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
     return event
 
 
+def _check_timezone(name: str) -> None:
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise HTTPException(422, "invalid IANA timezone") from exc
+
+
 @router.get("", response_model=list[EventOut])
 async def list_events(
-    user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    status_filter: Literal["active", "archived"] | None = Query(default=None, alias="status"),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    rows = (await db.execute(select(Event).order_by(Event.starts_at.desc()))).scalars().all()
-    return list(rows)
+    """All events, newest first. `?status=active` (the booth list) or `?status=archived` (Past)."""
+    q = select(Event).order_by(Event.starts_at.desc())
+    if status_filter is not None:
+        q = q.where(Event.status == status_filter)
+    return list((await db.execute(q)).scalars().all())
 
 
 @router.post("", response_model=EventOut, status_code=status.HTTP_201_CREATED)
@@ -40,10 +55,9 @@ async def create_event(
     user: CurrentUser = Depends(require_role("admin", "owner")),
     db: AsyncSession = Depends(get_db),
 ):
-    try:
-        ZoneInfo(body.timezone)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise HTTPException(422, "invalid IANA timezone") from exc
+    _check_timezone(body.timezone)
+    if body.ends_at is not None and body.ends_at < body.starts_at:
+        raise HTTPException(422, "ends_at must not be before starts_at")
 
     event = Event(
         name=body.name,
@@ -85,6 +99,52 @@ async def get_event(
     return detail
 
 
+@router.patch("/{event_id}", response_model=EventOut)
+async def patch_event(
+    event_id: uuid.UUID,
+    body: EventPatch,
+    user: CurrentUser = Depends(require_role("admin", "owner")),
+    db: AsyncSession = Depends(get_db),
+):
+    event = await _get_event(db, event_id)
+    data = body.model_dump(exclude_unset=True)
+    if "timezone" in data:
+        _check_timezone(data["timezone"])
+    starts = data.get("starts_at", event.starts_at)
+    ends = data.get("ends_at", event.ends_at)
+    if ends is not None and ends < starts:
+        raise HTTPException(422, "ends_at must not be before starts_at")
+    for field, value in data.items():
+        setattr(event, field, value)
+    await db.flush()
+    await db.refresh(event)
+    return EventOut.model_validate(event)
+
+
+@router.delete("/{event_id}/custom-fields/{field_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_custom_field(
+    event_id: uuid.UUID,
+    field_id: uuid.UUID,
+    user: CurrentUser = Depends(require_role("admin", "owner")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Soft delete: existing lead values keep their history and the export keeps its column;
+    the field stops appearing on the capture form and is rejected on new writes."""
+    field = (
+        await db.execute(
+            select(EventCustomField).where(
+                EventCustomField.id == field_id,
+                EventCustomField.event_id == event_id,
+                EventCustomField.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if field is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "custom field not found")
+    field.deleted_at = now()
+    await db.flush()
+
+
 @router.get("/{event_id}/custom-fields", response_model=list[CustomFieldOut])
 async def list_custom_fields(
     event_id: uuid.UUID,
@@ -123,17 +183,27 @@ async def add_custom_field(
     if body.field_type in ("single_select", "multi_select") and not body.options:
         raise HTTPException(422, "select fields require options")
 
-    field = EventCustomField(
-        event_id=event_id,
-        key=body.key,
-        label=body.label,
-        field_type=body.field_type,
-        options=body.options,
-        required=body.required,
-        scope=body.scope,
-        sort_order=body.sort_order,
-    )
-    db.add(field)
+    # (event_id, key) is unique and a removed field keeps its row for history, so adding the
+    # same key again restores that row with the new definition instead of colliding.
+    field = (
+        await db.execute(
+            select(EventCustomField).where(
+                EventCustomField.event_id == event_id, EventCustomField.key == body.key
+            )
+        )
+    ).scalar_one_or_none()
+    if field is not None and field.deleted_at is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "a custom field with this key already exists")
+    if field is None:
+        field = EventCustomField(event_id=event_id, key=body.key)
+        db.add(field)
+    field.label = body.label
+    field.field_type = body.field_type
+    field.options = body.options
+    field.required = body.required
+    field.scope = body.scope
+    field.sort_order = body.sort_order
+    field.deleted_at = None
     await db.flush()
     await db.refresh(field)
     return CustomFieldOut.model_validate(field)

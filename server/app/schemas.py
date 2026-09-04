@@ -2,7 +2,15 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 
 class ORMModel(BaseModel):
@@ -102,12 +110,34 @@ class MeResponse(BaseModel):
 class EventCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     timezone: str = Field(min_length=1, max_length=64)
-    starts_at: datetime
-    ends_at: datetime | None = None
-    location: str | None = None
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime | None = None
+    location: str | None = Field(default=None, max_length=200)
     consent_basis: str | None = None
     notice_version: str | None = None
     leaderboard_enabled: bool = True
+
+
+class EventPatch(BaseModel):
+    """Owner/admin edits. Omitted fields stay; `status="archived"` moves the event to Past.
+    Archiving never blocks lead sync: an offline capture from before the archive still lands."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    starts_at: AwareDatetime | None = None
+    ends_at: AwareDatetime | None = None
+    location: str | None = Field(default=None, max_length=200)
+    status: Literal["active", "archived"] | None = None
+    leaderboard_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def _required_columns_cannot_be_cleared(self) -> "EventPatch":
+        # Omitted means "leave it"; null means "clear it". Only location is clearable: create
+        # never stores a null ends_at (it falls back to starts_at), so patch keeps that shape.
+        for name in ("name", "timezone", "starts_at", "ends_at", "status", "leaderboard_enabled"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
 
 
 class CustomFieldCreate(BaseModel):
