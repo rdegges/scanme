@@ -37,11 +37,6 @@ targets:
         # host). Production uses HTTPS, so this is the sole ATS exception.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-    entitlements:
-      path: App/Scanme.entitlements
-      properties:
-        com.apple.developer.applesignin:
-          - Default
 
   ScanmeUITests:
     type: bundle.ui-testing

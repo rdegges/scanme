@@ -37,8 +37,6 @@ services:
         value: smtp
       - key: ANTHROPIC_API_KEY
         sync: false   # server-side Claude vision extraction; unset -> manual-review fallback
-      - key: APPLE_BUNDLE_ID
-        sync: false
       - key: SMTP_HOST
         sync: false
       - key: SMTP_USER

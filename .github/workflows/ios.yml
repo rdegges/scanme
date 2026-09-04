@@ -123,8 +123,8 @@ jobs:
           echo "Selected simulator UDID: $UDID"
 
       # The app reads launch-env UITEST=1 to bypass auth; XCUIApplication sets it from inside
-      # the test, so nothing extra is needed here. CODE_SIGNING_ALLOWED=NO because Sign in with
-      # Apple needs a real team CI lacks — fine for a simulator build. NSUnbufferedIO streams
+      # the test, so nothing extra is needed here. CODE_SIGNING_ALLOWED=NO: CI has no signing
+      # team, and a simulator build does not need one. NSUnbufferedIO streams
       # logs; -retry-tests-on-failure absorbs single-shot XCUITest flakes.
       - name: Run XCUITests
         run: |

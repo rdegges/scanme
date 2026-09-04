@@ -2,9 +2,8 @@ import Foundation
 import Observation
 import ScanmeKit
 
-/// View-model for the passwordless email OTP flow (BUILD_PLAN §6.1). The Apple path is
-/// driven directly by `SignInWithAppleButton`'s completion handler in the view, since it
-/// owns the per-request nonce; this model only carries the email/OTP state and calls.
+/// View-model for the passwordless email OTP flow (BUILD_PLAN §6.1): carries the email/OTP
+/// state and calls.
 @MainActor
 @Observable
 final class SignInModel {

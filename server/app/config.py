@@ -26,11 +26,6 @@ class Settings(BaseSettings):
     # Min seconds between OTP requests for the same email — throttles email bombing (B7).
     otp_resend_interval_seconds: int = 60
 
-    # Sign in with Apple
-    apple_bundle_id: str = "co.scanme.app"
-    apple_issuer: str = "https://appleid.apple.com"
-    apple_jwks_url: str = "https://appleid.apple.com/auth/keys"
-
     # Email
     email_provider: str = "console"  # console | smtp | memory
     smtp_host: str = ""

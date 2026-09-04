@@ -133,13 +133,6 @@ public final class APIClient: Sendable {
         return tokens
     }
 
-    public func appleAuth(identityToken: String, rawNonce: String, authorizationCode: String?) async throws -> TokenResponse {
-        struct Body: Encodable { let identityToken: String; let rawNonce: String; let authorizationCode: String? }
-        let tokens = try await send(.post, "v1/auth/apple", body: Body(identityToken: identityToken, rawNonce: rawNonce, authorizationCode: authorizationCode), as: TokenResponse.self, authorized: false)
-        store(tokens)
-        return tokens
-    }
-
     public func refresh() async throws -> TokenResponse {
         guard let rt = tokens.refreshToken else { throw APIError(status: 401, message: "no refresh token") }
         let tokens = try await send(.post, "v1/auth/refresh", body: ["refresh_token": rt], as: TokenResponse.self, authorized: false)

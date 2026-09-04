@@ -12,7 +12,7 @@ ios/
 ├── App/                 # SwiftUI app target (consumes ScanmeKit)
 │   ├── ScanmeApp.swift          @main, root routing (sign in → events)
 │   ├── AppEnvironment.swift      object graph: APIClient, Session, Keychain, backend URL
-│   ├── Auth/                     Keychain token store, email OTP + Sign in with Apple screens
+│   ├── Auth/                     Keychain token store, email OTP sign-in screen
 │   ├── Capture/                  CaptureSource protocol + camera and sample-image sources
 │   ├── DesignSystem/             Theme (light/dark tokens), Components, Haptics
 │   ├── Persistence/              SwiftData LeadRecord (offline source of truth)
@@ -33,8 +33,8 @@ xcodegen generate              # writes Scanme.xcodeproj
 open Scanme.xcodeproj          # run on an iOS 18+ Simulator or device
 ```
 
-The deployment target is **iOS 18**, built against the iOS 26 SDK. Sign in with Apple needs a paid
-signing team; email OTP works without one.
+The deployment target is **iOS 18**, built against the iOS 26 SDK. No paid signing team is
+needed for Simulator builds.
 
 The app talks to `http://localhost:8000` by default (the Simulator reaches the host). Tap the gear on
 the sign-in screen to point a build at another server. See [docs/QUICKSTART.md](../docs/QUICKSTART.md)

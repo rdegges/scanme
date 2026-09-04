@@ -24,13 +24,6 @@ class EmailVerifyRequest(BaseModel):
     device_id: str | None = None
 
 
-class AppleAuthRequest(BaseModel):
-    identity_token: str
-    authorization_code: str | None = None
-    raw_nonce: str
-    device_id: str | None = None
-
-
 class RefreshRequest(BaseModel):
     refresh_token: str
     device_id: str | None = None

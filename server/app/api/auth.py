@@ -1,4 +1,3 @@
-import asyncio
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -7,13 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core import security
-from app.core.apple import AppleAuthError, verify_identity_token
 from app.core.email import get_email_provider
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
 from app.models import AuthRequest, RefreshToken, User
 from app.schemas import (
-    AppleAuthRequest,
     EmailStartRequest,
     EmailStartResponse,
     EmailVerifyRequest,
@@ -141,52 +138,6 @@ async def email_verify(body: EmailVerifyRequest, db: AsyncSession = Depends(get_
         user = User(email=email, full_name=email.split("@")[0], role=await _new_user_role(db))
         db.add(user)
         await db.flush()
-
-    return await issue_tokens(db, user, body.device_id)
-
-
-@router.post("/apple", response_model=TokenResponse)
-async def apple_auth(body: AppleAuthRequest, db: AsyncSession = Depends(get_db)):
-    try:
-        # PyJWKClient does synchronous network I/O (JWKS fetch); keep it off the event loop.
-        claims = await asyncio.to_thread(verify_identity_token, body.identity_token, body.raw_nonce)
-    except AppleAuthError as exc:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from exc
-
-    apple_sub = claims["sub"]
-    # Only trust a verified email for account lookup/creation (prevents linking to an
-    # account via an unverified address). Apple sends email_verified as bool or "true".
-    email_verified = str(claims.get("email_verified", "false")).lower() == "true"
-    email = (claims.get("email") or "").lower() or None
-    if not email_verified:
-        email = None
-    full_name = claims.get("name")
-
-    if email and not _email_allowed(email):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "this email domain is not permitted")
-
-    user = (await db.execute(select(User).where(User.apple_sub == apple_sub))).scalar_one_or_none()
-    if user is None and email:
-        user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
-    if user is None:
-        if not email:
-            # Apple omits email after the first auth; without a prior record we can't proceed.
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, "first Apple sign-in must include email"
-            )
-        user = User(
-            email=email,
-            apple_sub=apple_sub,
-            full_name=full_name or email.split("@")[0],
-            role=await _new_user_role(db),
-        )
-        db.add(user)
-        await db.flush()
-    else:
-        if user.apple_sub is None:
-            user.apple_sub = apple_sub
-        if full_name and not user.full_name:
-            user.full_name = full_name
 
     return await issue_tokens(db, user, body.device_id)
 

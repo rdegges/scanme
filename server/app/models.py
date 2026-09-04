@@ -65,7 +65,6 @@ class User(Base):
     id: Mapped[uuid.UUID] = _pk()
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     full_name: Mapped[str | None] = mapped_column(String(200))
-    apple_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
     # Role lives on the user; the first user to authenticate becomes 'owner', the rest 'member'.
     role: Mapped[str] = mapped_column(String(16), default="member", nullable=False)
     created_at: Mapped[datetime] = _created()

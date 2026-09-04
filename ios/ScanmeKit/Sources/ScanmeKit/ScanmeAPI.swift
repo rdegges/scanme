@@ -6,7 +6,6 @@ import Foundation
 public protocol ScanmeAPI: Sendable {
     func emailStart(email: String) async throws -> EmailStartResponse
     func emailVerify(authRequestId: UUID, code: String) async throws -> TokenResponse
-    func appleAuth(identityToken: String, rawNonce: String, authorizationCode: String?) async throws -> TokenResponse
     func refresh() async throws -> TokenResponse
     func me() async throws -> MeResponse
     func listEvents() async throws -> [EventOut]
@@ -61,10 +60,6 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     public func emailVerify(authRequestId: UUID, code: String) async throws -> TokenResponse {
-        TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
-    }
-
-    public func appleAuth(identityToken: String, rawNonce: String, authorizationCode: String?) async throws -> TokenResponse {
         TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
     }
 
