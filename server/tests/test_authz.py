@@ -16,7 +16,7 @@ def _lead_body(**over):
     return body
 
 
-async def test_only_capturer_or_admin_can_edit_lead(client):
+async def test_any_member_edits_but_only_capturer_or_admin_deletes(client):
     owner = await otp_login(client, "owner@example.com")  # first user -> owner
     owner_token = owner["access_token"]
     event = await create_event(client, owner_token)
@@ -34,18 +34,20 @@ async def test_only_capturer_or_admin_can_edit_lead(client):
     assert r.status_code == 201
     lead_id = r.json()["id"]
 
-    # C (another member) cannot edit B's lead.
+    # C (another member) edits B's lead: the lead list is shared across the team.
     r = await client.patch(
         f"/v1/leads/{lead_id}", json={"hot_flag": True}, headers=auth(c["access_token"])
     )
-    assert r.status_code == 403
-
-    # B (the capturer) can.
-    r = await client.patch(
-        f"/v1/leads/{lead_id}", json={"hot_flag": True}, headers=auth(b["access_token"])
-    )
     assert r.status_code == 200
     assert r.json()["hot_flag"] is True
+    assert r.json()["updated_by_name"] == "c"
+
+    # B (the capturer) can too.
+    r = await client.patch(
+        f"/v1/leads/{lead_id}", json={"hot_flag": False}, headers=auth(b["access_token"])
+    )
+    assert r.status_code == 200
+    assert r.json()["hot_flag"] is False
 
     # The owner (admin/owner) can too.
     r = await client.patch(
@@ -54,6 +56,6 @@ async def test_only_capturer_or_admin_can_edit_lead(client):
     assert r.status_code == 200
     assert r.json()["notes"] == "great chat"
 
-    # C still cannot delete it.
+    # Deleting stays with the capturer and admins: C cannot.
     r = await client.delete(f"/v1/leads/{lead_id}", headers=auth(c["access_token"]))
     assert r.status_code == 403

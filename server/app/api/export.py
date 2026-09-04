@@ -5,9 +5,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import export
+from app.core.lead_views import custom_values_by_lead
 from app.database import get_db
 from app.deps import CurrentUser, require_role
-from app.models import Event, Lead, LeadCustomValue
+from app.models import Event, Lead
 
 router = APIRouter(prefix="/events", tags=["export"])
 
@@ -17,22 +18,6 @@ async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
     if event is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
     return event
-
-
-async def _custom_values_by_lead(db: AsyncSession, event_id: uuid.UUID) -> dict[uuid.UUID, dict]:
-    # Collapsing to {key: value} is lossless: event_custom_field has UNIQUE(event_id, key),
-    # so a lead can't hold two custom values with the same key.
-    rows = (
-        await db.execute(
-            select(LeadCustomValue.lead_id, LeadCustomValue.key, LeadCustomValue.value)
-            .join(Lead, Lead.id == LeadCustomValue.lead_id)
-            .where(Lead.event_id == event_id, Lead.dedup_state == "primary")
-        )
-    ).all()
-    out: dict[uuid.UUID, dict] = {}
-    for lead_id, key, value in rows:
-        out.setdefault(lead_id, {})[key] = value
-    return out
 
 
 @router.get("/{event_id}/export")
@@ -64,7 +49,11 @@ async def export_leads(
         .scalars()
         .all()
     )
-    custom = await _custom_values_by_lead(db, event_id)
+    # Collapsing to {key: value} is lossless: event_custom_field has UNIQUE(event_id, key).
+    custom = {
+        lead_id: {cv.key: cv.value for cv in cvs}
+        for lead_id, cvs in (await custom_values_by_lead(db, (lead.id for lead in leads))).items()
+    }
 
     if fmt == "json":
         return {

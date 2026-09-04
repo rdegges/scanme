@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.extraction import review_reasons
+from app.core.lead_views import lead_out, lead_outs
 from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
@@ -107,8 +108,8 @@ async def _custom_field_keys(
     return keys
 
 
-def _lead_out(lead: Lead) -> dict:
-    return LeadOut.model_validate(lead).model_dump(mode="json")
+async def _lead_out(db: AsyncSession, lead: Lead) -> dict:
+    return (await lead_out(db, lead)).model_dump(mode="json")
 
 
 async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
@@ -133,7 +134,7 @@ async def _create_lead_with_dedup(
         await db.execute(select(Lead).where(Lead.client_uuid == body.client_uuid))
     ).scalar_one_or_none()
     if existing is not None:
-        return status.HTTP_200_OK, _lead_out(existing), None
+        return status.HTTP_200_OK, await _lead_out(db, existing), None
 
     # Business dedup: one primary lead per (event, email).
     if email:
@@ -147,7 +148,7 @@ async def _create_lead_with_dedup(
             )
         ).scalar_one_or_none()
         if prim is not None:
-            return status.HTTP_200_OK, _lead_out(prim), None
+            return status.HTTP_200_OK, await _lead_out(db, prim), None
 
     if body.opted_in:
         consent_basis, consent_method = "consent", "explicit_toggle"
@@ -214,7 +215,7 @@ async def _create_lead_with_dedup(
             ).scalar_one_or_none()
         if winner is None:
             raise HTTPException(status.HTTP_409_CONFLICT, "duplicate lead")
-        return status.HTTP_200_OK, _lead_out(winner), None
+        return status.HTTP_200_OK, await _lead_out(db, winner), None
 
     for field_id, cv in deduped_values.items():
         db.add(
@@ -246,7 +247,7 @@ async def _create_lead_with_dedup(
         else None
     )
     lead = (await db.execute(select(Lead).where(Lead.id == new_id))).scalar_one()
-    return status.HTTP_201_CREATED, _lead_out(lead), enqueue
+    return status.HTTP_201_CREATED, await _lead_out(db, lead), enqueue
 
 
 async def ingest_lead(
@@ -332,17 +333,29 @@ async def list_leads(
     if needs_review is not None:
         q = q.where(Lead.needs_review == needs_review)
     rows = (await db.execute(q.order_by(Lead.captured_at.desc()))).scalars().all()
-    return LeadListResponse(leads=[LeadOut.model_validate(r) for r in rows], count=len(rows))
+    return LeadListResponse(leads=await lead_outs(db, list(rows)), count=len(rows))
 
 
-async def _load_lead_for_write(db: AsyncSession, lead_id: uuid.UUID, user: CurrentUser) -> Lead:
-    lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
+async def _load_lead(db: AsyncSession, lead_id: uuid.UUID, *, for_update: bool = False) -> Lead:
+    q = select(Lead).where(Lead.id == lead_id)
+    if for_update:
+        # Edits recompute scorable/needs_review from the row, so two concurrent patches must
+        # serialize or one recomputes from a stale snapshot.
+        q = q.with_for_update()
+    lead = (await db.execute(q)).scalar_one_or_none()
     if lead is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "lead not found")
+    return lead
+
+
+async def _load_lead_for_delete(db: AsyncSession, lead_id: uuid.UUID, user: CurrentUser) -> Lead:
+    """Editing is open to every teammate (single-tenant, shared lead list); deleting stays with
+    the capturer and admins because it is the one edit nobody else can see or undo."""
+    lead = await _load_lead(db, lead_id)
     if not (lead.captured_by == user.id or user.role in ("admin", "owner")):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            "only the capturing user or an org admin/owner can modify this lead",
+            "only the capturing user or an org admin/owner can delete this lead",
         )
     return lead
 
@@ -353,10 +366,7 @@ async def get_lead(
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
-    if lead is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "lead not found")
-    return LeadOut.model_validate(lead)
+    return await lead_out(db, await _load_lead(db, lead_id))
 
 
 @router.get("/leads/{lead_id}/extraction", response_model=ExtractionStatusOut)
@@ -398,13 +408,14 @@ async def patch_lead(
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    lead = await _load_lead_for_write(db, lead_id, user)
+    lead = await _load_lead(db, lead_id, for_update=True)
     data = body.model_dump(exclude_unset=True)
     custom_values = data.pop("custom_values", None)
     if data.get("email"):
         data["email"] = str(data["email"]).lower()
     for field, value in data.items():
         setattr(lead, field, value)
+    lead.updated_by = user.id
     lead.scorable = _scorable(
         lead.email, lead.first_name, lead.last_name, lead.full_name_raw, lead.company
     )
@@ -445,7 +456,7 @@ async def patch_lead(
             ) from exc
         raise
     await db.refresh(lead)
-    return LeadOut.model_validate(lead)
+    return await lead_out(db, lead)
 
 
 @router.delete("/leads/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -454,5 +465,5 @@ async def delete_lead(
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    lead = await _load_lead_for_write(db, lead_id, user)
+    lead = await _load_lead_for_delete(db, lead_id, user)
     await db.delete(lead)

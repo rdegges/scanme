@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.security import now as _now
+from app.core.users import display_name
 from app.models import Event, Lead, LeadCustomValue, User
 from app.schemas import (
     EventStats,
@@ -106,10 +107,6 @@ def _rollup_subquery(event_id: uuid.UUID):
     )
 
 
-def _display_name(full_name: str | None, email: str) -> str:
-    return full_name or email
-
-
 def _note_rate(notes: int, total: int) -> float | None:
     return (notes / total) if total else None
 
@@ -117,7 +114,7 @@ def _note_rate(notes: int, total: int) -> float | None:
 def _teammate(row) -> TeammateStat:
     return TeammateStat(
         user_id=row.user_id,
-        display_name=_display_name(row.full_name, row.email),
+        display_name=display_name(row.full_name, row.email),
         total_leads=row.total_leads,
         scorable_leads=row.scorable_leads,
         leads_with_notes=row.leads_with_notes,

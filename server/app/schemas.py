@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 
 class ORMModel(BaseModel):
@@ -208,6 +208,15 @@ class LeadPatch(BaseModel):
     needs_review: bool | None = None
     custom_values: list[LeadCustomValueIn] | None = None
 
+    @model_validator(mode="after")
+    def _booleans_cannot_be_cleared(self) -> "LeadPatch":
+        # Omitting a field means "leave it"; sending null means "clear it". The two flags are
+        # NOT NULL columns, so an explicit null is a client error, not a 500.
+        for name in ("hot_flag", "needs_review"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
 
 class LeadOut(ORMModel):
     id: uuid.UUID
@@ -219,7 +228,9 @@ class LeadOut(ORMModel):
     last_name: str | None
     company: str | None
     job_title: str | None
+    phone_raw: str | None = None
     country: str | None
+    linkedin_url: str | None = None
     notes: str | None
     hot_flag: bool
     scorable: bool
@@ -231,6 +242,13 @@ class LeadOut(ORMModel):
     dedup_state: str
     captured_at: datetime
     created_at: datetime
+    updated_at: datetime
+    # Who last edited the lead (any teammate may). Filled by app.core.lead_views together
+    # with the display names and the custom values, which live outside the lead row.
+    updated_by: uuid.UUID | None = None
+    captured_by_name: str | None = None
+    updated_by_name: str | None = None
+    custom_values: list[LeadCustomValueOut] = []
 
 
 class LeadListResponse(BaseModel):

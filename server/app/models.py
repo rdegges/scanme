@@ -152,6 +152,8 @@ class Lead(Base):
     id: Mapped[uuid.UUID] = _pk()  # == server_lead_id
     event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("event.id", ondelete="CASCADE"))
     captured_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
+    # Last rep to edit the lead (any teammate may); None until the first edit.
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id"))
     client_uuid: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
 
     email: Mapped[str | None] = mapped_column(String(320))
