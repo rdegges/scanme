@@ -37,12 +37,13 @@ def hash_token(token: str) -> str:
 
 
 # --- access JWT ---
-def mint_access_token(user_id: uuid.UUID, role: str | None) -> tuple[str, int]:
+def mint_access_token(user_id: uuid.UUID) -> tuple[str, int]:
+    """The token carries identity only. Role and enabled/disabled state are read from the
+    user row on every request, so a change takes effect immediately."""
     issued = now()
     expires = issued + timedelta(seconds=settings.access_token_ttl_seconds)
     payload = {
         "sub": str(user_id),
-        "role": role,
         "type": "access",
         "iat": int(issued.timestamp()),
         "exp": int(expires.timestamp()),

@@ -8,7 +8,7 @@ from app.config import settings
 from app.core import oidc, security
 from app.core.email import get_email_provider
 from app.database import get_db
-from app.deps import CurrentUser, get_current_user
+from app.deps import ACCOUNT_DISABLED, CurrentUser, get_current_user
 from app.models import AuthRequest, RefreshToken, User
 from app.schemas import (
     AuthConfigResponse,
@@ -132,7 +132,15 @@ def require_email_otp() -> None:
 
 
 async def issue_tokens(db: AsyncSession, user: User, device_id: str | None) -> TokenResponse:
-    access, expires_in = security.mint_access_token(user.id, user.role)
+    """Every sign-in method ends here, so this is where a deactivated account is refused. The
+    row is re-read under lock so token issuance cannot race an admin's deactivation (which
+    revokes refresh tokens in its own transaction)."""
+    disabled_at = (
+        await db.execute(select(User.disabled_at).where(User.id == user.id).with_for_update())
+    ).scalar_one()
+    if disabled_at is not None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, ACCOUNT_DISABLED)
+    access, expires_in = security.mint_access_token(user.id)
     raw_refresh = security.generate_refresh_token()
     db.add(
         RefreshToken(
@@ -180,6 +188,11 @@ async def email_start(body: EmailStartRequest, db: AsyncSession = Depends(get_db
     if not _email_allowed(str(body.email)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "this email domain is not permitted")
     email = str(body.email).lower()
+    disabled = (
+        await db.execute(select(User.disabled_at).where(User.email == email))
+    ).scalar_one_or_none()
+    if disabled is not None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, ACCOUNT_DISABLED)
     now_ = security.now()
     # Opportunistically purge stale rows (expired or already consumed) so the table can't grow
     # unbounded from OTP traffic (B7).
@@ -266,16 +279,18 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid refresh token")
 
     user = (await db.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
-    # A user deleted out-of-band must lose access immediately, not keep it for the
-    # access-token lifetime. Re-read the role each refresh so a role change takes effect.
+    # A user deleted or deactivated out-of-band must lose access immediately, not keep it
+    # for the access-token lifetime.
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "user no longer exists")
+    if user.disabled_at is not None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, ACCOUNT_DISABLED)
 
     # v1 uses stable, revocable, expiring refresh tokens (no per-use rotation). This meets
     # the offline-flush requirement (concurrent refresh never mutually invalidates) WITHOUT
     # the fan-out of re-minting a fresh 60-day token on every grace-window replay. Single-use
     # rotation with reuse-detection + family revocation is a tracked hardening item.
-    access, expires_in = security.mint_access_token(user.id, user.role)
+    access, expires_in = security.mint_access_token(user.id)
     return TokenResponse(
         access_token=access, refresh_token=body.refresh_token, expires_in=expires_in
     )

@@ -70,6 +70,8 @@ class User(Base):
     oidc_sub: Mapped[str | None] = mapped_column(String(512), unique=True)
     # Role lives on the user; the first user to authenticate becomes 'owner', the rest 'member'.
     role: Mapped[str] = mapped_column(String(16), default="member", nullable=False)
+    # Set when an admin deactivates the account (offboarding). Every request re-reads it.
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
 
 
