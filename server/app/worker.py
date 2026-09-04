@@ -29,6 +29,12 @@ from app.core.security import now
 from app.database import SessionLocal
 from app.models import ExtractionJob, Lead
 
+# ARQ configures a handler for its own "arq" logger only; without this the worker's own INFO
+# lines (the sweep's only success signal) fall through to a handler-less root logger and are
+# dropped. Mirror the API's format; keep arq's lines from printing twice.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("arq").propagate = False
+
 logger = logging.getLogger(__name__)
 
 PROVIDER_UNAVAILABLE = "extraction_provider_unavailable"

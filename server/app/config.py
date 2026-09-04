@@ -52,9 +52,12 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     email_from: str = "scanme <no-reply@scanme.local>"
 
-    # S3-compatible object storage
-    s3_endpoint_url: str = "http://localhost:9000"
-    s3_public_endpoint_url: str = "http://localhost:9000"
+    # S3-compatible object storage for badge images. Empty endpoint = AWS S3 (the bucket's
+    # regional virtual-hosted URL is built from S3_REGION; use a bucket name without dots); set
+    # it for MinIO, R2, or any other S3-compatible store. The public endpoint is the one phones
+    # upload to and defaults to the internal one.
+    s3_endpoint_url: str = ""
+    s3_public_endpoint_url: str = ""
     s3_region: str = "us-east-1"
     s3_bucket: str = "scanme-uploads"
     s3_access_key_id: str = "minioadmin"
@@ -135,6 +138,14 @@ class Settings(BaseSettings):
         if v not in EMAIL_PROVIDERS:
             raise ValueError(f"EMAIL_PROVIDER must be one of {sorted(EMAIL_PROVIDERS)}, got {v!r}")
         return v
+
+    @property
+    def s3_internal_endpoint(self) -> str | None:
+        return self.s3_endpoint_url.strip() or None
+
+    @property
+    def s3_public_endpoint(self) -> str | None:
+        return self.s3_public_endpoint_url.strip() or self.s3_internal_endpoint
 
     @property
     def email_otp_enabled(self) -> bool:

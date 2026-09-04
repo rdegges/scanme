@@ -1,11 +1,11 @@
 # scanme — Render blueprint (https://render.com/docs/blueprint-spec)
 #
 # A self-hoster deploys this verbatim: web (API) + worker + key-value (Redis) + Postgres.
-# Badge images need an S3-compatible bucket that phones can reach (AWS S3, Cloudflare R2,
-# or a MinIO you host publicly); point the S3_* vars at it. A Render private service is
-# not reachable from the internet, so a bundled MinIO cannot serve presigned uploads and
-# is deliberately not part of this blueprint. Supply the `sync: false` values at deploy
-# time. Migrations run in preDeployCommand and /health is the deploy gate.
+# Badge images live in an S3-compatible bucket that phones can reach; the blueprint asks
+# only for the values every deployment needs. Optional settings (single sign-on, SMTP,
+# a non-AWS bucket endpoint, ...) are added by hand in the Dashboard and are listed in
+# one table in docs/self-hosting.md. Migrations run in preDeployCommand; /health is the
+# deploy gate, and the API refuses to start in production with development defaults.
 #
 # Check the file before you commit: `make validate` in server/ (needs the Render CLI
 # signed in to a workspace).
@@ -20,6 +20,8 @@ services:
     healthCheckPath: /health
     autoDeployTrigger: commit
     preDeployCommand: "alembic upgrade head"
+    # Render tells the container which port to serve on.
+    dockerCommand: 'sh -c "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"'
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: scanme-db, property: connectionString }
@@ -32,23 +34,13 @@ services:
       - key: ORGANIZATION_NAME
         sync: false   # the one company this deployment serves
       - key: ALLOWED_EMAIL_DOMAINS
-        sync: false   # comma-separated; restrict sign-in to the company's domain(s)
+        sync: false   # comma-separated; only these domains may sign in
       - key: EMAIL_PROVIDER
-        value: smtp
+        sync: false   # "smtp" (then add SMTP_* by hand) or "disabled" for SSO-only
       - key: ANTHROPIC_API_KEY
         sync: false   # server-side Claude vision extraction; unset -> manual-review fallback
-      - key: SMTP_HOST
-        sync: false
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASSWORD
-        sync: false
-      - key: S3_ENDPOINT_URL
-        sync: false   # your bucket's S3 API endpoint (AWS S3, R2, ...)
-      - key: S3_PUBLIC_ENDPOINT_URL
-        sync: false
       - key: S3_REGION
-        sync: false
+        sync: false   # e.g. us-east-1
       - key: S3_BUCKET
         sync: false
       - key: S3_ACCESS_KEY_ID
@@ -63,27 +55,25 @@ services:
     dockerfilePath: ./Dockerfile
     plan: starter
     dockerCommand: "arq app.worker.WorkerSettings"
+    # The worker reads images and writes extraction results; it never mints tokens, so it
+    # gets no JWT secret. Shared values come from the API service so they are entered once.
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: scanme-db, property: connectionString }
       - key: REDIS_URL
         fromService: { type: keyvalue, name: scanme-redis, property: connectionString }
-      - key: JWT_SECRET
-        fromService: { type: web, name: scanme-api, envVarKey: JWT_SECRET }
       - key: ENVIRONMENT
         value: production
       - key: ANTHROPIC_API_KEY
         fromService: { type: web, name: scanme-api, envVarKey: ANTHROPIC_API_KEY }
-      - key: S3_ENDPOINT_URL
-        sync: false
       - key: S3_REGION
-        sync: false
+        fromService: { type: web, name: scanme-api, envVarKey: S3_REGION }
       - key: S3_BUCKET
-        sync: false
+        fromService: { type: web, name: scanme-api, envVarKey: S3_BUCKET }
       - key: S3_ACCESS_KEY_ID
-        sync: false
+        fromService: { type: web, name: scanme-api, envVarKey: S3_ACCESS_KEY_ID }
       - key: S3_SECRET_ACCESS_KEY
-        sync: false
+        fromService: { type: web, name: scanme-api, envVarKey: S3_SECRET_ACCESS_KEY }
 
   - type: keyvalue
     name: scanme-redis

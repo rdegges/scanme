@@ -10,14 +10,20 @@ class ObjectTooLarge(Exception):
     """An object exceeded the configured size cap while being read server-side."""
 
 
-def _client(endpoint: str):
+def _client(endpoint: str | None):
+    # endpoint None -> AWS S3 proper; a URL -> MinIO / R2 / any S3-compatible store. On AWS the
+    # presigned host must be the bucket's REGIONAL virtual-hosted name: boto3's default rewrites
+    # presigned URLs to the legacy global alias, which redirects for a day after a bucket is
+    # created outside us-east-1 (the phone's PUT would then fail its signature) and is absent
+    # in opt-in regions. Virtual-hosted style needs a bucket name without dots.
+    s3_opts = {"addressing_style": "virtual"} if endpoint is None else {}
     return boto3.client(
         "s3",
         endpoint_url=endpoint,
         region_name=settings.s3_region,
         aws_access_key_id=settings.s3_access_key_id,
         aws_secret_access_key=settings.s3_secret_access_key,
-        config=Config(signature_version="s3v4"),
+        config=Config(signature_version="s3v4", s3=s3_opts),
     )
 
 
@@ -30,7 +36,7 @@ def new_object_key(user_id, ext: str = "jpg") -> str:
 
 def presign_put(object_key: str, content_type: str = "image/jpeg") -> dict:
     """Presign a PUT against the client-facing endpoint (the phone uploads bytes directly)."""
-    client = _client(settings.s3_public_endpoint_url)
+    client = _client(settings.s3_public_endpoint)
     url = client.generate_presigned_url(
         "put_object",
         Params={
@@ -52,7 +58,7 @@ def get_object(object_key: str, *, max_bytes: int | None = None) -> bytes:
     call from a thread in async code. Streams with a hard size cap so a hostile/huge object
     can't OOM the worker (B5); raises ObjectTooLarge past the cap."""
     limit = settings.max_upload_bytes if max_bytes is None else max_bytes
-    client = _client(settings.s3_endpoint_url)
+    client = _client(settings.s3_internal_endpoint)
     resp = client.get_object(Bucket=settings.s3_bucket, Key=object_key)
     body = resp["Body"]
     # Primary guard: S3/MinIO always report Content-Length, so reject an oversized object
@@ -79,5 +85,5 @@ def get_object(object_key: str, *, max_bytes: int | None = None) -> bytes:
 
 def delete_object(object_key: str) -> None:
     """Delete an uploaded object (used to purge the capture image post-extraction). Blocking."""
-    client = _client(settings.s3_endpoint_url)
+    client = _client(settings.s3_internal_endpoint)
     client.delete_object(Bucket=settings.s3_bucket, Key=object_key)
