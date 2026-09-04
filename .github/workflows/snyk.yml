@@ -22,7 +22,7 @@ jobs:
     env:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Heads-up when unconfigured
         if: env.SNYK_TOKEN == ''
@@ -30,16 +30,18 @@ jobs:
 
       - name: Install the Snyk CLI
         if: env.SNYK_TOKEN != ''
-        uses: snyk/actions/setup@master
+        uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1.0.0
 
       - name: Set up uv (for the Python dependency graph)
         if: env.SNYK_TOKEN != ''
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.12.9"
 
       - name: Export backend dependencies
         if: env.SNYK_TOKEN != ''
         working-directory: server
-        run: uv export --no-hashes --no-emit-project --no-dev -o requirements.txt
+        run: uv export --frozen --no-hashes --no-emit-project --no-dev -o requirements.txt
 
       # Open Source dep scan. continue-on-error until the uv→requirements export is confirmed on a
       # real (tokened) run; flip to gating (remove continue-on-error) once verified.

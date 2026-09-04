@@ -48,13 +48,16 @@ jobs:
       JWT_SECRET: ci-secret-ci-secret-ci-secret-0123
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          # Same uv as server/Dockerfile so CI and the image resolve the lock identically.
+          version: "0.12.9"
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --locked
 
       - name: Create non-superuser app role
         # The Docker init script does this locally; the CI Postgres service is vanilla.

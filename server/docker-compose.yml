@@ -61,7 +61,10 @@ services:
       "
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        UV_SYNC_GROUPS: ""   # local image includes the dev group (ruff, pytest)
     command: >
       sh -c "alembic upgrade head &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
@@ -106,7 +109,10 @@ services:
         condition: service_completed_successfully
 
   worker:
-    build: .
+    build:
+      context: .
+      args:
+        UV_SYNC_GROUPS: ""
     command: arq app.worker.WorkerSettings
     environment:
       DATABASE_URL: postgresql+asyncpg://scanme_app:scanme_app@db:5432/scanme

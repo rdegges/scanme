@@ -1,3 +1,5 @@
+# Named stage so Dependabot (docker ecosystem) tracks the uv pin; it only parses FROM lines.
+FROM ghcr.io/astral-sh/uv:0.12.9 AS uv
 FROM python:3.13-slim
 
 # uv-managed venv lives OUTSIDE /app so a bind-mount of the source (dev compose)
@@ -10,7 +12,7 @@ ENV PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=uv /uv /usr/local/bin/uv
 
 # Opt-in trust for a locally-added root CA (a TLS-inspecting corporate proxy) so
 # `uv sync` can reach PyPI on networks that MITM outbound HTTPS. Drop PEM-encoded roots
@@ -22,12 +24,26 @@ COPY docker/certs/ /usr/local/share/ca-certificates/extra/
 RUN update-ca-certificates
 ENV UV_SYSTEM_CERTS=1
 
-# Resolve + install deps first (package=false → only pyproject is needed) so the
-# layer caches independently of application code.
-COPY pyproject.toml ./
-RUN uv sync
+# Everything from here on runs as an unprivileged user. Switching before `uv sync` means
+# the venv is owned by `app` from the start (no chown layer duplicating it). The dev compose
+# bind-mount of host-owned source stays readable because those files are world-readable.
+RUN groupadd --system app && useradd --system --gid app --create-home app \
+    && mkdir -p /opt/venv && chown app:app /app /opt/venv
+USER app
 
-COPY . .
+# Install from the lockfile first (package=false → only pyproject + lock are needed) so
+# the layer caches independently of application code. --locked fails the build if the
+# lock is stale instead of silently re-resolving. Production images skip the dev group;
+# docker-compose passes UV_SYNC_GROUPS="" so `make test` has ruff + pytest without a
+# network round-trip on every run.
+ARG UV_SYNC_GROUPS=--no-dev
+COPY --chown=app:app pyproject.toml uv.lock ./
+RUN uv sync --locked --no-cache ${UV_SYNC_GROUPS}
+# The venv is final once built: `uv run` at runtime must never re-sync (it would pull the
+# dev group into a production image on first use).
+ENV UV_NO_SYNC=1
+
+COPY --chown=app:app . .
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

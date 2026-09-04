@@ -17,7 +17,6 @@ dependencies = [
     "arq>=0.26",
     "redis>=5.2",
     "boto3>=1.36",
-    "slowapi>=0.1.9",
     "anthropic>=0.40",
 ]
 
