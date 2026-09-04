@@ -261,6 +261,12 @@ public final class APIClient: Sendable {
         try await send(.patch, "v1/leads/\(id.uuidString)", body: patch, as: LeadOut.self)
     }
 
+    public func deleteLead(_ id: UUID) async throws {
+        _ = try await performAuthed(as: EmptyResponse.self, authorized: true) {
+            self.makeRequest(.delete, "v1/leads/\(id.uuidString)", authorized: true)
+        }
+    }
+
     public func extractionStatus(leadId: UUID) async throws -> ExtractionStatusOut {
         try await get("v1/leads/\(leadId.uuidString)/extraction", as: ExtractionStatusOut.self)
     }

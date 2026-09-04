@@ -25,12 +25,10 @@ struct EventStatsView: View {
     var body: some View {
         ScrollView {
             if model.isLoading {
-                loadingRow.padding(.top, Theme.Spacing.xxl)
+                ScanmeLoadingState(label: "Loading stats…").padding(.top, Theme.Spacing.xxl)
             } else if let message = model.errorMessage {
-                Text(message)
-                    .font(Theme.Typography.secondary)
-                    .foregroundStyle(Theme.Palette.error)
-                    .padding(Theme.Spacing.lg)
+                ScanmeErrorState(message: message) { Task { await model.load(eventID: eventID, api: env.api) } }
+                    .padding(.top, Theme.Spacing.xl)
             } else {
                 VStack(spacing: Theme.Spacing.md) {
                     heroRankCard
@@ -50,13 +48,6 @@ struct EventStatsView: View {
         .task {
             await model.load(eventID: eventID, api: env.api)
             maybeCelebrate()
-        }
-    }
-
-    private var loadingRow: some View {
-        HStack {
-            ProgressView()
-            Text("Loading stats…").font(Theme.Typography.secondary).foregroundStyle(.secondary)
         }
     }
 

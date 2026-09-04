@@ -7,9 +7,18 @@ import XCTest
 final class ScreenshotTourUITests: XCTestCase {
     private var app: XCUIApplication!
 
-    func testCaptureScreens() {
+    func testCaptureScreens() { tour(dark: false) }
+
+    /// The same tour in dark mode, so every screen is checked in both appearances.
+    func testCaptureScreensDark() { tour(dark: true) }
+
+    private var suffix = ""
+
+    private func tour(dark: Bool) {
+        suffix = dark ? "-dark" : ""
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
+        if dark { app.launchEnvironment["UITEST_APPEARANCE"] = "dark" }
         app.launch()
 
         _ = app.buttons["events.empty.create"].waitForExistence(timeout: 10)
@@ -51,6 +60,15 @@ final class ScreenshotTourUITests: XCTestCase {
         _ = app.navigationBars["Leads"].waitForExistence(timeout: 5)
         shot("07-leads")
 
+        // A lead as a contact card.
+        let firstLead = app.cells.firstMatch
+        if firstLead.waitForExistence(timeout: 5) {
+            firstLead.tap()
+            _ = app.buttons["lead.save"].waitForExistence(timeout: 5)
+            shot("08-lead")
+            app.navigationBars.buttons.firstMatch.tap()
+        }
+
         // Settings (best-effort — toolbar Menu identifiers don't always surface in XCUITest;
         // this is a screenshot tour, so a miss here shouldn't fail the run).
         app.navigationBars.buttons.firstMatch.tap()  // back
@@ -61,14 +79,14 @@ final class ScreenshotTourUITests: XCTestCase {
             if settings.waitForExistence(timeout: 3) {
                 settings.tap()
                 _ = app.navigationBars["Settings"].waitForExistence(timeout: 5)
-                shot("08-settings")
+                shot("09-settings")
             }
         }
     }
 
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        a.name = name
+        a.name = name + suffix
         a.lifetime = .keepAlways
         add(a)
     }

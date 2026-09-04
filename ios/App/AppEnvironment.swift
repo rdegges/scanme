@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import ScanmeKit
 
 /// Which backend this app talks to. Two sources, in order: a URL the user saved in Settings, then
@@ -86,6 +87,8 @@ final class AppEnvironment {
     let api: any ScanmeAPI
     let session = Session()
     let isUITest: Bool
+    /// Dark or light for the screenshot tour; nil follows the system.
+    private(set) var forcedColorScheme: ColorScheme?
 
     init() {
         #if DEBUG
@@ -122,6 +125,8 @@ final class AppEnvironment {
                 ingestFails: uiEnv["UITEST_INGEST_FAILS"] == "1",
                 otherUserOnSignIn: uiEnv["UITEST_OTHER_USER"] == "1"
             )
+            // UITEST_APPEARANCE=dark renders the whole app in dark mode for the screenshot tour.
+            forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil
             if uiEnv["UITEST_KEEP_EVENTS_CACHE"] != "1" { EventsCache.clear() }
             LocalDataOwner.clear()
             api = fake

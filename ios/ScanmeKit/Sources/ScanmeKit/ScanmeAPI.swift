@@ -28,6 +28,8 @@ public protocol ScanmeAPI: Sendable {
     func listLeads(eventId: UUID) async throws -> LeadListResponse
     func lead(_ id: UUID) async throws -> LeadOut
     func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut
+    /// Capturer, admins, and the owner may delete; the server enforces it (403 otherwise).
+    func deleteLead(_ id: UUID) async throws
     func extractionStatus(leadId: UUID) async throws -> ExtractionStatusOut
     func presignUpload(contentType: String, ext: String) async throws -> UploadResponse
     func uploadImage(to url: URL, fileURL: URL, contentType: String) async throws
@@ -424,6 +426,15 @@ public actor FakeAPI: ScanmeAPI {
             consentMethod: base.consentMethod, dedupState: base.dedupState,
             capturedAt: base.capturedAt, createdAt: base.createdAt
         )
+    }
+
+    public func deleteLead(_ id: UUID) async throws {
+        try checkAuth()
+        guard let lead = leadsById.removeValue(forKey: id) else {
+            throw APIError(status: 404, message: "lead not found")
+        }
+        leadsByEvent[lead.eventId]?.removeAll { $0.id == id }
+        extractable.remove(id)
     }
 
     public func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {

@@ -539,6 +539,18 @@ do {
     c.ok(ExportFiles.isEmpty, "removeAll leaves nothing behind")
 } catch { c.ok(false, "Export threw: \(error)") }
 
+// MARK: - Lead permissions (mirror the server's delete rule)
+
+print("LeadPermissions")
+do {
+    let me = UUID(), other = UUID()
+    c.ok(LeadPermissions.canDelete(role: "member", capturedBy: me, me: me, synced: true), "the capturer may delete")
+    c.ok(!LeadPermissions.canDelete(role: "member", capturedBy: other, me: me, synced: true), "a member may not delete a teammate's lead")
+    c.ok(LeadPermissions.canDelete(role: "admin", capturedBy: other, me: me, synced: true), "an admin may delete anyone's lead")
+    c.ok(LeadPermissions.canDelete(role: "member", capturedBy: nil, me: me, synced: false), "a lead only on this phone may always be discarded")
+    c.ok(!LeadPermissions.canDelete(role: "member", capturedBy: nil, me: me, synced: true), "a synced lead with no attribution is not mine to delete")
+}
+
 // MARK: - LeadReconciler (pull + reconcile rules)
 
 print("LeadReconciler")

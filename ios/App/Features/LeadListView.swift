@@ -108,10 +108,19 @@ struct LeadListView: View {
             } else {
                 Text("\(visible.count) of \(leads.count)")
             }
-            if sync.pendingCount > 0 {
+            // This event's numbers, from the rows themselves (the sync service counts every event).
+            let queued = leads.filter { $0.status == .pending || $0.status == .syncing }.count
+            let failed = leads.filter { $0.status == .failed || (!$0.dirtyFields.isEmpty && !$0.pendingEditSync) }.count
+            if queued > 0 {
                 Text("·")
-                Text("\(sync.pendingCount) queued")
+                Text("\(queued) queued")
                     .foregroundStyle(Theme.Palette.warning)
+            }
+            if failed > 0 {
+                Text("·")
+                Text("\(failed) failed")
+                    .foregroundStyle(Theme.Palette.error)
+                    .accessibilityIdentifier("leads.failed")
             }
         }
         .font(Theme.Typography.secondary)
@@ -221,7 +230,7 @@ private struct LeadRow: View {
                     }
                 }
                 Spacer(minLength: Theme.Spacing.sm)
-                StatusChip(status: lead.status)
+                SyncStatusChip(status: lead.status)
             }
 
             if let error = lead.lastError, !error.isEmpty {
@@ -243,39 +252,5 @@ private struct LeadRow: View {
         if !name.isEmpty { return name }
         if let email = lead.email, !email.isEmpty { return email }
         return "Lead"
-    }
-}
-
-/// Compact pill reflecting one lead's sync state. Color + label are role-mapped from
-/// `SyncStatus` so the same vocabulary the engine uses is what the user sees.
-private struct StatusChip: View {
-    let status: SyncStatus
-
-    var body: some View {
-        Text(label)
-            .font(Theme.Typography.caption.weight(.semibold))
-            .padding(.horizontal, Theme.Spacing.sm)
-            .padding(.vertical, Theme.Spacing.xs)
-            .foregroundStyle(tint)
-            .background(tint.opacity(0.15), in: Capsule())
-            .accessibilityLabel("Sync status: \(label)")
-    }
-
-    private var label: String {
-        switch status {
-        case .pending: "Queued"
-        case .syncing: "Syncing"
-        case .synced: "Synced"
-        case .failed: "Failed"
-        }
-    }
-
-    private var tint: Color {
-        switch status {
-        case .pending: .gray
-        case .syncing: .blue
-        case .synced: Theme.Palette.success
-        case .failed: Theme.Palette.error
-        }
     }
 }

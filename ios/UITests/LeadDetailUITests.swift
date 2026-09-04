@@ -1,0 +1,55 @@
+import XCTest
+
+/// A lead is a contact card: reach them now, see who captured them, and delete when allowed.
+@MainActor
+final class LeadDetailUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST"] = "1"
+        app.launchEnvironment["UITEST_TEAMMATE"] = "present"
+        app.launch()
+    }
+
+    func testCardActionsAttributionAndDelete() {
+        let create = app.buttons["events.empty.create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        create.tap()
+        let name = app.textFields["createEvent.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Card Show")
+        app.buttons["createEvent.submit"].tap()
+        let row = app.staticTexts["Card Show"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let viewLeads = app.buttons["event.viewLeads"]
+        XCTAssertTrue(viewLeads.waitForExistence(timeout: 5))
+        viewLeads.tap()
+
+        let grace = app.staticTexts["Grace Hopper"]
+        XCTAssertTrue(grace.waitForExistence(timeout: 10))
+        grace.tap()
+
+        // The card: who, how to reach them, who captured them. Grace has an email and no phone.
+        XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: 5), "email action")
+        XCTAssertTrue(app.buttons["lead.action.copy"].exists, "copy action")
+        XCTAssertFalse(app.buttons["lead.action.call"].exists, "no phone, no call action")
+        XCTAssertEqual(app.staticTexts["lead.attribution"].label, "Captured by Grace Hopper")
+        let copy = app.buttons["lead.action.copy"]
+        copy.tap()
+        XCTAssertTrue(copy.waitForExistence(timeout: 2) && copy.label.contains("Copied"), "copy confirms")
+
+        // The owner may delete a teammate's lead; it asks first, then the list no longer has her.
+        let delete = app.buttons["lead.delete"]
+        var scrolls = 0
+        while !delete.exists, scrolls < 5 { app.swipeUp(); scrolls += 1 }
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "owners can delete")
+        delete.tap()
+        app.buttons["lead.delete.confirm"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Leads"].waitForExistence(timeout: 5), "back on the list")
+        XCTAssertTrue(grace.waitForNonExistence(timeout: 5), "the lead is gone for the team")
+    }
+}

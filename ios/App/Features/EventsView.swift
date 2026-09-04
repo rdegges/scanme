@@ -43,13 +43,14 @@ struct EventsView: View {
             .padding(.vertical, Theme.Spacing.xs)
             .accessibilityIdentifier("events.scope")
             if model.events.isEmpty, model.isLoading {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ScanmeLoadingState(label: "Loading events…")
+            } else if model.events.isEmpty, let message = model.errorMessage {
+                // Nothing at all and the load failed: the error, with a retry, not an empty state
+                // that tells an admin to create an event or a member to ask for one.
+                ScanmeErrorState(message: message) { Task { await model.load(api: env.api) } }
             } else if model.visible.isEmpty {
                 if let message = model.errorMessage {
-                    // Nothing to show AND the load failed: say so, or an admin is told to create an
-                    // event and a member to ask for one when the real problem is the network.
-                    Text(message)
+                    Text(message)  // a refresh failed; the scope is empty for its own reason
                         .font(Theme.Typography.secondary)
                         .foregroundStyle(Theme.Palette.error)
                         .padding(.horizontal, Theme.Spacing.md)
@@ -137,7 +138,14 @@ struct EventsView: View {
         }
 
         ToolbarItem(placement: .topBarTrailing) {
-            if sync.pendingCount > 0 {
+            if sync.failedCount > 0 {
+                let queued = sync.pendingCount > 0 ? "\(sync.pendingCount) queued · " : ""
+                Label("\(queued)\(sync.failedCount) failed", systemImage: "exclamationmark.triangle")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(Theme.Palette.error)
+                    .accessibilityLabel("\(sync.failedCount) leads failed to sync; open the event's lead list to retry")
+                    .accessibilityIdentifier("events.failed")
+            } else if sync.pendingCount > 0 {
                 Label("\(sync.pendingCount) queued", systemImage: "arrow.triangle.2.circlepath")
                     .font(Theme.Typography.caption)
                     .foregroundStyle(Theme.Palette.warning)

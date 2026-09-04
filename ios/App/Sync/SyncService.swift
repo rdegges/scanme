@@ -26,6 +26,8 @@ final class SyncService {
     private let policy = RetryPolicy()
     private(set) var isSyncing = false
     private(set) var pendingCount = 0
+    /// Leads whose send hit a terminal or repeated failure; the events home and list call them out.
+    private(set) var failedCount = 0
     // One PATCH round per lead at a time (by client uuid); the round re-checks dirty fields when
     // it finishes, so an edit made while a request is in flight goes out next.
     private var editsInFlight: Set<UUID> = []
@@ -40,10 +42,42 @@ final class SyncService {
         refreshPendingCount()
     }
 
+    /// Queued: waiting or in flight. Failed: an ingest the server rejected or a stalled edit (a
+    /// synced lead whose changed fields the server refused). The two never overlap.
     func refreshPendingCount() {
         let synced = SyncStatus.synced.rawValue
-        let descriptor = FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.statusRaw != synced })
-        pendingCount = (try? context.fetchCount(descriptor)) ?? 0
+        let failed = SyncStatus.failed.rawValue
+        pendingCount = (try? context.fetchCount(FetchDescriptor<LeadRecord>(
+            predicate: #Predicate { $0.statusRaw != synced && $0.statusRaw != failed }
+        ))) ?? 0
+        let failedIngests = (try? context.fetchCount(FetchDescriptor<LeadRecord>(
+            predicate: #Predicate { $0.statusRaw == failed }
+        ))) ?? 0
+        let stalledEdits = (try? context.fetchCount(FetchDescriptor<LeadRecord>(
+            predicate: #Predicate { $0.statusRaw == synced && $0.pendingEditSync == false && $0.dirtyFieldsJSON != nil }
+        ))) ?? 0
+        failedCount = failedIngests + stalledEdits
+    }
+
+    /// Delete a lead for the team (server first, then this phone). A lead the server no longer has
+    /// is treated as deleted. Returns nil on success, otherwise the message to show.
+    func deleteLead(_ record: LeadRecord) async -> String? {
+        if let serverId = record.serverLeadID {
+            do {
+                try await api.deleteLead(serverId)
+            } catch let e as APIError where e.status == 404 {
+                // Already gone on the server: fall through and remove the local copy.
+            } catch let e as APIError {
+                return e.status == 403 ? "Only the person who captured this lead, or an admin, can delete it." : e.message
+            } catch {
+                return error.localizedDescription
+            }
+        }
+        ImageStore.delete(path: record.imageLocalPath)
+        context.delete(record)
+        try? context.save()
+        refreshPendingCount()
+        return nil
     }
 
     /// Send all not-yet-sent records (pending/failed — NOT in-flight `.syncing`), oldest first, then
@@ -272,8 +306,12 @@ final class SyncService {
 
             // 2) Ingest the lead (idempotent on clientUUID; carries the image object key).
             let out = try await api.ingestLead(eventId: record.eventID, lead: record.toLeadCreate())
+            guard !record.isDeleted else { return }  // deleted on this phone while the request was out
             record.status = .synced
             record.serverLeadID = out.id
+            // Who captured it, as the server recorded it, so "Mine" and delete rights are right at once.
+            record.capturedBy = out.capturedBy
+            record.capturedByName = out.capturedByName
             record.syncedAt = .now
             record.lastError = nil
             record.attempts = 0
@@ -357,6 +395,11 @@ final class SyncService {
         fill(.company, \.company, lead.company)
         fill(.jobTitle, \.jobTitle, lead.jobTitle)
         fill(.country, \.country, lead.country)
+        // Who touched it, as of this fetch: the card must not name a stale editor.
+        record.capturedBy = lead.capturedBy
+        record.capturedByName = lead.capturedByName
+        record.updatedBy = lead.updatedBy
+        record.updatedByName = lead.updatedByName
         record.serverUpdatedAt = lead.updatedAt
     }
 

@@ -60,6 +60,7 @@ struct RootView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { OfflineBanner() }
+        .preferredColorScheme(env.forcedColorScheme)
         .tint(Theme.Palette.accent)  // brand-teal accent app-wide (links, share, disclosure, chevrons)
         .animation(.default, value: env.session.isSignedIn)
         .task {

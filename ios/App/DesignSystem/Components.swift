@@ -1,3 +1,4 @@
+import ScanmeKit
 import SwiftUI
 
 // Reusable, brand-consistent building blocks. Screens compose these instead
@@ -182,5 +183,70 @@ struct ScanmeEmptyState<Actions: View>: View {
         .frame(maxWidth: 360)
         .padding(Theme.Spacing.xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// A load that failed with nothing to show behind it: say what happened and offer to try again.
+struct ScanmeErrorState: View {
+    let message: String
+    let retry: () -> Void
+
+    var body: some View {
+        ScanmeEmptyState(icon: "wifi.exclamationmark", title: "Couldn't load", message: message) {
+            Button("Try again", action: retry)
+                .buttonStyle(SecondaryButtonStyle())
+                .frame(maxWidth: 280)
+                .accessibilityIdentifier("state.retry")
+        }
+        .accessibilityIdentifier("state.error")
+    }
+}
+
+/// A load in progress with nothing to show yet. One shape for every screen.
+struct ScanmeLoadingState: View {
+    let label: String
+
+    var body: some View {
+        VStack(spacing: Theme.Spacing.sm) {
+            ProgressView()
+            Text(label).font(Theme.Typography.secondary).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("state.loading")
+    }
+}
+
+/// Compact pill reflecting one lead's sync state. Color + label are role-mapped from `SyncStatus`
+/// so the same vocabulary the engine uses is what the user sees.
+struct SyncStatusChip: View {
+    let status: SyncStatus
+
+    var body: some View {
+        Text(label)
+            .font(Theme.Typography.caption.weight(.semibold))
+            .padding(.horizontal, Theme.Spacing.sm)
+            .padding(.vertical, Theme.Spacing.xs)
+            .foregroundStyle(tint)
+            .background(tint.opacity(0.15), in: Capsule())
+            .accessibilityLabel("Sync status: \(label)")
+    }
+
+    private var label: String {
+        switch status {
+        case .pending: "Queued"
+        case .syncing: "Syncing"
+        case .synced: "Synced"
+        case .failed: "Failed"
+        }
+    }
+
+    private var tint: Color {
+        switch status {
+        case .pending: .gray
+        case .syncing: .blue
+        case .synced: Theme.Palette.success
+        case .failed: Theme.Palette.error
+        }
     }
 }

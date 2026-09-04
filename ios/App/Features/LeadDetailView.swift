@@ -2,17 +2,20 @@ import ScanmeKit
 import SwiftData
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
-/// Review + correct a captured/extracted lead (M1 §15). Edits are held in a local draft and only
-/// applied to the on-device `LeadRecord` on Save (Back discards), so a half-typed correction never
-/// leaks into the store. Save clears `needsReview` and queues a PATCH that the SyncService drains
-/// (re-ingest would 422 on the idempotency key), so edits survive offline + retry.
+/// One lead as a contact card: who they are, how to reach them right now, who captured them, and
+/// the editable details underneath. Edits are held in a local draft and applied to the on-device
+/// `LeadRecord` on Save (Back discards). Save clears `needsReview` and queues a PATCH of exactly
+/// the changed fields, so edits survive offline and never clobber a teammate's.
 struct LeadDetailView: View {
     let lead: LeadRecord
 
+    @Environment(AppEnvironment.self) private var env
     @Environment(SyncService.self) private var sync
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     // Draft copies — committed to the record only on Save.
     @State private var firstName: String
@@ -24,7 +27,13 @@ struct LeadDetailView: View {
     @State private var country: String
     @State private var notes: String
     @State private var hotFlag: Bool
+    @State private var customValues: [UUID: String]
     @State private var emailInvalid = false
+    @State private var customFields: [CustomFieldOut] = []
+    @State private var fieldsUnavailable = false
+    @State private var confirmingDelete = false
+    @State private var deleteError: String?
+    @State private var copied = false
 
     init(lead: LeadRecord) {
         self.lead = lead
@@ -37,10 +46,19 @@ struct LeadDetailView: View {
         _country = State(initialValue: lead.country ?? "")
         _notes = State(initialValue: lead.notes ?? "")
         _hotFlag = State(initialValue: lead.hotFlag)
+        _customValues = State(initialValue: Dictionary(
+            uniqueKeysWithValues: lead.customValues.map { ($0.fieldId, $0.value?.displayString ?? "") }
+        ))
     }
 
     var body: some View {
         Form {
+            Section {
+                contactCard
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+
             if lead.needsReview {
                 Label("Review the extracted details", systemImage: "exclamationmark.triangle.fill")
                     .font(Theme.Typography.secondary)
@@ -84,6 +102,21 @@ struct LeadDetailView: View {
                 CountryField(label: "Country", value: $country).accessibilityIdentifier("lead.country")
             }
 
+            if !customFields.isEmpty {
+                Section("Event questions") {
+                    ForEach(customFields) { field in
+                        CustomFieldInput(field: field, value: binding(for: field))
+                    }
+                }
+            } else if fieldsUnavailable {
+                Section("Event questions") {
+                    Text("Not available right now: the event's questions could not be loaded. Saved answers are kept.")
+                        .font(Theme.Typography.secondary)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("lead.fieldsUnavailable")
+                }
+            }
+
             Section("Notes") {
                 TextField("Notes", text: $notes, axis: .vertical).lineLimit(3...6)
                     .accessibilityIdentifier("lead.notes")
@@ -94,6 +127,19 @@ struct LeadDetailView: View {
                     Label("Hot lead", systemImage: hotFlag ? "flame.fill" : "flame")
                 }
                 .tint(Theme.Palette.hot)
+            }
+
+            // Not while the ingest is in flight: deleting then would orphan the server's copy.
+            if canDelete, lead.status != .syncing {
+                Section {
+                    Button("Delete lead", role: .destructive) { confirmingDelete = true }
+                        .accessibilityIdentifier("lead.delete")
+                    if let deleteError {
+                        Text(deleteError)
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(Theme.Palette.error)
+                    }
+                }
             }
         }
         .navigationTitle(displayName)
@@ -111,12 +157,124 @@ struct LeadDetailView: View {
             if phone.isEmpty { phone = lead.phoneRaw ?? "" }
             if country.isEmpty { country = lead.country ?? "" }
             if notes.isEmpty { notes = lead.notes ?? "" }
+            // The event's questions, so the rep can answer or correct them here too.
+            if let detail = try? await env.api.event(lead.eventID) {
+                customFields = detail.customFields.sorted { $0.sortOrder < $1.sortOrder }
+            } else if !lead.customValues.isEmpty {
+                fieldsUnavailable = true  // offline: answers exist but their questions cannot be shown
+            }
         }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save", action: save).accessibilityIdentifier("lead.save")
             }
         }
+        .confirmationDialog("Delete this lead?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { Task { await deleteLead() } }
+                .accessibilityIdentifier("lead.delete.confirm")
+        } message: {
+            Text(lead.serverLeadID == nil
+                 ? "It is only on this phone and has not reached the team."
+                 : "Everyone on the team loses it. This cannot be undone.")
+        }
+    }
+
+    // MARK: - Contact card
+
+    private var contactCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                HStack(alignment: .top, spacing: Theme.Spacing.md) {
+                    ZStack {
+                        Circle().fill(Theme.Palette.accentSoft).frame(width: 56, height: 56)
+                        Text(initials)
+                            .font(Theme.Typography.heading)
+                            .foregroundStyle(Theme.Palette.accent)
+                    }
+                    .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: Theme.Spacing.xs) {
+                            Text(displayName).font(Theme.Typography.heading).lineLimit(2)
+                            if hotFlag {
+                                Image(systemName: "flame.fill")
+                                    .foregroundStyle(Theme.Palette.hot)
+                                    .accessibilityLabel("Hot lead")
+                            }
+                        }
+                        if !roleLine.isEmpty {
+                            Text(roleLine).font(Theme.Typography.secondary).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        if let attribution = LeadListRules.attribution(
+                            capturedBy: lead.capturedBy, capturedByName: lead.capturedByName,
+                            updatedBy: lead.updatedBy, updatedByName: lead.updatedByName, me: env.session.me?.id
+                        ) {
+                            Text(attribution)
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("lead.attribution")
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    SyncStatusChip(status: lead.status)
+                }
+                quickActions
+            }
+        }
+    }
+
+    /// The things a rep does with a lead between booth conversations: call, write, copy, look up.
+    /// They act on the saved record, not on a half-typed draft below.
+    private var quickActions: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: Theme.Spacing.sm)], alignment: .leading, spacing: Theme.Spacing.sm) {
+            if let url = telURL(lead.phoneRaw ?? "") {
+                quickAction("Call", "phone.fill", id: "lead.action.call") { openURL(url) }
+            }
+            if let savedEmail = lead.email, let url = mailtoURL(savedEmail) {
+                quickAction("Email", "envelope.fill", id: "lead.action.email") { openURL(url) }
+                quickAction(copied ? "Copied" : "Copy email", copied ? "checkmark" : "doc.on.doc", id: "lead.action.copy") {
+                    // PII on the clipboard expires on its own and stays on this device.
+                    UIPasteboard.general.setItems(
+                        [[UTType.plainText.identifier: savedEmail.trimmingCharacters(in: .whitespaces)]],
+                        options: [.expirationDate: Date().addingTimeInterval(120), .localOnly: true]
+                    )
+                    copied = true
+                    Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+                }
+            }
+            if let url = linkedInURL(lead.linkedinUrl) {
+                quickAction("LinkedIn", "link", id: "lead.action.linkedin") { openURL(url) }
+            }
+        }
+    }
+
+    private func quickAction(_ title: String, _ symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(Theme.Typography.caption.weight(.semibold))
+                .labelStyle(.titleAndIcon)
+                .frame(maxWidth: .infinity, minHeight: 44)  // a full tap target at every text size
+        }
+        .buttonStyle(.bordered)
+        .tint(Theme.Palette.accent)
+        .accessibilityIdentifier(id)
+    }
+
+    /// Only a real LinkedIn profile address gets the LinkedIn label; anything else stays a plain field.
+    private func linkedInURL(_ raw: String?) -> URL? {
+        guard let raw, let url = URL(string: raw), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased(), host == "linkedin.com" || host.hasSuffix(".linkedin.com") else { return nil }
+        return url
+    }
+
+    private var initials: String {
+        let parts = [firstName, lastName].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let letters = parts.compactMap { $0.first }.prefix(2)
+        if !letters.isEmpty { return String(letters).uppercased() }
+        return email.first.map { String($0).uppercased() } ?? "?"
+    }
+
+    private var roleLine: String {
+        [jobTitle, company].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private var displayName: String {
@@ -129,6 +287,30 @@ struct LeadDetailView: View {
         guard let path = lead.imageLocalPath,
               let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
         return UIImage(data: data)
+    }
+
+    private var canDelete: Bool {
+        LeadPermissions.canDelete(
+            role: env.session.role, capturedBy: lead.capturedBy, me: env.session.me?.id,
+            synced: lead.serverLeadID != nil
+        )
+    }
+
+    private func telURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let digits = trimmed.filter(\.isNumber)
+        guard digits.count >= 6 else { return nil }
+        return URL(string: "tel:\(trimmed.hasPrefix("+") ? "+" : "")\(digits)")
+    }
+
+    private func mailtoURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard looksLikeEmail(trimmed) else { return nil }
+        return URL(string: "mailto:\(trimmed)")
+    }
+
+    private func binding(for field: CustomFieldOut) -> Binding<String> {
+        Binding(get: { customValues[field.id] ?? "" }, set: { customValues[field.id] = $0 })
     }
 
     /// Catch obvious bad emails client-side so we don't queue a PATCH the server will 422 forever.
@@ -166,11 +348,33 @@ struct LeadDetailView: View {
         set(.notes, \.notes, clean(notes))
         set(.hotFlag, \.hotFlag, hotFlag)
         set(.needsReview, \.needsReview, false)
+        // Event questions: an answer the rep did not touch keeps its stored value and type (a
+        // teammate's boolean stays a boolean); only edited answers become the form's text.
+        let stored = Dictionary(uniqueKeysWithValues: lead.customValues.map { ($0.fieldId, $0) })
+        let answers = customFields.compactMap { field -> LeadCustomValueIn? in
+            let raw = customValues[field.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let kept = stored[field.id], (kept.value?.displayString ?? "") == raw { return kept }
+            return raw.isEmpty ? nil : LeadCustomValueIn(fieldId: field.id, key: field.key, value: raw)
+        }
+        let changed = Set(answers.map(\.fieldId)) != Set(stored.keys)
+            || answers.contains { stored[$0.fieldId] != $0 }
+        if !customFields.isEmpty, changed {
+            lead.customValues = answers
+            lead.markDirty(.customValues)
+        }
         // Queue the PATCH; it is a no-op until the lead has a server id (the pending ingest carries
         // these values), and sends only the dirty fields once it does.
         lead.pendingEditSync = true
         try? context.save()
         dismiss()
         Task { await sync.syncEdit(lead) }
+    }
+
+    private func deleteLead() async {
+        if let message = await sync.deleteLead(lead) {
+            deleteError = message
+        } else {
+            dismiss()
+        }
     }
 }

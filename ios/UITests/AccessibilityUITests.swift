@@ -54,6 +54,12 @@ final class AccessibilityUITests: XCTestCase {
         app.buttons["event.viewLeads"].tap()
         XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10), "Lead list did not appear.")
         try auditDescriptions()
+        // Lead detail as a contact card (quick actions, attribution, delete).
+        app.staticTexts["Grace Hopper"].tap()
+        XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: 5), "Lead detail did not appear.")
+        try auditDescriptions()
+        app.navigationBars.buttons["Leads"].tap()  // Back, not Save
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 5))
         app.segmentedControls["leads.filter"].buttons["Needs review"].tap()
         XCTAssertTrue(app.staticTexts["Nothing needs review"].waitForExistence(timeout: 5), "Filter empty state did not appear.")
         try auditDescriptions()
