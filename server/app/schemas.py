@@ -10,6 +10,27 @@ class ORMModel(BaseModel):
 
 
 # --- auth ---
+class OIDCPublicConfig(BaseModel):
+    """What a client needs to start an OIDC authorization-code + PKCE flow. No secrets."""
+
+    issuer: str
+    client_id: str
+    authorization_endpoint: str
+    redirect_uri: str
+    scopes: list[str]
+
+
+class AuthConfigResponse(BaseModel):
+    """Which sign-in methods this deployment offers. Public: the app renders its sign-in
+    screen from it, so the build carries no identity-provider configuration."""
+
+    org_name: str
+    privacy_policy_url: str | None
+    email_otp: bool
+    dev_bypass: bool
+    oidc: OIDCPublicConfig | None
+
+
 class EmailStartRequest(BaseModel):
     email: EmailStr
 
@@ -21,6 +42,13 @@ class EmailStartResponse(BaseModel):
 class EmailVerifyRequest(BaseModel):
     auth_request_id: uuid.UUID
     code: str = Field(min_length=4, max_length=8)
+    device_id: str | None = None
+
+
+class OIDCAuthRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=4096)
+    # RFC 7636 §4.1: 43-128 chars from the unreserved set.
+    code_verifier: str = Field(pattern=r"^[A-Za-z0-9\-._~]{43,128}$")
     device_id: str | None = None
 
 

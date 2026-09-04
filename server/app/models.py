@@ -65,6 +65,9 @@ class User(Base):
     id: Mapped[uuid.UUID] = _pk()
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     full_name: Mapped[str | None] = mapped_column(String(200))
+    # "<issuer>#<sub>" from the OIDC identity provider (a sub is unique only within its
+    # issuer); the email is the fallback link.
+    oidc_sub: Mapped[str | None] = mapped_column(String(512), unique=True)
     # Role lives on the user; the first user to authenticate becomes 'owner', the rest 'member'.
     role: Mapped[str] = mapped_column(String(16), default="member", nullable=False)
     created_at: Mapped[datetime] = _created()

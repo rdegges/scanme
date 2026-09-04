@@ -51,9 +51,18 @@ class SmtpEmailProvider(EmailProvider):
             server.send_message(msg)
 
 
+class DisabledEmailProvider(EmailProvider):
+    """EMAIL_PROVIDER=disabled: the OTP routes 404 before reaching this, so a send is a bug."""
+
+    async def send_otp(self, email: str, code: str) -> None:
+        raise RuntimeError("email sign-in is disabled (EMAIL_PROVIDER=disabled)")
+
+
 @lru_cache
 def get_email_provider() -> EmailProvider:
     provider = settings.email_provider.lower()
+    if provider == "disabled":
+        return DisabledEmailProvider()
     if provider == "memory":
         return MemoryEmailProvider()
     if provider == "smtp":

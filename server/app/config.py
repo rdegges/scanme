@@ -1,6 +1,9 @@
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+EMAIL_PROVIDERS = frozenset({"console", "smtp", "memory", "disabled"})
 
 
 class Settings(BaseSettings):
@@ -26,8 +29,16 @@ class Settings(BaseSettings):
     # Min seconds between OTP requests for the same email — throttles email bombing (B7).
     otp_resend_interval_seconds: int = 60
 
-    # Email
-    email_provider: str = "console"  # console | smtp | memory
+    # OpenID Connect single sign-on (Okta, Entra ID, Google Workspace, ...). Set the issuer
+    # and the client id of a NATIVE / public app that uses Authorization Code + PKCE (no client
+    # secret). Empty issuer = SSO off. Everything else comes from the issuer's discovery document.
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_redirect_uri: str = "scanme://oidc/callback"
+
+    # Email. "disabled" turns the one-time-code sign-in off entirely (a deployment that uses
+    # only SSO); the /v1/auth/email/* routes then answer 404.
+    email_provider: str = "console"  # console | smtp | memory | disabled
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
@@ -45,6 +56,9 @@ class Settings(BaseSettings):
     # Hard cap on a capture image (bytes). Enforced when the worker streams the object back
     # so a hostile/huge upload can't OOM the worker (B5).
     max_upload_bytes: int = 15 * 1024 * 1024
+
+    # Shown as a link in the app's Settings screen when set (App Store 5.1.1(i)).
+    privacy_policy_url: str = ""
 
     # Single-tenant deployment: the one company this instance serves. Surfaced via /me so the
     # client shows it without baking it into the app build.
@@ -92,6 +106,22 @@ class Settings(BaseSettings):
     # policy by default. Set explicit origins ONLY if a browser client is added; credentials
     # are enabled solely for configured origins (never with a "*" wildcard) (B8).
     cors_origins: list[str] = []
+
+    @field_validator("email_provider")
+    @classmethod
+    def _known_email_provider(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in EMAIL_PROVIDERS:
+            raise ValueError(f"EMAIL_PROVIDER must be one of {sorted(EMAIL_PROVIDERS)}, got {v!r}")
+        return v
+
+    @property
+    def email_otp_enabled(self) -> bool:
+        return self.email_provider != "disabled"
+
+    @property
+    def oidc_enabled(self) -> bool:
+        return bool(self.oidc_issuer.strip() and self.oidc_client_id.strip())
 
     @staticmethod
     def _to_asyncpg(url: str) -> str:

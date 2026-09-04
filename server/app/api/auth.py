@@ -5,21 +5,104 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core import security
+from app.core import oidc, security
 from app.core.email import get_email_provider
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
 from app.models import AuthRequest, RefreshToken, User
 from app.schemas import (
+    AuthConfigResponse,
     EmailStartRequest,
     EmailStartResponse,
     EmailVerifyRequest,
     LogoutRequest,
+    OIDCAuthRequest,
+    OIDCPublicConfig,
     RefreshRequest,
     TokenResponse,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.get("/config", response_model=AuthConfigResponse)
+async def auth_config() -> AuthConfigResponse:
+    """Public: the sign-in methods this deployment offers, so the app renders its sign-in
+    screen from server config instead of a baked-in build. `dev_bypass` is a placeholder
+    until that method lands; it always reads false today."""
+    oidc_cfg = None
+    if settings.oidc_enabled:
+        try:
+            disc = await oidc.get_discovery()
+        except oidc.OIDCConfigError as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+        oidc_cfg = OIDCPublicConfig(
+            issuer=disc.issuer,
+            client_id=settings.oidc_client_id,
+            authorization_endpoint=disc.authorization_endpoint,
+            redirect_uri=settings.oidc_redirect_uri,
+            scopes=list(oidc.SCOPES),
+        )
+    return AuthConfigResponse(
+        org_name=settings.organization_name,
+        privacy_policy_url=settings.privacy_policy_url or None,
+        email_otp=settings.email_otp_enabled,
+        dev_bypass=False,
+        oidc=oidc_cfg,
+    )
+
+
+def require_oidc() -> None:
+    if not settings.oidc_enabled:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "single sign-on is not configured")
+
+
+@router.post("/oidc", response_model=TokenResponse, dependencies=[Depends(require_oidc)])
+async def oidc_auth(body: OIDCAuthRequest, db: AsyncSession = Depends(get_db)):
+    """Finish an OIDC authorization-code + PKCE flow started from /auth/config."""
+    try:
+        ident = await oidc.sign_in(body.code, body.code_verifier)
+    except oidc.OIDCConfigError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except oidc.OIDCAuthError as exc:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from exc
+    if not _email_allowed(ident.email):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "this email domain is not permitted")
+
+    # Serialize sign-ins for one email so two concurrent first sign-ins cannot both create
+    # or both link (the lock is held until this request's transaction commits).
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:email))"), {"email": ident.email})
+    user = (
+        await db.execute(select(User).where(User.oidc_sub == ident.subject))
+    ).scalar_one_or_none()
+    if user is None:
+        # First SSO sign-in for someone who already used an email code: link, don't duplicate.
+        by_email = await db.execute(select(User).where(User.email == ident.email))
+        user = by_email.scalar_one_or_none()
+        if user is not None and user.oidc_sub is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "this email is already linked to another SSO identity"
+            )
+    if user is None:
+        user = User(
+            email=ident.email,
+            oidc_sub=ident.subject,
+            full_name=ident.name or ident.email.split("@")[0],
+            role=await _new_user_role(db),
+        )
+        db.add(user)
+        await db.flush()
+    else:
+        user.oidc_sub = ident.subject
+        if ident.name and not user.full_name:
+            user.full_name = ident.name
+    return await issue_tokens(db, user, body.device_id)
+
+
+def require_email_otp() -> None:
+    """The email one-time-code routes do not exist on a deployment that turned them off."""
+    if not settings.email_otp_enabled:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "email sign-in is disabled")
 
 
 async def issue_tokens(db: AsyncSession, user: User, device_id: str | None) -> TokenResponse:
@@ -64,7 +147,9 @@ async def _new_user_role(db: AsyncSession) -> str:
     return "owner" if count == 0 else "member"
 
 
-@router.post("/email/start", response_model=EmailStartResponse)
+@router.post(
+    "/email/start", response_model=EmailStartResponse, dependencies=[Depends(require_email_otp)]
+)
 async def email_start(body: EmailStartRequest, db: AsyncSession = Depends(get_db)):
     if not _email_allowed(str(body.email)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "this email domain is not permitted")
@@ -106,7 +191,9 @@ async def email_start(body: EmailStartRequest, db: AsyncSession = Depends(get_db
     return EmailStartResponse(auth_request_id=req.id)
 
 
-@router.post("/email/verify", response_model=TokenResponse)
+@router.post(
+    "/email/verify", response_model=TokenResponse, dependencies=[Depends(require_email_otp)]
+)
 async def email_verify(body: EmailVerifyRequest, db: AsyncSession = Depends(get_db)):
     # Lock the row so concurrent verify attempts serialize and the attempt cap can't be
     # raced past (each parallel guess would otherwise read the same stale `attempts`).
