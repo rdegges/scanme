@@ -2,7 +2,7 @@ import ScanmeKit
 import SwiftData
 import SwiftUI
 
-/// Event home for the booth (ELEVATION_PLAN Wave 5.5): action-first. A rep opening an event wants
+/// Event home for the booth: action-first. A rep opening an event wants
 /// two things — capture the next lead, and see how they're doing — not timezone/config. So the big
 /// **Scan** CTA and a live local stat strip lead; the join code, dates, and configured fields are
 /// demoted into a collapsed "Event details". The stat strip reads the on-device store (`@Query`), so

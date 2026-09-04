@@ -17,13 +17,13 @@ def _lead_body(**over):
 
 
 async def test_only_capturer_or_admin_can_edit_lead(client):
-    owner = await otp_login(client, "owner@snyk.io")  # first user -> owner
+    owner = await otp_login(client, "owner@example.com")  # first user -> owner
     owner_token = owner["access_token"]
     event = await create_event(client, owner_token)
 
     # B (the capturer) and C (a bystander) are members by bootstrap.
-    b = await otp_login(client, "b@snyk.io")
-    c = await otp_login(client, "c@snyk.io")
+    b = await otp_login(client, "b@example.com")
+    c = await otp_login(client, "c@example.com")
 
     body = _lead_body()
     r = await client.post(

@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     # client shows it without baking it into the app build.
     organization_name: str = "My Organization"
 
-    # Who may sign in. Comma-separated email domains (e.g. "snyk.io,acme.com"); empty = open
+    # Who may sign in. Comma-separated email domains (e.g. "acme.com,acme.co.uk"); empty = open
     # (anyone who can receive the OTP can sign in). SET THIS for any internet-reachable deploy —
     # otherwise sign-in grants access to the company's lead data.
     allowed_email_domains: str = ""

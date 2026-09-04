@@ -6,7 +6,7 @@ from tests.helpers import auth, create_event, otp_login
 
 
 async def _setup(client):
-    owner = await otp_login(client, "owner@snyk.io")
+    owner = await otp_login(client, "owner@example.com")
     token = owner["access_token"]
     me = (await client.get("/v1/me", headers=auth(token))).json()
     event = await create_event(client, token)

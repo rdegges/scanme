@@ -63,9 +63,9 @@ async def _control_set(client):
                      B3 emailless name+company (scorable, no notes/hot/custom).
     Owner (1 lead):  O1 email+notes.
     """
-    owner = (await otp_login(client, "owner@snyk.io"))["access_token"]  # first user -> owner
-    alice = (await otp_login(client, "alice@snyk.io"))["access_token"]
-    bob = (await otp_login(client, "bob@snyk.io"))["access_token"]
+    owner = (await otp_login(client, "owner@example.com"))["access_token"]  # first user -> owner
+    alice = (await otp_login(client, "alice@example.com"))["access_token"]
+    bob = (await otp_login(client, "bob@example.com"))["access_token"]
     owner_id, alice_id, bob_id = (
         await _me_id(client, owner),
         await _me_id(client, alice),
@@ -161,7 +161,7 @@ async def test_personal_stats_today_is_event_local_and_by_capture_day(client, db
     from app.core import stats
     from app.models import Event
 
-    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    token = (await otp_login(client, "rep@example.com"))["access_token"]
     uid = uuid.UUID(await _me_id(client, token))
     event = await create_event(client, token)
     eid = event["id"]
@@ -220,9 +220,9 @@ async def test_leaderboard_ranks_categories_and_my_rank(client):
 async def test_rank_ties_share_rank_and_skip(client):
     """RANK() semantics: an exact tie (same score AND same notes) shares a rank, and the
     next distinct score skips the consumed rank slots."""
-    owner = (await otp_login(client, "owner@snyk.io"))["access_token"]
-    p = (await otp_login(client, "p@snyk.io"))["access_token"]
-    q = (await otp_login(client, "q@snyk.io"))["access_token"]
+    owner = (await otp_login(client, "owner@example.com"))["access_token"]
+    p = (await otp_login(client, "p@example.com"))["access_token"]
+    q = (await otp_login(client, "q@example.com"))["access_token"]
     pid, qid, oid = await _me_id(client, p), await _me_id(client, q), await _me_id(client, owner)
     eid = (await create_event(client, owner))["id"]
     ts = "2026-05-04T10:00:00-07:00"
@@ -242,9 +242,9 @@ async def test_rank_ties_share_rank_and_skip(client):
 async def test_notes_break_score_ties(client):
     """Equal score, different notes: the rep with more notes ranks higher (notes is the
     tiebreak in `ORDER BY score DESC, leads_with_notes DESC`)."""
-    owner = (await otp_login(client, "owner@snyk.io"))["access_token"]
-    hi = (await otp_login(client, "hi@snyk.io"))["access_token"]
-    lo = (await otp_login(client, "lo@snyk.io"))["access_token"]
+    owner = (await otp_login(client, "owner@example.com"))["access_token"]
+    hi = (await otp_login(client, "hi@example.com"))["access_token"]
+    lo = (await otp_login(client, "lo@example.com"))["access_token"]
     hi_id, lo_id = await _me_id(client, hi), await _me_id(client, lo)
     eid = (await create_event(client, owner))["id"]
     ts = "2026-05-04T10:00:00-07:00"
@@ -265,7 +265,7 @@ async def test_notes_break_score_ties(client):
 async def test_custom_field_emptiness_for_jsonb_values(client):
     """leads_with_custom_fields counts a lead iff it has a non-empty JSONB custom value.
     Empty = null / "" / [] / {} (and absent). Deliberate 0 / false DO count."""
-    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    token = (await otp_login(client, "rep@example.com"))["access_token"]
     uid = await _me_id(client, token)
     eid = (await create_event(client, token))["id"]
     field = await _add_field(client, token, eid)
@@ -298,7 +298,7 @@ async def test_custom_field_emptiness_for_jsonb_values(client):
 async def test_unknown_custom_field_id_is_rejected(client):
     """A rep can't attach a bogus custom field_id to earn the leaderboard custom term —
     ingest and patch both 422, and the failed ingest rolls back (no orphan lead)."""
-    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    token = (await otp_login(client, "rep@example.com"))["access_token"]
     eid = (await create_event(client, token))["id"]
     bogus = [{"field_id": str(uuid.uuid4()), "key": "campaign", "value": "Q3"}]
 
@@ -321,7 +321,7 @@ async def test_unknown_custom_field_id_is_rejected(client):
 
 async def test_whitespace_only_notes_do_not_count(client):
     """A whitespace-only note ("  ") isn't real context — it must not earn the notes score term."""
-    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    token = (await otp_login(client, "rep@example.com"))["access_token"]
     uid = await _me_id(client, token)
     eid = (await create_event(client, token))["id"]
     ts = "2026-05-04T10:00:00-07:00"
@@ -341,7 +341,7 @@ async def test_duplicate_dedup_state_excluded_from_rollup(client, db_session):
     """A dedup_state='duplicate' lead is excluded from stats and score (only 'primary' counts)."""
     from app.models import Lead
 
-    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    token = (await otp_login(client, "rep@example.com"))["access_token"]
     uid = uuid.UUID(await _me_id(client, token))
     eid = (await create_event(client, token))["id"]
     # One real primary lead with a note.
@@ -364,7 +364,7 @@ async def test_duplicate_dedup_state_excluded_from_rollup(client, db_session):
 async def test_leaderboard_toggle_off_disables_board_but_not_stats(client, db_session):
     from app.models import Event
 
-    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    token = (await otp_login(client, "rep@example.com"))["access_token"]
     eid = (await create_event(client, token))["id"]
     await _post_lead(client, token, eid, captured_at="2026-05-04T10:00:00-07:00", email="x@ex.com")
 
@@ -382,7 +382,7 @@ async def test_leaderboard_toggle_off_disables_board_but_not_stats(client, db_se
 
 
 async def test_empty_event_stats_and_leaderboard(client):
-    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    token = (await otp_login(client, "rep@example.com"))["access_token"]
     eid = (await create_event(client, token))["id"]
 
     s = (await client.get(f"/v1/events/{eid}/stats", headers=auth(token))).json()
@@ -407,6 +407,6 @@ async def test_stats_endpoints_require_auth(client, path):
 
 @pytest.mark.parametrize("path", ["stats", "stats/me", "leaderboard"])
 async def test_stats_unknown_event_is_404(client, path):
-    token = (await otp_login(client, "rep@snyk.io"))["access_token"]
+    token = (await otp_login(client, "rep@example.com"))["access_token"]
     r = await client.get(f"/v1/events/{uuid.uuid4()}/{path}", headers=auth(token))
     assert r.status_code == 404

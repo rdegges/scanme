@@ -51,7 +51,7 @@ public actor FakeAPI: ScanmeAPI {
     /// The seeded session the app installs in UI-test mode (auth bypassed). Nonisolated so the
     /// app's synchronous init can read it without awaiting the actor (uses only immutable lets).
     public nonisolated func seededMe() -> MeResponse {
-        MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: "owner", orgName: "Snyk QA")
+        MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: "owner", orgName: "QA Org")
     }
 
     public func me() async throws -> MeResponse { seededMe() }

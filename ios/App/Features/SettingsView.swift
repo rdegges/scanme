@@ -1,7 +1,7 @@
 import ScanmeKit
 import SwiftUI
 
-/// Account + deployment settings (ELEVATION_PLAN Wave 5). The load-bearing piece for a self-hosted
+/// Account + deployment settings. The load-bearing piece for a self-hosted
 /// OSS tool is the **server URL** — before this there was no in-app way to point the app at your own
 /// backend. Also the home for account info, sign-out, and about.
 struct SettingsView: View {

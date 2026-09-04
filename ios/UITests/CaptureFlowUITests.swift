@@ -73,7 +73,7 @@ final class CaptureFlowUITests: XCTestCase {
         // below. Email/normalization stay covered by the ScanmeKit unit checks + backend pytest.
         type(into: "capture.firstName", "Ada")
         type(into: "capture.lastName", "Lovelace")
-        type(into: "capture.company", "Snyk")
+        type(into: "capture.company", "Analytical Engines")
 
         // Tapping the hot toggle both flags the lead and resigns the keyboard so the
         // bottom save bar is unobstructed. It sits below the fold with the keyboard up, so

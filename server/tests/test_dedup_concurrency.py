@@ -15,7 +15,7 @@ from tests.helpers import auth, create_event, otp_login
 
 
 async def test_duplicate_insert_is_skipped_via_on_conflict(client):
-    owner = await otp_login(client, "owner@snyk.io")  # first user -> owner
+    owner = await otp_login(client, "owner@example.com")  # first user -> owner
     token = owner["access_token"]
     user_id = (await client.get("/v1/me", headers=auth(token))).json()["id"]
     event = await create_event(client, token)

@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import ScanmeKit
 
-/// Per-instance backend URL. Snyk's App Store build bakes one in; an OSS/self-host build
+/// Per-instance backend URL. A company's App Store build bakes one in; an OSS/self-host build
 /// lets the user enter their server URL on first run (BUILD_PLAN §6.3). Stored in UserDefaults.
 enum BackendConfig {
     private static let key = "scanme.backendURL"

@@ -4,14 +4,14 @@ from tests.helpers import auth, otp_login
 
 
 async def test_otp_login_and_me(client):
-    tokens = await otp_login(client, "rep@snyk.io")
+    tokens = await otp_login(client, "rep@example.com")
     assert tokens["token_type"] == "bearer"
     assert tokens["access_token"] and tokens["refresh_token"]
 
     r = await client.get("/v1/me", headers=auth(tokens["access_token"]))
     assert r.status_code == 200
     body = r.json()
-    assert body["email"] == "rep@snyk.io"
+    assert body["email"] == "rep@example.com"
     assert body["role"] == "owner"  # first user to authenticate owns the deployment
     assert body["org_name"] == "My Organization"  # the configured single-tenant default
 
@@ -20,10 +20,10 @@ async def test_email_domain_allowlist(client, monkeypatch):
     """With an allowlist set, only the company's domain(s) may start sign-in."""
     from app.config import settings
 
-    monkeypatch.setattr(settings, "allowed_email_domains", "snyk.io, acme.com")
+    monkeypatch.setattr(settings, "allowed_email_domains", "example.com, acme.com")
     bad = await client.post("/v1/auth/email/start", json={"email": "intruder@evil.com"})
     assert bad.status_code == 403  # no OTP sent to a disallowed domain
-    good = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    good = await client.post("/v1/auth/email/start", json={"email": "rep@example.com"})
     assert good.status_code == 200
 
 
@@ -38,8 +38,8 @@ async def test_production_empty_allowlist_refuses_signin(client, monkeypatch):
     assert r.status_code == 503, r.text
 
     # With a domain configured, production sign-in works again.
-    monkeypatch.setattr(settings, "allowed_email_domains", "snyk.io")
-    ok = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    monkeypatch.setattr(settings, "allowed_email_domains", "example.com")
+    ok = await client.post("/v1/auth/email/start", json={"email": "rep@example.com"})
     assert ok.status_code == 200, ok.text
 
 
@@ -55,9 +55,9 @@ async def test_dev_empty_allowlist_stays_open(client, monkeypatch):
 
 async def test_otp_resend_is_throttled(client):
     """B7: a second OTP request for the same email before the resend interval is rejected."""
-    r1 = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    r1 = await client.post("/v1/auth/email/start", json={"email": "rep@example.com"})
     assert r1.status_code == 200
-    r2 = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    r2 = await client.post("/v1/auth/email/start", json={"email": "rep@example.com"})
     assert r2.status_code == 429, r2.text
 
 
@@ -69,8 +69,8 @@ async def test_consumed_auth_requests_are_purged(client):
     from app.database import SessionLocal
     from app.models import AuthRequest
 
-    await otp_login(client, "rep@snyk.io")  # creates then consumes one row
-    r = await client.post("/v1/auth/email/start", json={"email": "rep@snyk.io"})
+    await otp_login(client, "rep@example.com")  # creates then consumes one row
+    r = await client.post("/v1/auth/email/start", json={"email": "rep@example.com"})
     assert r.status_code == 200, r.text  # consumed row doesn't count toward the throttle
 
     async with SessionLocal() as s:
@@ -78,14 +78,14 @@ async def test_consumed_auth_requests_are_purged(client):
             await s.execute(
                 select(func.count())
                 .select_from(AuthRequest)
-                .where(AuthRequest.email == "rep@snyk.io")
+                .where(AuthRequest.email == "rep@example.com")
             )
         ).scalar_one()
     assert n == 1  # the consumed row was purged; only the fresh unconsumed one remains
 
 
 async def test_bad_otp_rejected(client):
-    r = await client.post("/v1/auth/email/start", json={"email": "x@snyk.io"})
+    r = await client.post("/v1/auth/email/start", json={"email": "x@example.com"})
     auth_request_id = r.json()["auth_request_id"]
     r = await client.post(
         "/v1/auth/email/verify", json={"auth_request_id": auth_request_id, "code": "000000"}
@@ -99,7 +99,7 @@ async def test_me_requires_auth(client):
 
 
 async def test_refresh_returns_new_tokens(client):
-    tokens = await otp_login(client, "rep2@snyk.io")
+    tokens = await otp_login(client, "rep2@example.com")
     r = await client.post("/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
     assert r.status_code == 200, r.text
     new = r.json()
@@ -108,7 +108,7 @@ async def test_refresh_returns_new_tokens(client):
 
 async def test_refresh_reuse_does_not_mutually_invalidate(client):
     """Stable refresh tokens: repeated/concurrent refresh never invalidates (offline flush)."""
-    tokens = await otp_login(client, "rep3@snyk.io")
+    tokens = await otp_login(client, "rep3@example.com")
     rt = tokens["refresh_token"]
     first = await client.post("/v1/auth/refresh", json={"refresh_token": rt})
     second = await client.post("/v1/auth/refresh", json={"refresh_token": rt})

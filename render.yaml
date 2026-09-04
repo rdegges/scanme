@@ -4,8 +4,8 @@
 # + a bundled MinIO object store, so the presigned-upload path works with no
 # out-of-band storage setup. Supply the `sync: false` secrets at deploy time.
 #
-# Snyk's hosted instance repoints the S3_* vars at Cloudflare R2 and drops the
-# MinIO service (the iOS client + presigned-PUT path stay identical).
+# A hosted instance can repoint the S3_* vars at any S3-compatible store (AWS S3, R2)
+# and drop the MinIO service (the iOS client + presigned-PUT path stay identical).
 #
 # NOTE (M1): a Render private service is not publicly reachable, so presigned PUT
 # URLs that target the bundled MinIO need MinIO exposed as a public web service
@@ -95,7 +95,7 @@ services:
     ipAllowList: []          # internal only
     maxmemoryPolicy: noeviction
 
-  # Bundled S3-compatible object store. Self-host default; omit on Snyk's hosted
+  # Bundled S3-compatible object store. Self-host default; omit on a hosted
   # instance (use Cloudflare R2 by repointing S3_* above).
   - type: pserv
     name: scanme-minio

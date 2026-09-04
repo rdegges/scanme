@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Reusable, brand-consistent building blocks (ELEVATION_PLAN Wave 3). Screens compose these instead
+// Reusable, brand-consistent building blocks. Screens compose these instead
 // of restyling ad hoc, so the app reads as one system in both light and dark.
 
 // MARK: - Buttons

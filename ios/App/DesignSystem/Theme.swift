@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// scanme design system (BUILD_PLAN §17 / ELEVATION_PLAN Wave 3).
+/// scanme design system (BUILD_PLAN §17).
 ///
 /// One file, semantic tokens, real light+dark. OSS adopters rebrand by editing the values here —
 /// no asset catalog to regenerate. Colors are defined as dynamic providers so every screen gets

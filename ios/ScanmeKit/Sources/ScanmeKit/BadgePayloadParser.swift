@@ -1,6 +1,6 @@
 import Foundation
 
-/// Structured contact parsed from a scanned badge/QR/barcode payload (ELEVATION_PLAN Wave 2).
+/// Structured contact parsed from a scanned badge/QR/barcode payload.
 /// Conference badges most often encode either a contact card (vCard/MECARD — common on business
 /// cards and smaller-show QR badges) or an opaque attendee id; this pulls out what's usable and
 /// preserves the raw payload either way for later reconciliation.

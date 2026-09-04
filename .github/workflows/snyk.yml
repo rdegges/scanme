@@ -1,7 +1,7 @@
 name: Security (Snyk)
 
 # Snyk Open Source (dependency vulns) + Snyk Code (SAST) on every PR, and `snyk monitor`
-# on main (BUILD_PLAN §25 / M4). Dogfooding Snyk on a Snyk OSS project.
+# on main (BUILD_PLAN §25 / M4).
 #
 # Requires a SNYK_TOKEN repo secret. Until it's set, every step is skipped and the job is
 # green — so this never blocks the build. Add the token in Settings → Secrets and variables →

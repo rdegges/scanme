@@ -15,7 +15,7 @@ from tests.helpers import auth, create_event, otp_login
 
 
 async def _setup(client):
-    owner = await otp_login(client, "owner@snyk.io")  # first user -> owner
+    owner = await otp_login(client, "owner@example.com")  # first user -> owner
     token = owner["access_token"]
     return token, (await create_event(client, token))["id"]
 
@@ -298,7 +298,7 @@ async def test_no_provider_degrades_to_needs_review(client, monkeypatch):
     assert poll["extraction_state"] == "needs_review"
     assert poll["job_state"] == "failed"
     assert poll["error"] == "extraction_provider_unavailable"
-    # ELEVATION_PLAN C1: a missing key is a config error, not a terminal extraction — KEEP the
+    # A missing key is a config error, not a terminal extraction — KEEP the
     # image (job state 'failed' is re-claimable) so extraction completes once a key is added.
     # Purging here would silently destroy the only copy of the capture.
     assert deleted == []

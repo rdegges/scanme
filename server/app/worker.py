@@ -119,7 +119,7 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
         # No AI configured (self-host without a key, or the key wasn't wired into the worker):
         # route the lead to manual review but KEEP the image and leave the job re-runnable
         # (state 'failed' is re-claimable) so extraction can complete once a key is configured.
-        # Purging here would silently destroy the only copy of the capture (ELEVATION_PLAN C1).
+        # Purging here would silently destroy the only copy of the capture.
         await _finalize(job_id, lead_id, lead_state="needs_review",
                         job_state="failed", error="extraction_provider_unavailable")
         return "needs_review"

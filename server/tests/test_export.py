@@ -42,7 +42,7 @@ async def _post_lead(client, token, event_id, **fields):
 
 async def _corpus(client):
     """Three primary leads: two with email (exportable to CSV) + one emailless (JSON-only)."""
-    token = (await otp_login(client, "owner@snyk.io"))["access_token"]
+    token = (await otp_login(client, "owner@example.com"))["access_token"]
     eid = (await create_event(client, token))["id"]  # default consent_basis legitimate_interest
     field = await _add_field(client, token, eid)
     cv = [{"field_id": field["id"], "key": field["key"], "value": "RSAC"}]
@@ -105,7 +105,7 @@ async def test_conference_notes_folds_notes_linkedin_custom_and_hot(client):
 
 
 async def test_list_upload_opt_in_blank_when_consent_basis_none(client):
-    token = (await otp_login(client, "owner@snyk.io"))["access_token"]
+    token = (await otp_login(client, "owner@example.com"))["access_token"]
     r = await client.post("/v1/events", json={
         "name": "No-Consent Booth", "timezone": "America/Los_Angeles",
         "starts_at": "2026-05-04T09:00:00-07:00", "consent_basis": "none",
@@ -120,7 +120,7 @@ async def test_list_upload_opt_in_blank_when_consent_basis_none(client):
 
 
 async def test_csv_quotes_embedded_commas_and_quotes(client):
-    token = (await otp_login(client, "owner@snyk.io"))["access_token"]
+    token = (await otp_login(client, "owner@example.com"))["access_token"]
     eid = (await create_event(client, token))["id"]
     await _post_lead(client, token, eid, email="q@ex.com", first_name="Quote",
                      last_name="Test", company='Acme, "The Best", Inc.',
@@ -182,7 +182,7 @@ async def test_format_defaults_to_csv_and_rejects_unknown(client):
 async def test_csv_neutralizes_formula_injection(client):
     """OCR'd attendee text can start with =,+,-,@; the CSV must neutralize it so a downloaded
     file doesn't execute formulas when opened in Excel/Sheets."""
-    token = (await otp_login(client, "owner@snyk.io"))["access_token"]
+    token = (await otp_login(client, "owner@example.com"))["access_token"]
     eid = (await create_event(client, token))["id"]
     await _post_lead(client, token, eid, email="evil@x.com", first_name="=cmd('calc')",
                      last_name="Doe", company="+2+5")
@@ -194,9 +194,9 @@ async def test_csv_neutralizes_formula_injection(client):
 
 async def test_export_forbidden_for_non_owner(client):
     """Bulk PII export is the event owner's handoff action — a plain member is forbidden (§19)."""
-    owner = (await otp_login(client, "owner@snyk.io"))["access_token"]  # first user -> owner
+    owner = (await otp_login(client, "owner@example.com"))["access_token"]  # first user -> owner
     eid = (await create_event(client, owner))["id"]
-    member = (await otp_login(client, "member@snyk.io"))["access_token"]  # later user -> member
+    member = (await otp_login(client, "member@example.com"))["access_token"]  # later user -> member
     r = await client.get(f"/v1/events/{eid}/export", headers=auth(member))
     assert r.status_code == 403
 
@@ -204,6 +204,6 @@ async def test_export_forbidden_for_non_owner(client):
 async def test_export_requires_auth_and_event_exists(client):
     r = await client.get(f"/v1/events/{uuid.uuid4()}/export")
     assert r.status_code in (401, 403)
-    token = (await otp_login(client, "owner@snyk.io"))["access_token"]
+    token = (await otp_login(client, "owner@example.com"))["access_token"]
     r = await client.get(f"/v1/events/{uuid.uuid4()}/export", headers=auth(token))
     assert r.status_code == 404

@@ -42,7 +42,7 @@ _CUSTOM_FIELDS = [
         "key": "product_interest",
         "label": "Product interest",
         "field_type": "single_select",
-        "options": ["Code", "Open Source", "Container", "IaC", "Not sure yet"],
+        "options": ["Platform", "Integrations", "Pricing", "Support", "Not sure yet"],
         "sort_order": 0,
     },
 ]

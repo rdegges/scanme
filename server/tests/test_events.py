@@ -3,7 +3,7 @@ from tests.helpers import auth, create_event, otp_login
 
 async def test_create_event_custom_field_and_join(client):
     # First user owns the deployment and can create events.
-    owner = await otp_login(client, "owner@snyk.io")
+    owner = await otp_login(client, "owner@example.com")
     owner_token = owner["access_token"]
     me = (await client.get("/v1/me", headers=auth(owner_token))).json()
     assert me["role"] == "owner"
@@ -25,7 +25,7 @@ async def test_create_event_custom_field_and_join(client):
     assert [f["key"] for f in r.json()["custom_fields"]] == ["campaign_name"]
 
     # A second user (a member by bootstrap) signs in and joins the event.
-    rep = await otp_login(client, "rep@snyk.io")
+    rep = await otp_login(client, "rep@example.com")
     rep_me = (await client.get("/v1/me", headers=auth(rep["access_token"]))).json()
     assert rep_me["role"] == "member"
 
@@ -39,7 +39,7 @@ async def test_create_event_custom_field_and_join(client):
 
 
 async def test_member_cannot_create_event(client):
-    await otp_login(client, "owner2@snyk.io")  # first user -> owner
+    await otp_login(client, "owner2@example.com")  # first user -> owner
     member = await otp_login(client, "lowly@acme.io")  # second user -> member
     r = await client.post(
         "/v1/events",
@@ -50,7 +50,7 @@ async def test_member_cannot_create_event(client):
 
 
 async def test_invalid_timezone_rejected(client):
-    owner = await otp_login(client, "owner3@snyk.io")
+    owner = await otp_login(client, "owner3@example.com")
     r = await client.post(
         "/v1/events",
         json={"name": "X", "timezone": "Mars/Olympus", "starts_at": "2026-05-04T09:00:00Z"},

@@ -239,7 +239,7 @@ func badgeParserChecks() {
     // mailto / tel / plain email / opaque
     c.eq(BadgePayloadParser.parse("mailto:Jane@Corp.COM?subject=hi").email, "jane@corp.com", "mailto lowercased")
     c.eq(BadgePayloadParser.parse("tel:+1 555 0000").phone, "+1 555 0000", "tel")
-    c.eq(BadgePayloadParser.parse("dev@snyk.io").symbology, "email", "bare email detected")
+    c.eq(BadgePayloadParser.parse("dev@example.com").symbology, "email", "bare email detected")
     let opaque = BadgePayloadParser.parse("ATT-9F3E-2213")
     c.eq(opaque.symbology, "text", "opaque id -> text")
     c.ok(!opaque.isActionable, "opaque id is not actionable")

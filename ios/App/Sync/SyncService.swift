@@ -6,7 +6,7 @@ import SwiftData
 /// Drains the offline lead queue to the backend (BUILD_PLAN §11). Every send carries the record's
 /// `clientUUID` as the Idempotency-Key, so retries are safe.
 ///
-/// Hardened against the ways a booth lead gets lost or stranded (ELEVATION_PLAN Wave 1 / red-team):
+/// Hardened against the ways a booth lead gets lost or stranded (red-team findings):
 /// - Retryable failures back off (`nextAttemptAt`) so a burst of pull-to-refresh / foreground cycles
 ///   can't burn the 12-attempt budget in seconds; non-retryable 4xx are marked terminal and skipped
 ///   by auto-sync (the rep retries manually) instead of looping to the attempt cliff (I1).

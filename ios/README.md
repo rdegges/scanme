@@ -1,59 +1,60 @@
 # scanme — iOS app
 
-The iOS client (M0 Foundations slice of [docs/BUILD_PLAN.md](../docs/BUILD_PLAN.md)).
+The iOS client: a SwiftUI app on top of `ScanmeKit`, a Foundation-only Swift package that holds
+the API client, the offline sync-queue state machine, normalization, and the token-store protocol.
 
 ## Layout
 
 ```
 ios/
-├── project.yml          # XcodeGen project definition (generates Scanme.xcodeproj)
-├── ScanmeKit/           # Swift package: platform-agnostic core (VERIFIED — see below)
-│   └── Sources/ScanmeKit/   API client, offline sync-queue state machine, normalization, token store
-└── App/                 # SwiftUI app target (consumes ScanmeKit)
-    ├── ScanmeApp.swift          @main, root routing (sign in → org → events)
-    ├── AppEnvironment.swift      object graph: APIClient, Session, Keychain, backend URL
-    ├── Auth/                     Keychain token store, Sign in with Apple + email OTP
-    ├── DesignSystem/             semantic design tokens + Liquid Glass helpers (§17)
-    ├── Persistence/              SwiftData LeadRecord (offline source of truth)
-    ├── Sync/                     SyncService (drains the queue with idempotent retries)
-    └── Features/                 OrgSetup, Events, EventDetail, Capture, LeadList screens
+├── project.yml          # XcodeGen project definition (generates Scanme.xcodeproj, git-ignored)
+├── ScanmeKit/           # Swift package: platform-agnostic core + ScanmeKitChecks (its test runner)
+├── App/                 # SwiftUI app target (consumes ScanmeKit)
+│   ├── ScanmeApp.swift          @main, root routing (sign in → events)
+│   ├── AppEnvironment.swift      object graph: APIClient, Session, Keychain, backend URL
+│   ├── Auth/                     Keychain token store, email OTP + Sign in with Apple screens
+│   ├── Capture/                  CaptureSource protocol + camera and sample-image sources
+│   ├── DesignSystem/             Theme (light/dark tokens), Components, Haptics
+│   ├── Persistence/              SwiftData LeadRecord (offline source of truth)
+│   ├── Sync/                     SyncService (drains the queue with idempotent retries)
+│   └── Features/                 Events, EventDetail, BadgeCapture, Capture (manual), LeadList,
+│                                 LeadDetail, EventStats, Settings
+└── UITests/             # XCUITests: capture flow, accessibility audit, screenshot tour
 ```
 
 ## Build
 
-Requires **full Xcode** (the iOS SDK + a Simulator). XcodeGen builds the project:
+Requires **Xcode 26** with an iOS 26 Simulator. XcodeGen builds the project:
 
 ```sh
 brew install xcodegen          # one-time
 cd ios
-xcodegen generate              # writes Scanme.xcodeproj (gitignored)
-open Scanme.xcodeproj          # build/run on an iOS 18+ Simulator or device
+xcodegen generate              # writes Scanme.xcodeproj
+open Scanme.xcodeproj          # run on an iOS 18+ Simulator or device
 ```
 
-Deployment target is **iOS 18** (built against the iOS 26 SDK → Liquid Glass on 26, material
-fallbacks on 18–25). Sign in with Apple needs a real signing team + the App ID capability.
+The deployment target is **iOS 18**, built against the iOS 26 SDK. Sign in with Apple needs a paid
+signing team; email OTP works without one.
 
-Point the app at a backend by editing `BackendConfig.default` (defaults to
-`http://localhost:8000` — run the `server/` Docker stack), or wire the first-run server-URL
-prompt for self-host builds (BUILD_PLAN §6.3).
+The app talks to `http://localhost:8000` by default (the Simulator reaches the host). Tap the gear on
+the sign-in screen to point a build at another server. See [docs/QUICKSTART.md](../docs/QUICKSTART.md)
+for the full local loop.
 
-## Verifying the core
+## Tests
 
-`ScanmeKit` is Foundation-only, so it builds and tests with the plain Swift toolchain (no
-Xcode needed) — and so does CI:
+`ScanmeKit` builds and tests with the plain Swift toolchain, so it runs anywhere:
 
 ```sh
 cd ios/ScanmeKit
-swift build
-swift run ScanmeKitChecks      # → "35 passed, 0 failed"
+swift run ScanmeKitChecks      # -> "N passed, 0 failed"
 ```
 
-(Tests are a self-contained executable rather than XCTest, since XCTest/swift-testing require
-Xcode; this also lets CI verify the core on any machine.)
+The UI tests run in the Simulator with a fake API (no backend needed):
 
-## Status
+```sh
+cd ios && xcodegen generate
+xcodebuild test -project Scanme.xcodeproj -scheme Scanme \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' CODE_SIGNING_ALLOWED=NO
+```
 
-- ✅ `ScanmeKit` core: built + verified (35 checks).
-- 🚧 App target: scaffolded against the verified core and generates a valid Xcode project, but
-  has **not** been compiled/run here (this environment has Command Line Tools only, not Xcode).
-  Expect a short compile-fix pass on first open in Xcode, then on-device QA via the iOS QA flow.
+CI runs both on every pull request that touches `ios/`.
