@@ -211,6 +211,15 @@ public final class APIClient: Sendable {
         }
     }
 
+    // MARK: - Team
+    public func listUsers() async throws -> [UserOut] {
+        try await get("v1/users", as: [UserOut].self)
+    }
+
+    public func patchUser(_ id: UUID, _ patch: UserPatch) async throws -> UserOut {
+        try await send(.patch, "v1/users/\(id.uuidString)", body: patch, as: UserOut.self)
+    }
+
     // MARK: - Leads
     public func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {
         try await send(

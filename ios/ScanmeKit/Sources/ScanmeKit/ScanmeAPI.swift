@@ -20,6 +20,8 @@ public protocol ScanmeAPI: Sendable {
     func addCustomField(eventId: UUID, field: CustomFieldCreate) async throws -> CustomFieldOut
     func patchEvent(_ id: UUID, _ patch: EventPatch) async throws -> EventOut
     func deleteCustomField(eventId: UUID, fieldId: UUID) async throws
+    func listUsers() async throws -> [UserOut]
+    func patchUser(_ id: UUID, _ patch: UserPatch) async throws -> UserOut
     func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut
     func listLeads(eventId: UUID) async throws -> LeadListResponse
     func lead(_ id: UUID) async throws -> LeadOut
@@ -38,8 +40,11 @@ extension APIClient: ScanmeAPI {}
 /// Lives in ScanmeKit so it can build DTOs via their internal initializers.
 public actor FakeAPI: ScanmeAPI {
     public let userId = UUID()
-    /// The seeded account's role ("owner" by default; UITEST_ROLE=member exercises the member views).
-    private let role: String
+    /// The seeded account's role at launch ("owner" by default; UITEST_ROLE=member exercises the
+    /// member views). `currentRole` follows an ownership transfer.
+    private let initialRole: String
+    private var currentRole: String
+    private var users: [UserOut]
     private var events: [EventOut] = []
     private var customFieldsByEvent: [UUID: [CustomFieldOut]] = [:]
     private var leadsByEvent: [UUID: [LeadOut]] = [:]
@@ -80,7 +85,18 @@ public actor FakeAPI: ScanmeAPI {
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
-        self.role = role
+        self.initialRole = role
+        self.currentRole = role
+        users = [
+            UserOut(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: role, disabledAt: nil,
+                    createdAt: "2026-05-01T09:00:00Z"),
+            UserOut(id: Self.graceId, email: "grace@scanme.app", fullName: "Grace Hopper", role: "admin",
+                    disabledAt: nil, createdAt: "2026-05-01T09:05:00Z"),
+            UserOut(id: Self.alanId, email: "alan@scanme.app", fullName: "Alan Turing", role: "member",
+                    disabledAt: nil, createdAt: "2026-05-02T09:00:00Z"),
+            UserOut(id: UUID(), email: "dan@scanme.app", fullName: "Dan Former", role: "member",
+                    disabledAt: "2026-06-01T12:00:00Z", createdAt: "2026-05-03T09:00:00Z"),
+        ]
         self.authFault = authFault
         self.eventsOffline = eventsOffline
         self.ingestFails = ingestFails
@@ -101,6 +117,40 @@ public actor FakeAPI: ScanmeAPI {
         )
         onUnauthorized?(error)
         throw error
+    }
+
+    public func listUsers() async throws -> [UserOut] {
+        guard currentRole == "owner" || currentRole == "admin" else {
+            throw APIError(status: 403, message: "admins only")
+        }
+        return users
+    }
+
+    /// The server's rules, so the screen's confirmations and error paths behave as in production.
+    public func patchUser(_ id: UUID, _ patch: UserPatch) async throws -> UserOut {
+        guard let idx = users.firstIndex(where: { $0.id == id }) else {
+            throw APIError(status: 404, message: "user not found")
+        }
+        var target = users[idx]
+        if id == userId { throw APIError(status: 400, message: "you cannot change your own role or deactivate yourself") }
+        if target.role == "owner", currentRole != "owner" { throw APIError(status: 403, message: "only the owner can change the owner") }
+        if let role = patch.role {
+            if role == "owner" {
+                guard currentRole == "owner" else { throw APIError(status: 403, message: "only the owner can transfer ownership") }
+                guard !target.isDisabled else { throw APIError(status: 400, message: "cannot make a deactivated user the owner") }
+                if let me = users.firstIndex(where: { $0.id == userId }) { users[me] = users[me].with(role: "admin") }
+                currentRole = "admin"
+            } else if target.role == "owner" {
+                throw APIError(status: 400, message: "the owner cannot be demoted; transfer ownership to someone else first")
+            }
+            target = target.with(role: role)
+        }
+        if let disabled = patch.disabled {
+            if disabled, target.role == "owner" { throw APIError(status: 400, message: "the owner cannot be deactivated") }
+            target = target.with(disabledAt: disabled ? "2026-09-04T12:00:00Z" : nil)
+        }
+        users[idx] = target
+        return target
     }
 
     /// The other rep's lead for one event (fresh ids per event, like the real server would issue),
@@ -132,13 +182,15 @@ public actor FakeAPI: ScanmeAPI {
     /// The seeded session the app installs in UI-test mode (auth bypassed). Nonisolated so the
     /// app's synchronous init can read it without awaiting the actor (uses only immutable lets).
     public nonisolated func seededMe() -> MeResponse {
-        MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: role, orgName: "QA Org")
+        MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: initialRole, orgName: "QA Org")
     }
 
     public func me() async throws -> MeResponse {
         try checkAuth()
-        guard signedInAsOther else { return seededMe() }
-        return MeResponse(id: otherUserId, email: "other@scanme.app", fullName: "Other Rep", role: "member", orgName: "QA Org")
+        if signedInAsOther {
+            return MeResponse(id: otherUserId, email: "other@scanme.app", fullName: "Other Rep", role: "member", orgName: "QA Org")
+        }
+        return MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: currentRole, orgName: "QA Org")
     }
 
     public func authConfig() async throws -> AuthConfigResponse {
@@ -462,5 +514,15 @@ public actor FakeAPI: ScanmeAPI {
             myRank: 2, mostLeads: ranked, bestNotes: ranked, mostHot: ranked,
             computedAt: Self.computedAt
         )
+    }
+}
+
+private extension UserOut {
+    func with(role: String) -> UserOut {
+        UserOut(id: id, email: email, fullName: fullName, role: role, disabledAt: disabledAt, createdAt: createdAt)
+    }
+
+    func with(disabledAt: String?) -> UserOut {
+        UserOut(id: id, email: email, fullName: fullName, role: role, disabledAt: disabledAt, createdAt: createdAt)
     }
 }

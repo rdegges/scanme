@@ -469,6 +469,39 @@ do {
     c.ok(EventPatch().isEmpty && !EventPatch(name: "x").isEmpty, "an empty patch is detectable, so Save with no changes sends nothing")
 } catch { c.ok(false, "EventAdminRules threw: \(error)") }
 
+// MARK: - Team rules (mirror server/app/api/users.py)
+
+print("TeamRules")
+do {
+    let me = UUID(), other = UUID()
+    func user(_ id: UUID, _ role: String, disabled: Bool = false) -> UserOut {
+        UserOut(id: id, email: "x@example.com", fullName: nil, role: role, disabledAt: disabled ? "2026-01-01T00:00:00Z" : nil,
+                createdAt: "2026-01-01T00:00:00Z")
+    }
+    c.eq(TeamRules.actions(actorId: me, actorRole: "owner", target: user(me, "owner")), [], "nobody changes themselves")
+    c.eq(TeamRules.actions(actorId: me, actorRole: "member", target: user(other, "member")), [], "members manage nobody")
+    c.eq(TeamRules.actions(actorId: me, actorRole: "admin", target: user(other, "member")), [.makeAdmin, .deactivate],
+         "an admin promotes or deactivates a member, and cannot transfer ownership")
+    c.eq(TeamRules.actions(actorId: me, actorRole: "owner", target: user(other, "admin")), [.makeMember, .deactivate, .transferOwnership],
+         "the owner can demote, deactivate, or hand ownership to an admin")
+    c.eq(TeamRules.actions(actorId: me, actorRole: "admin", target: user(other, "owner")), [], "only the owner touches the owner, and never here")
+    c.eq(TeamRules.actions(actorId: me, actorRole: "owner", target: user(other, "member", disabled: true)), [.reactivate],
+         "a deactivated member can only be reactivated")
+    c.eq(TeamRules.actions(actorId: me, actorRole: "owner", target: user(other, "admin", disabled: true)), [.reactivate, .reactivateAsMember],
+         "a deactivated admin can come back as admin or, in one request, as member")
+    c.eq(TeamAction.reactivateAsMember.patch, UserPatch(role: "member", disabled: false), "reactivate-as-member is one atomic patch")
+    c.eq(TeamRules.actions(actorId: me, actorRole: "owner", target: user(other, "auditor")), [], "an unknown role gets no actions")
+    c.eq(TeamRules.roleTitle("auditor"), "Auditor", "an unknown role shows as itself, not as Member")
+    c.ok(Role.isAdmin("owner") && Role.isAdmin("admin") && !Role.isAdmin("member") && !Role.isAdmin(nil), "admins are owner and admin")
+    c.eq(TeamAction.transferOwnership.patch, UserPatch(role: "owner"), "transfer is a role change to owner")
+    c.eq(TeamAction.deactivate.patch, UserPatch(disabled: true), "deactivate flips the flag")
+    c.ok(TeamAction.deactivate.needsConfirmation && TeamAction.transferOwnership.needsConfirmation && !TeamAction.makeAdmin.needsConfirmation,
+         "access and ownership changes ask twice")
+    let enc = JSONEncoder(); enc.keyEncodingStrategy = .convertToSnakeCase
+    c.eq(String(decoding: try enc.encode(UserPatch(disabled: false)), as: UTF8.self), #"{"disabled":false}"#, "a user patch sends only what is set")
+    c.eq(user(other, "member").displayName, "x@example.com", "a teammate without a name shows their email")
+} catch { c.ok(false, "TeamRules threw: \(error)") }
+
 // MARK: - LeadReconciler (pull + reconcile rules)
 
 print("LeadReconciler")

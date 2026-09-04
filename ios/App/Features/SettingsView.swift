@@ -80,6 +80,15 @@ struct SettingsView: View {
                 LabeledContent("Organization", value: me.orgName)
                 LabeledContent("Signed in as", value: me.email)
                 LabeledContent("Role", value: me.role.capitalized)
+                    .accessibilityIdentifier("settings.role")
+                if Role.isAdmin(me.role) {
+                    NavigationLink {
+                        TeamView()
+                    } label: {
+                        Label("Team", systemImage: "person.2")
+                    }
+                    .accessibilityIdentifier("settings.team")
+                }
             }
         }
     }
