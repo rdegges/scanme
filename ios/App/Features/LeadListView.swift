@@ -59,7 +59,11 @@ struct LeadListView: View {
             }
         }
         .navigationTitle("Leads")
-        .refreshable { await sync.syncPending() }
+        .task { await sync.pullLeads(eventID: eventID) }
+        .refreshable {
+            await sync.syncPending()
+            await sync.pullLeads(eventID: eventID)
+        }
     }
 
     private var header: some View {
@@ -135,7 +139,7 @@ private struct LeadRow: View {
                 StatusChip(status: lead.status)
             }
 
-            if lead.status == .failed, let error = lead.lastError, !error.isEmpty {
+            if let error = lead.lastError, !error.isEmpty {
                 Text(error)
                     .font(Theme.Typography.caption)
                     .foregroundStyle(Theme.Palette.error)

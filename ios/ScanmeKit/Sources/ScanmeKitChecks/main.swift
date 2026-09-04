@@ -343,4 +343,102 @@ do {
 c.eq(OIDCFlow.callbackScheme(config: OIDCPublicConfig(issuer: "i", clientId: "c", authorizationEndpoint: "https://x/a",
      redirectUri: "https://app.example.com/callback", scopes: [])), nil, "a web redirect uri is not a custom-scheme callback")
 
+// MARK: - LeadPatch encoding (only set fields; explicit null clears)
+
+print("LeadPatch")
+do {
+    var patch = LeadPatch()
+    patch.notes = .set(nil)
+    patch.hotFlag = .set(true)
+    let enc = JSONEncoder(); enc.keyEncodingStrategy = .convertToSnakeCase; enc.outputFormatting = .sortedKeys
+    let json = String(decoding: try enc.encode(patch), as: UTF8.self)
+    c.eq(json, "{\"hot_flag\":true,\"notes\":null}", "only set fields are encoded; cleared field is an explicit null")
+    c.ok(LeadPatch().isEmpty, "an untouched patch is empty")
+    c.ok(!patch.isEmpty, "a patch with set fields is not empty")
+} catch { c.ok(false, "LeadPatch encoding threw: \(error)") }
+do {
+    let edited = LeadCreate(
+        clientUuid: UUID(), capturedAt: "2026-09-04T10:00:00Z", sourceType: "badge_photo",
+        email: "grace@navy.mil", firstName: "Grace", lastName: "Hopper", company: "US Navy",
+        jobTitle: nil, phoneRaw: nil, country: nil, notes: nil, hotFlag: true,
+        badgeRawPayload: nil, badgeSymbology: nil, imageObjectKey: nil, optedIn: false, customValues: []
+    )
+    let enc = JSONEncoder(); enc.keyEncodingStrategy = .convertToSnakeCase; enc.outputFormatting = .sortedKeys
+    let onlyNotes = LeadPatch(edited, needsReview: false, dirty: [.notes])
+    c.eq(String(decoding: try enc.encode(onlyNotes), as: UTF8.self), "{\"notes\":null}",
+         "editing only notes sends only notes; clearing it sends an explicit null")
+    let two = LeadPatch(edited, needsReview: true, dirty: [.company, .needsReview])
+    c.eq(String(decoding: try enc.encode(two), as: UTF8.self), "{\"company\":\"US Navy\",\"needs_review\":true}",
+         "only the dirty fields are sent, untouched fields (email, hot_flag) are not")
+    c.ok(LeadPatch(edited, needsReview: false, dirty: []).isEmpty, "no dirty fields means an empty patch")
+    c.eq(LeadField.customValues.rawValue, "custom_values", "field names are the server's PATCH keys")
+} catch { c.ok(false, "dirty-only LeadPatch threw: \(error)") }
+
+// MARK: - LeadReconciler (pull + reconcile rules)
+
+print("LeadReconciler")
+func serverLead(_ id: UUID, client: UUID = UUID()) -> LeadOut {
+    LeadOut(id: id, clientUuid: client, eventId: UUID(), capturedBy: UUID(), email: nil, firstName: nil,
+            lastName: nil, company: nil, jobTitle: nil, country: nil, notes: nil, hotFlag: false, scorable: false,
+            sourceType: "manual", extractionState: nil, needsReview: false, consentBasis: "legitimate_interest",
+            consentMethod: "event_default", dedupState: "primary", capturedAt: "2026-05-04T09:00:00Z",
+            createdAt: "2026-05-04T09:00:00Z")
+}
+let sidA = UUID(), sidB = UUID(), sidC = UUID()
+let localA = LocalLeadSnapshot(clientUUID: UUID(), serverLeadID: sidA, dirtyFields: [.notes])
+let localB = LocalLeadSnapshot(clientUUID: UUID(), serverLeadID: sidB, dirtyFields: [])
+let unsyncedClient = UUID()
+let localU = LocalLeadSnapshot(clientUUID: unsyncedClient, serverLeadID: nil, dirtyFields: [])
+let leadA = serverLead(sidA), leadC = serverLead(sidC), leadU = serverLead(UUID(), client: unsyncedClient)
+
+let plan = LeadReconciler.plan(local: [localA, localB, localU], server: [leadA, leadC, leadU], complete: true)
+c.ok(plan.contains(.update(clientUUID: localA.clientUUID, with: leadA, preserving: [.notes])), "matched by server id, dirty field preserved")
+c.ok(plan.contains(.create(leadC)), "an unknown server lead (a teammate's) is created")
+c.ok(plan.contains(.remove(clientUUID: localB.clientUUID)), "a synced lead missing from a complete pull is removed")
+c.ok(plan.contains(.update(clientUUID: unsyncedClient, with: leadU, preserving: [])), "an unsynced local is matched by client uuid when the server has it")
+c.ok(!plan.contains { if case .remove(let id) = $0 { return id == unsyncedClient } else { return false } }, "an unsynced local is never removed")
+
+let partial = LeadReconciler.plan(local: [localA, localB], server: [leadA], complete: false)
+c.ok(!partial.contains { if case .remove = $0 { return true } else { return false } }, "an incomplete (filtered) pull removes nothing")
+c.eq(LeadReconciler.plan(local: [localA, localB], server: nil, complete: true), [], "a failed pull does nothing")
+
+let dupA = LocalLeadSnapshot(clientUUID: UUID(), serverLeadID: sidA, dirtyFields: [])
+let dupPlan = LeadReconciler.plan(local: [localA, dupA], server: [leadA], complete: true)
+c.ok(dupPlan.contains(.merge(duplicate: dupA.clientUUID, into: localA.clientUUID)), "two locals for one server id fold into the one with local changes")
+c.eq(dupPlan.filter { if case .update = $0 { return true } else { return false } }.count, 1, "the survivor gets the single update")
+let dupEdited = LocalLeadSnapshot(clientUUID: UUID(), serverLeadID: sidA, dirtyFields: [.company])
+c.ok(LeadReconciler.plan(local: [localA, dupEdited], server: [leadA], complete: true)
+        .contains(.merge(duplicate: dupEdited.clientUUID, into: localA.clientUUID)),
+     "an edited duplicate still folds in (the app carries its edits over)")
+
+// MARK: - In-flight edits: only fields still holding the sent value become clean
+print("LeadPatch.unchanged")
+do {
+    let sentState = LeadCreate(capturedAt: "2026-09-04T10:00:00Z", company: "US Navy", notes: "A")
+    let laterState = LeadCreate(capturedAt: "2026-09-04T10:00:00Z", company: "US Navy", notes: "B")
+    let clean = LeadPatch.unchanged([.notes, .company], before: sentState, beforeNeedsReview: false,
+                                    after: laterState, afterNeedsReview: false)
+    c.eq(clean, [.company], "a field edited again while the PATCH was in flight stays dirty")
+    c.eq(LeadPatch.unchanged([.needsReview], before: sentState, beforeNeedsReview: false,
+                             after: sentState, afterNeedsReview: true), [], "needs_review is compared too")
+}
+
+// MARK: - Custom values decode whatever JSON the server holds
+print("JSONValue")
+do {
+    let dec = JSONDecoder(); dec.keyDecodingStrategy = .convertFromSnakeCase
+    let json = #"[{"field_id":"00000000-0000-0000-0000-000000000001","key":"vip","value":false},"# +
+        #"{"field_id":"00000000-0000-0000-0000-000000000002","key":"seats","value":3},"# +
+        #"{"field_id":"00000000-0000-0000-0000-000000000003","key":"tags","value":["a","b"]},"# +
+        #"{"field_id":"00000000-0000-0000-0000-000000000004","key":"note","value":"hi"}]"#
+    let values = try dec.decode([LeadCustomValueOut].self, from: Data(json.utf8))
+    c.eq(values.map { $0.value?.displayString }, ["false", "3", "a, b", "hi"],
+         "a teammate's bool, number, or list value decodes instead of failing the whole list")
+    let enc = JSONEncoder(); enc.keyEncodingStrategy = .convertToSnakeCase; enc.outputFormatting = .sortedKeys
+    let mine = LeadCustomValueIn(fieldId: UUID(uuidString: "00000000-0000-0000-0000-000000000004")!, key: "note", value: "hi")
+    c.eq(String(decoding: try enc.encode(mine), as: UTF8.self),
+         #"{"field_id":"00000000-0000-0000-0000-000000000004","key":"note","value":"hi"}"#,
+         "this app's own text answers still encode as plain strings")
+} catch { c.ok(false, "JSONValue threw: \(error)") }
+
 c.summary()

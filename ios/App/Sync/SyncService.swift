@@ -26,6 +26,11 @@ final class SyncService {
     private let policy = RetryPolicy()
     private(set) var isSyncing = false
     private(set) var pendingCount = 0
+    // One PATCH round per lead at a time (by client uuid); the round re-checks dirty fields when
+    // it finishes, so an edit made while a request is in flight goes out next.
+    private var editsInFlight: Set<UUID> = []
+    // Per event: a pull whose response arrives after a newer pull started is dropped.
+    private var pullGeneration: [UUID: Int] = [:]
     /// Called when auth is fatally expired (a 401 the single token refresh couldn't fix). The app
     /// wires this to sign-out / re-auth. Leads are left `pending` so they drain after re-sign-in.
     var onAuthExpired: (() -> Void)?
@@ -100,26 +105,112 @@ final class SyncService {
     }
 
     /// PATCH an already-synced lead the rep edited. No-op if it never synced (the pending ingest
-    /// carries the edits). Clears the flag on success; leaves it set to retry on failure.
+    /// carries the edits). Sends the dirty fields, round after round, until none are left or a
+    /// request fails; leaves the flag set to retry a transient failure.
     func syncEdit(_ lead: LeadRecord) async {
         guard lead.pendingEditSync, let serverId = lead.serverLeadID else { return }
-        do {
-            _ = try await api.patchLead(serverId, lead.toLeadPatch())
-            lead.pendingEditSync = false
-            lead.lastError = nil
-            try? context.save()
-            reclaimImageIfDone(lead)
-        } catch let error as APIError where error.status == 401 {
-            onAuthExpired?()  // I2: auth-fatal; keep the edit queued to retry after re-auth
-        } catch let error as APIError where (400..<500).contains(error.status) && error.status != 429 {
-            // Non-retryable (e.g. an invalid field → 422). Drop the patch to avoid an endless retry
-            // loop; the local edit stands and the rep can re-edit to fix it.
-            lead.pendingEditSync = false
-            lead.lastError = "edit not synced (\(error.status)): \(error.message)"
-            try? context.save()
-        } catch {
-            // Transient (5xx / network / 429) — leave pendingEditSync set; syncPending retries.
+        guard !editsInFlight.contains(lead.clientUUID) else { return }
+        editsInFlight.insert(lead.clientUUID)
+        defer { editsInFlight.remove(lead.clientUUID) }
+        // A store written before per-field tracking has the flag but no dirty set: send it all once.
+        if lead.dirtyFields.isEmpty { lead.dirtyFields = Set(LeadField.allCases) }
+        while lead.pendingEditSync, !lead.isDeleted {
+            let sent = lead.dirtyFields
+            let before = lead.toLeadCreate(), beforeNeedsReview = lead.needsReview
+            do {
+                let updated = try await api.patchLead(
+                    serverId, LeadPatch(before, needsReview: beforeNeedsReview, dirty: sent)
+                )
+                guard !lead.isDeleted else { return }  // a pull removed it meanwhile (deleted on the server)
+                // Only fields still holding the value we sent become clean; one edited again while
+                // the request was in flight stays dirty and goes out in the next round.
+                let clean = LeadPatch.unchanged(
+                    sent, before: before, beforeNeedsReview: beforeNeedsReview,
+                    after: lead.toLeadCreate(), afterNeedsReview: lead.needsReview
+                )
+                lead.dirtyFields.subtract(clean)
+                lead.pendingEditSync = !lead.dirtyFields.isEmpty
+                lead.apply(updated, preserving: lead.dirtyFields)
+                lead.lastError = nil
+                try? context.save()
+                reclaimImageIfDone(lead)
+            } catch let error as APIError where error.status == 401 {
+                onAuthExpired?()  // I2: auth-fatal; keep the edit queued to retry after re-auth
+                return
+            } catch let error as APIError where (400..<500).contains(error.status) && error.status != 429 {
+                // Non-retryable (a 422, or a 409 the server will keep rejecting). Stop retrying, but
+                // keep the fields dirty so a pull does not overwrite the rep's edit; saving the lead
+                // again re-queues it, and the list shows the error until then.
+                lead.pendingEditSync = false
+                lead.lastError = "edit not synced (\(error.status)): \(error.message)"
+                try? context.save()
+                return
+            } catch {
+                return  // Transient (5xx / network / 429): pendingEditSync stays set; syncPending retries.
+            }
         }
+    }
+
+    /// Pull the event's full lead list and reconcile it into the local store: teammates' leads
+    /// appear, their edits land on fields the rep has not changed here, and leads deleted on the
+    /// server disappear. `LeadReconciler` (ScanmeKit) holds the rules; this applies them. A failed
+    /// pull changes nothing.
+    func pullLeads(eventID: UUID) async {
+        let generation = (pullGeneration[eventID] ?? 0) + 1
+        pullGeneration[eventID] = generation
+        let response: LeadListResponse?
+        do {
+            response = try await api.listLeads(eventId: eventID)
+        } catch let error as APIError where error.status == 401 {
+            onAuthExpired?()
+            return
+        } catch {
+            response = nil
+        }
+        guard pullGeneration[eventID] == generation else { return }  // a newer pull supersedes this one
+        let local = (try? context.fetch(
+            FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
+        )) ?? []
+        let byClient = Dictionary(uniqueKeysWithValues: local.map { ($0.clientUUID, $0) })
+        let snapshots = local.map {
+            LocalLeadSnapshot(clientUUID: $0.clientUUID, serverLeadID: $0.serverLeadID, dirtyFields: $0.dirtyFields)
+        }
+        // Complete only when the server says the list is whole; a capped or paged response must
+        // never make a lead missing from it look deleted.
+        let complete = response.map { $0.count == $0.leads.count } ?? false
+        // Images come off disk only after the rows that pointed at them are durably gone.
+        var imagesToDelete: [String] = []
+        for action in LeadReconciler.plan(local: snapshots, server: response?.leads, complete: complete) {
+            switch action {
+            case .update(let clientUUID, let lead, let preserving):
+                byClient[clientUUID]?.apply(lead, preserving: preserving)
+            case .create(let lead):
+                context.insert(LeadRecord.from(lead))
+            case .remove(let clientUUID):
+                if let record = byClient[clientUUID] {
+                    if let path = record.imageLocalPath { imagesToDelete.append(path) }
+                    context.delete(record)
+                }
+            case .merge(let duplicate, let into):
+                if let dup = byClient[duplicate], let survivor = byClient[into] {
+                    // The duplicate's unsynced edits move over, except where the survivor has its own.
+                    for field in dup.dirtyFields where !survivor.dirtyFields.contains(field) {
+                        survivor.copy(field, from: dup)
+                        survivor.markDirty(field)
+                    }
+                    if survivor.imageLocalPath == nil {
+                        survivor.imageLocalPath = dup.imageLocalPath
+                    } else if let path = dup.imageLocalPath {
+                        imagesToDelete.append(path)
+                    }
+                    context.delete(dup)
+                }
+            }
+        }
+        if (try? context.save()) != nil {
+            imagesToDelete.forEach { ImageStore.delete(path: $0) }
+        }
+        refreshPendingCount()
     }
 
     /// Sync a single record immediately after capture; for a photo lead, poll extraction to
@@ -191,8 +282,11 @@ final class SyncService {
             if let state = out.extractionState {
                 record.extractionState = ExtractionState(rawValue: state)
             }
+            record.serverUpdatedAt = out.updatedAt
             try? context.save()
             // Extraction is async; the caller (sync/syncPending) polls + merges it.
+            // An edit made while the ingest was in flight now has a server id to PATCH against.
+            if record.pendingEditSync { await syncEdit(record) }
         } catch let error as APIError where error.status == 401 {
             // I2: a 401 escapes only after APIClient's single refresh failed → auth is dead. Don't
             // burn an attempt or mark Failed; leave it pending to drain after re-auth, and re-auth.
@@ -248,16 +342,23 @@ final class SyncService {
         }
     }
 
+    /// Fill the fields the rep left empty from the server's extraction. A field the rep edited
+    /// here and has not synced is left alone (an emptied field stays empty), and a response older
+    /// than the server state already applied is ignored.
     private func mergeExtracted(_ lead: LeadOut, into record: LeadRecord) {
-        func fill(_ current: String?, _ extracted: String?) -> String? {
-            (current?.isEmpty ?? true) ? extracted : current
+        guard record.isCurrent(lead.updatedAt) else { return }
+        let dirty = record.dirtyFields
+        func fill(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, String?>, _ extracted: String?) {
+            guard !dirty.contains(field), record[keyPath: keyPath]?.isEmpty ?? true else { return }
+            record[keyPath: keyPath] = extracted
         }
-        record.email = fill(record.email, lead.email)
-        record.firstName = fill(record.firstName, lead.firstName)
-        record.lastName = fill(record.lastName, lead.lastName)
-        record.company = fill(record.company, lead.company)
-        record.jobTitle = fill(record.jobTitle, lead.jobTitle)
-        record.country = fill(record.country, lead.country)
+        fill(.email, \.email, lead.email)
+        fill(.firstName, \.firstName, lead.firstName)
+        fill(.lastName, \.lastName, lead.lastName)
+        fill(.company, \.company, lead.company)
+        fill(.jobTitle, \.jobTitle, lead.jobTitle)
+        fill(.country, \.country, lead.country)
+        record.serverUpdatedAt = lead.updatedAt
     }
 
     /// Delete the on-disk capture image once it's no longer needed (I4): the lead has synced and

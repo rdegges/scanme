@@ -359,7 +359,7 @@ struct BadgeCaptureView: View {
 
     private func toggleHot(_ lead: LeadRecord) {
         lead.hotFlag.toggle()
-        if lead.status == .synced { lead.pendingEditSync = true }
+        lead.markDirty(.hotFlag)
         try? context.save()
         Haptics.tick()
         if lead.pendingEditSync { Task { await sync.syncEdit(lead) } }

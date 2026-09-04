@@ -41,9 +41,36 @@ public actor FakeAPI: ScanmeAPI {
 
     /// Which sign-in methods the fake advertises ("otp", "oidc", "dev"); empty = unreachable server.
     private let authMethods: Set<String>
+    /// Teammate simulation for the shared lead list: `.none` (default), `.present` (a lead captured
+    /// by another rep exists in every event and is stored like any other, so edits to it persist
+    /// across pulls), `.vanishes` (present on the first list call for an event, gone on later
+    /// ones: the teammate deleted it).
+    public enum Teammate: Sendable { case none, present, vanishes }
+    private let teammate: Teammate
+    private var listedEvents: Set<UUID> = []
+    public static let teammateId = UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!
 
-    public init(authMethods: Set<String> = ["otp"]) {
+    public init(authMethods: Set<String> = ["otp"], teammate: Teammate = .none) {
         self.authMethods = authMethods
+        self.teammate = teammate
+    }
+
+    /// The other rep's lead for one event (fresh ids per event, like the real server would issue),
+    /// so the list can show it before this device ever captured anything.
+    private func teammateLead(eventId: UUID) -> LeadOut {
+        var lead = LeadOut(
+            id: UUID(), clientUuid: UUID(),
+            eventId: eventId, capturedBy: Self.teammateId,
+            email: "grace@example.com", firstName: "Grace", lastName: "Hopper",
+            company: "US Navy", jobTitle: "Rear Admiral", country: "United States",
+            notes: "Wants a demo of the badge scanner", hotFlag: true, scorable: true,
+            sourceType: "manual", extractionState: nil, needsReview: false,
+            consentBasis: "legitimate_interest", consentMethod: "event_default",
+            dedupState: "primary", capturedAt: "2026-05-04T09:30:00Z", createdAt: "2026-05-04T09:30:00Z"
+        )
+        lead.capturedByName = "Grace Hopper"
+        lead.updatedAt = "2026-05-04T09:30:00Z"
+        return lead
     }
 
     // Canned "extraction" result used for the simulated photo flow (UI tests + previews).
@@ -163,7 +190,21 @@ public actor FakeAPI: ScanmeAPI {
         guard events.contains(where: { $0.id == eventId }) else {
             throw APIError(status: 404, message: "event not found")  // matches the backend's _get_event
         }
-        let leads = leadsByEvent[eventId] ?? []
+        // The list must agree with `lead(_:)`: the real server returns one row either way, so a
+        // pull that lands after the extraction merge must not undo it.
+        if teammate != .none, !listedEvents.contains(eventId) {
+            let lead = teammateLead(eventId: eventId)
+            leadsById[lead.id] = lead
+            leadsByEvent[eventId, default: []].insert(lead, at: 0)
+            listedEvents.insert(eventId)
+            if teammate == .vanishes {
+                // Gone by the next list call: the teammate deleted it server-side.
+                let leads = (leadsByEvent[eventId] ?? []).map(withSimulatedExtraction)
+                leadsByEvent[eventId]?.removeAll { $0.id == lead.id }
+                return LeadListResponse(leads: leads, count: leads.count)
+            }
+        }
+        let leads = (leadsByEvent[eventId] ?? []).map(withSimulatedExtraction)
         return LeadListResponse(leads: leads, count: leads.count)
     }
 
@@ -193,8 +234,13 @@ public actor FakeAPI: ScanmeAPI {
 
     public func lead(_ id: UUID) async throws -> LeadOut {
         guard let base = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
-        guard extractable.contains(id) else { return base }
-        // Simulate the server's rep-edits-win merge: fill only the fields left empty.
+        return withSimulatedExtraction(base)
+    }
+
+    /// A photo lead as the server returns it once the (stubbed) Claude extraction has run:
+    /// rep-edits-win, so only the fields left empty are filled.
+    private func withSimulatedExtraction(_ base: LeadOut) -> LeadOut {
+        guard extractable.contains(base.id) else { return base }
         func fill(_ current: String?, _ canned: String) -> String? {
             (current?.isEmpty ?? true) ? canned : current
         }
@@ -211,18 +257,28 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     public func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
+        // The teammate's lead is stored like any other, so it is editable too (shared list).
         guard let base = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
-        let updated = LeadOut(
+        // Field-level merge, mirroring the server: only `.set` fields change, `.set(nil)` clears.
+        func apply<T>(_ p: Patch<T>, _ current: T?) -> T? {
+            if case .set(let v) = p { return v }
+            return current
+        }
+        var updated = LeadOut(
             id: base.id, clientUuid: base.clientUuid, eventId: base.eventId, capturedBy: base.capturedBy,
-            email: patch.email ?? base.email, firstName: patch.firstName ?? base.firstName,
-            lastName: patch.lastName ?? base.lastName, company: patch.company ?? base.company,
-            jobTitle: patch.jobTitle ?? base.jobTitle, country: patch.country ?? base.country,
-            notes: patch.notes ?? base.notes, hotFlag: patch.hotFlag ?? base.hotFlag,
+            email: apply(patch.email, base.email), firstName: apply(patch.firstName, base.firstName),
+            lastName: apply(patch.lastName, base.lastName), company: apply(patch.company, base.company),
+            jobTitle: apply(patch.jobTitle, base.jobTitle), country: apply(patch.country, base.country),
+            notes: apply(patch.notes, base.notes), hotFlag: apply(patch.hotFlag, base.hotFlag) ?? base.hotFlag,
             scorable: base.scorable, sourceType: base.sourceType, extractionState: base.extractionState,
-            needsReview: patch.needsReview ?? base.needsReview, consentBasis: base.consentBasis,
-            consentMethod: base.consentMethod, dedupState: base.dedupState,
+            needsReview: apply(patch.needsReview, base.needsReview) ?? base.needsReview,
+            consentBasis: base.consentBasis, consentMethod: base.consentMethod, dedupState: base.dedupState,
             capturedAt: base.capturedAt, createdAt: base.createdAt
         )
+        updated.capturedByName = base.capturedByName
+        updated.updatedBy = userId
+        updated.updatedByName = "QA Rep"
+        updated.updatedAt = ISO8601DateFormatter().string(from: .now)
         leadsById[id] = updated
         if var arr = leadsByEvent[updated.eventId], let idx = arr.firstIndex(where: { $0.id == id }) {
             arr[idx] = updated

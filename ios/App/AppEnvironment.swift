@@ -85,7 +85,14 @@ final class AppEnvironment {
             // server is unreachable); UITEST_SIGNED_OUT=1 starts on the sign-in screen instead of
             // the seeded session so the sign-in UI itself can be tested.
             let methods = Set((uiEnv["UITEST_AUTH_METHODS"] ?? "otp").split(separator: ",").map(String.init))
-            let fake = FakeAPI(authMethods: methods)
+            // UITEST_TEAMMATE: "present" seeds another rep's lead in every event; "vanishes" shows it
+            // on the first list and removes it afterwards (the teammate deleted it).
+            let teammate: FakeAPI.Teammate = switch uiEnv["UITEST_TEAMMATE"] {
+            case "present": .present
+            case "vanishes": .vanishes
+            default: .none
+            }
+            let fake = FakeAPI(authMethods: methods, teammate: teammate)
             api = fake
             tokenStore = InMemoryTokenStore()
             if uiEnv["UITEST_SIGNED_OUT"] != "1" {

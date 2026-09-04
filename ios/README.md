@@ -16,7 +16,8 @@ ios/
 │   ├── Capture/                  CaptureSource protocol + camera and sample-image sources
 │   ├── DesignSystem/             Theme (light/dark tokens), Components, Haptics
 │   ├── Persistence/              SwiftData LeadRecord (offline source of truth)
-│   ├── Sync/                     SyncService (drains the queue with idempotent retries)
+│   ├── Sync/                     SyncService (drains the queue with idempotent retries; pulls the
+│   │                             team's leads and reconciles them into the local store)
 │   └── Features/                 Events, EventDetail, BadgeCapture, Capture (manual), LeadList,
 │                                 LeadDetail, EventStats, Settings
 └── UITests/             # XCUITests: capture flow, accessibility audit, screenshot tour

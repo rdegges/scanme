@@ -94,14 +94,63 @@ public struct EventDetail: Codable, Sendable, Equatable, Identifiable {
     public let customFields: [CustomFieldOut]
 }
 
+/// Any JSON value. Custom-field answers are `Any` on the server (a teammate's client may send a
+/// number or a bool), so decoding must not fail on a value this app would never produce.
+public enum JSONValue: Codable, Sendable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case array([JSONValue])
+    case object([String: JSONValue])
+    case null
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let v = try? c.decode(Bool.self) { self = .bool(v) }
+        else if let v = try? c.decode(Double.self) { self = .number(v) }
+        else if let v = try? c.decode(String.self) { self = .string(v) }
+        else if let v = try? c.decode([JSONValue].self) { self = .array(v) }
+        else { self = .object(try c.decode([String: JSONValue].self)) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let v): try c.encode(v)
+        case .number(let v): try c.encode(v)
+        case .bool(let v): try c.encode(v)
+        case .array(let v): try c.encode(v)
+        case .object(let v): try c.encode(v)
+        case .null: try c.encodeNil()
+        }
+    }
+
+    /// The value as the UI shows it; nil for JSON null.
+    public var displayString: String? {
+        switch self {
+        case .string(let v): return v
+        case .number(let v): return v == v.rounded() ? String(Int(v)) : String(v)
+        case .bool(let v): return v ? "true" : "false"
+        case .array(let v): return v.compactMap(\.displayString).joined(separator: ", ")
+        case .object: return nil
+        case .null: return nil
+        }
+    }
+}
+
 public struct LeadCustomValueIn: Codable, Sendable, Equatable {
     public let fieldId: UUID
     public let key: String
-    public let value: String?
-    public init(fieldId: UUID, key: String, value: String?) {
+    public let value: JSONValue?
+    public init(fieldId: UUID, key: String, value: JSONValue?) {
         self.fieldId = fieldId
         self.key = key
         self.value = value
+    }
+    /// What this app's own custom-field UI produces: text.
+    public init(fieldId: UUID, key: String, value: String?) {
+        self.init(fieldId: fieldId, key: key, value: value.map(JSONValue.string))
     }
 }
 
@@ -173,28 +222,129 @@ public struct LeadCreate: Codable, Sendable, Equatable {
 /// Partial update for a lead (rep reviewing/correcting an extracted lead). nil fields are
 /// omitted by the encoder, so only the values the rep set are sent (`exclude_unset` on the
 /// server) — filling missing fields without clobbering others.
-public struct LeadPatch: Codable, Sendable, Equatable {
-    public var email: String?
-    public var firstName: String?
-    public var lastName: String?
-    public var company: String?
-    public var jobTitle: String?
-    public var phoneRaw: String?
-    public var country: String?
-    public var notes: String?
-    public var hotFlag: Bool?
-    public var needsReview: Bool?
+/// One field of a patch: left alone, or set to a value (nil = clear it on the server).
+public enum Patch<Value: Encodable & Sendable & Equatable>: Sendable, Equatable {
+    case unset
+    case set(Value?)
 
-    public init(
-        email: String? = nil, firstName: String? = nil, lastName: String? = nil,
-        company: String? = nil, jobTitle: String? = nil, phoneRaw: String? = nil,
-        country: String? = nil, notes: String? = nil, hotFlag: Bool? = nil, needsReview: Bool? = nil
-    ) {
-        self.email = email; self.firstName = firstName; self.lastName = lastName
-        self.company = company; self.jobTitle = jobTitle; self.phoneRaw = phoneRaw
-        self.country = country; self.notes = notes; self.hotFlag = hotFlag
-        self.needsReview = needsReview
+    public var isSet: Bool {
+        if case .set = self { return true }
+        return false
     }
+}
+
+/// A field-level lead edit. Only fields that were `.set` are encoded, and a `.set(nil)` encodes
+/// an explicit JSON null, so the server clears that one field and leaves every other field, and
+/// every other rep's edits, untouched.
+public struct LeadPatch: Encodable, Sendable, Equatable {
+    public var email: Patch<String> = .unset
+    public var firstName: Patch<String> = .unset
+    public var lastName: Patch<String> = .unset
+    public var company: Patch<String> = .unset
+    public var jobTitle: Patch<String> = .unset
+    public var phoneRaw: Patch<String> = .unset
+    public var country: Patch<String> = .unset
+    public var linkedinUrl: Patch<String> = .unset
+    public var notes: Patch<String> = .unset
+    public var hotFlag: Patch<Bool> = .unset
+    public var needsReview: Patch<Bool> = .unset
+    public var customValues: Patch<[LeadCustomValueIn]> = .unset
+
+    public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case email, firstName, lastName, company, jobTitle, phoneRaw, country, linkedinUrl, notes
+        case hotFlag, needsReview, customValues
+    }
+
+    public var isEmpty: Bool {
+        ![email.isSet, firstName.isSet, lastName.isSet, company.isSet, jobTitle.isSet, phoneRaw.isSet,
+          country.isSet, linkedinUrl.isSet, notes.isSet, hotFlag.isSet, needsReview.isSet,
+          customValues.isSet].contains(true)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try Self.put(email, .email, &c)
+        try Self.put(firstName, .firstName, &c)
+        try Self.put(lastName, .lastName, &c)
+        try Self.put(company, .company, &c)
+        try Self.put(jobTitle, .jobTitle, &c)
+        try Self.put(phoneRaw, .phoneRaw, &c)
+        try Self.put(country, .country, &c)
+        try Self.put(linkedinUrl, .linkedinUrl, &c)
+        try Self.put(notes, .notes, &c)
+        try Self.put(hotFlag, .hotFlag, &c)
+        try Self.put(needsReview, .needsReview, &c)
+        try Self.put(customValues, .customValues, &c)
+    }
+
+    private static func put<V: Encodable>(
+        _ field: Patch<V>, _ key: CodingKeys, _ c: inout KeyedEncodingContainer<CodingKeys>
+    ) throws {
+        guard case .set(let value) = field else { return }
+        if let value { try c.encode(value, forKey: key) } else { try c.encodeNil(forKey: key) }
+    }
+}
+
+/// A lead field a rep can edit, named by its server (PATCH) key. One list, so the edit screen,
+/// the local record, and the patch builder cannot drift apart on a string.
+public enum LeadField: String, Sendable, CaseIterable, Codable {
+    case email
+    case firstName = "first_name"
+    case lastName = "last_name"
+    case company
+    case jobTitle = "job_title"
+    case phoneRaw = "phone_raw"
+    case country
+    case linkedinUrl = "linkedin_url"
+    case notes
+    case hotFlag = "hot_flag"
+    case needsReview = "needs_review"
+    case customValues = "custom_values"
+}
+
+public extension LeadPatch {
+    /// The PATCH for a locally edited lead: exactly the fields in `dirty`, with their current
+    /// values, so a teammate's concurrent edits to other fields survive. A cleared field is sent
+    /// as an explicit null. `needsReview` lives outside the ingest DTO, so it is passed alone.
+    init(_ lead: LeadCreate, needsReview: Bool, dirty: Set<LeadField>) {
+        self.init()
+        for field in dirty {
+            switch field {
+            case .email: email = .set(lead.email)
+            case .firstName: firstName = .set(lead.firstName)
+            case .lastName: lastName = .set(lead.lastName)
+            case .company: company = .set(lead.company)
+            case .jobTitle: jobTitle = .set(lead.jobTitle)
+            case .phoneRaw: phoneRaw = .set(lead.phoneRaw)
+            case .country: country = .set(lead.country)
+            case .linkedinUrl: linkedinUrl = .set(lead.linkedinUrl)
+            case .notes: notes = .set(lead.notes)
+            case .hotFlag: hotFlag = .set(lead.hotFlag)
+            case .needsReview: self.needsReview = .set(needsReview)
+            case .customValues: customValues = .set(lead.customValues)
+            }
+        }
+    }
+
+    /// Of `fields`, the ones whose value is the same in both snapshots: what a finished PATCH may
+    /// mark clean. A field the rep changed again while the request was in flight stays dirty.
+    static func unchanged(
+        _ fields: Set<LeadField>, before: LeadCreate, beforeNeedsReview: Bool,
+        after: LeadCreate, afterNeedsReview: Bool
+    ) -> Set<LeadField> {
+        fields.filter {
+            LeadPatch(before, needsReview: beforeNeedsReview, dirty: [$0])
+                == LeadPatch(after, needsReview: afterNeedsReview, dirty: [$0])
+        }
+    }
+}
+
+public struct LeadCustomValueOut: Codable, Sendable, Equatable {
+    public let fieldId: UUID
+    public let key: String
+    public let value: JSONValue?
 }
 
 // MARK: - Stats & leaderboard (M2, BUILD_PLAN §12/§13)
@@ -296,4 +446,32 @@ public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
     public let dedupState: String
     public let capturedAt: String
     public let createdAt: String
+    // Shared-lead-list fields. Optional so an older server (or the fake) still decodes.
+    public var phoneRaw: String? = nil
+    public var linkedinUrl: String? = nil
+    public var updatedAt: String? = nil
+    public var updatedBy: UUID? = nil
+    public var capturedByName: String? = nil
+    public var updatedByName: String? = nil
+    public var customValues: [LeadCustomValueOut]? = nil
+
+    public init(
+        id: UUID, clientUuid: UUID, eventId: UUID, capturedBy: UUID, email: String?, firstName: String?,
+        lastName: String?, company: String?, jobTitle: String?, country: String?, notes: String?,
+        hotFlag: Bool, scorable: Bool, sourceType: String, extractionState: String?, needsReview: Bool,
+        consentBasis: String, consentMethod: String, dedupState: String, capturedAt: String,
+        createdAt: String, phoneRaw: String? = nil, linkedinUrl: String? = nil, updatedAt: String? = nil,
+        updatedBy: UUID? = nil, capturedByName: String? = nil, updatedByName: String? = nil,
+        customValues: [LeadCustomValueOut]? = nil
+    ) {
+        self.id = id; self.clientUuid = clientUuid; self.eventId = eventId; self.capturedBy = capturedBy
+        self.email = email; self.firstName = firstName; self.lastName = lastName; self.company = company
+        self.jobTitle = jobTitle; self.country = country; self.notes = notes; self.hotFlag = hotFlag
+        self.scorable = scorable; self.sourceType = sourceType; self.extractionState = extractionState
+        self.needsReview = needsReview; self.consentBasis = consentBasis; self.consentMethod = consentMethod
+        self.dedupState = dedupState; self.capturedAt = capturedAt; self.createdAt = createdAt
+        self.phoneRaw = phoneRaw; self.linkedinUrl = linkedinUrl; self.updatedAt = updatedAt
+        self.updatedBy = updatedBy; self.capturedByName = capturedByName; self.updatedByName = updatedByName
+        self.customValues = customValues
+    }
 }

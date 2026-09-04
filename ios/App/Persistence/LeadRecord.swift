@@ -58,6 +58,22 @@ final class LeadRecord {
     // export all consume these — the app just hadn't been sending them (feature-gap #4).
     var customValuesJSON: String? = nil
 
+    // Shared lead list (every teammate sees and edits every lead). Who captured and last edited
+    // this lead, as the server reports them, and the server's last-modified stamp. Default nil so
+    // an existing on-disk store lightweight-migrates.
+    var capturedBy: UUID? = nil
+    var capturedByName: String? = nil
+    var updatedBy: UUID? = nil
+    var updatedByName: String? = nil
+    var serverUpdatedAt: String? = nil
+    // Captured by teammates' clients (this app has no LinkedIn field yet); mirrored so a pull
+    // keeps the shared record whole. Default nil so an existing store lightweight-migrates.
+    var linkedinUrl: String? = nil
+    // Server field keys the rep changed here and has not synced yet (JSON array). A PATCH sends
+    // only these, so two reps editing different fields of one lead never clobber each other, and
+    // a pull never overwrites an unsynced local edit.
+    var dirtyFieldsJSON: String? = nil
+
     init(
         clientUUID: UUID = UUID(),
         eventID: UUID,
@@ -132,6 +148,7 @@ final class LeadRecord {
             jobTitle: jobTitle,
             phoneRaw: phoneRaw,
             country: country,
+            linkedinUrl: linkedinUrl,
             notes: notes,
             hotFlag: hotFlag,
             badgeRawPayload: badgeRawPayload,
@@ -142,13 +159,106 @@ final class LeadRecord {
         )
     }
 
-    /// Current editable values for a PATCH (rep reviewed/corrected the lead).
+    var dirtyFields: Set<LeadField> {
+        get {
+            guard let json = dirtyFieldsJSON, let data = json.data(using: .utf8) else { return [] }
+            return Set(((try? JSONDecoder().decode([String].self, from: data)) ?? []).compactMap(LeadField.init))
+        }
+        set {
+            dirtyFieldsJSON = newValue.isEmpty
+                ? nil
+                : (try? JSONEncoder().encode(newValue.map(\.rawValue).sorted()))
+                    .flatMap { String(data: $0, encoding: .utf8) }
+        }
+    }
+
+    /// Record that the rep changed these server fields locally; the next sync PATCHes exactly them.
+    /// The flag is set even mid-ingest: the PATCH is a no-op until the lead has a server id, and
+    /// `SyncService.send` flushes it as soon as the ingest returns one.
+    func markDirty(_ fields: LeadField...) {
+        dirtyFields.formUnion(fields)
+        pendingEditSync = true
+    }
+
+    /// Copy one editable field's value from another record (folding a duplicate's edit in).
+    func copy(_ field: LeadField, from other: LeadRecord) {
+        switch field {
+        case .email: email = other.email
+        case .firstName: firstName = other.firstName
+        case .lastName: lastName = other.lastName
+        case .company: company = other.company
+        case .jobTitle: jobTitle = other.jobTitle
+        case .phoneRaw: phoneRaw = other.phoneRaw
+        case .country: country = other.country
+        case .linkedinUrl: linkedinUrl = other.linkedinUrl
+        case .notes: notes = other.notes
+        case .hotFlag: hotFlag = other.hotFlag
+        case .needsReview: needsReview = other.needsReview
+        case .customValues: customValues = other.customValues
+        }
+    }
+
+    /// False when `stamp` is older than the server state already applied here: a response that
+    /// left the server before a later one we have seen must not roll the record back.
+    func isCurrent(_ stamp: String?) -> Bool {
+        guard let stamp, let incoming = Self.parseISO(stamp),
+              let current = serverUpdatedAt.flatMap(Self.parseISO) else { return true }
+        return incoming >= current
+    }
+
+    private static func parseISO(_ s: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: s) ?? ISO8601DateFormatter().date(from: s)
+    }
+
+    /// The PATCH for this lead: only the fields the rep changed (see `LeadPatch.init(_:needsReview:dirty:)`).
     func toLeadPatch() -> LeadPatch {
-        LeadPatch(
-            email: email, firstName: firstName, lastName: lastName, company: company,
-            jobTitle: jobTitle, phoneRaw: phoneRaw, country: country, notes: notes,
-            hotFlag: hotFlag, needsReview: needsReview
+        LeadPatch(toLeadCreate(), needsReview: needsReview, dirty: dirtyFields)
+    }
+
+    /// Overwrite this record's server-owned fields from a pulled lead, except the ones the rep
+    /// changed locally and has not synced. Nulls are applied: a teammate clearing a field on the
+    /// server clears it here. A response older than what is already applied is ignored.
+    func apply(_ lead: LeadOut, preserving dirty: Set<LeadField>) {
+        guard isCurrent(lead.updatedAt) else { return }
+        func put<T>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
+            if !dirty.contains(field) { self[keyPath: keyPath] = value }
+        }
+        put(.email, \.email, lead.email)
+        put(.firstName, \.firstName, lead.firstName)
+        put(.lastName, \.lastName, lead.lastName)
+        put(.company, \.company, lead.company)
+        put(.jobTitle, \.jobTitle, lead.jobTitle)
+        put(.phoneRaw, \.phoneRaw, lead.phoneRaw)
+        put(.country, \.country, lead.country)
+        put(.linkedinUrl, \.linkedinUrl, lead.linkedinUrl)
+        put(.notes, \.notes, lead.notes)
+        put(.hotFlag, \.hotFlag, lead.hotFlag)
+        put(.needsReview, \.needsReview, lead.needsReview)
+        if !dirty.contains(.customValues), let values = lead.customValues {
+            customValues = values.map { LeadCustomValueIn(fieldId: $0.fieldId, key: $0.key, value: $0.value) }
+        }
+        capturedBy = lead.capturedBy
+        capturedByName = lead.capturedByName
+        updatedBy = lead.updatedBy
+        updatedByName = lead.updatedByName
+        serverUpdatedAt = lead.updatedAt
+        if let state = lead.extractionState { extractionState = ExtractionState(rawValue: state) }
+        serverLeadID = lead.id
+        status = .synced
+    }
+
+    /// A lead this device has never seen (captured by a teammate), as a synced local record.
+    static func from(_ lead: LeadOut) -> LeadRecord {
+        let record = LeadRecord(
+            clientUUID: lead.clientUuid, eventID: lead.eventId,
+            capturedAt: ISO8601DateFormatter().date(from: lead.capturedAt) ?? .now,
+            sourceType: lead.sourceType
         )
+        record.apply(lead, preserving: [])
+        record.syncedAt = .now
+        return record
     }
 }
 

@@ -149,18 +149,25 @@ struct LeadDetailView: View {
             let t = s.trimmingCharacters(in: .whitespaces)
             return t.isEmpty ? nil : t
         }
-        lead.firstName = clean(firstName)
-        lead.lastName = clean(lastName)
-        lead.company = clean(company)
-        lead.jobTitle = clean(jobTitle)
-        lead.email = clean(trimmedEmail)
-        lead.phoneRaw = clean(phone)
-        lead.country = clean(country)
-        lead.notes = clean(notes)
-        lead.hotFlag = hotFlag
-        lead.needsReview = false
-        // Always queue a PATCH so an edit made during the first ingest isn't lost; the sweep
-        // applies it once the lead has a server id (no-op until then).
+        // Only the fields that changed are marked dirty, so the PATCH carries exactly them and a
+        // teammate's concurrent edits to other fields survive.
+        func set<T: Equatable>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
+            guard lead[keyPath: keyPath] != value else { return }
+            lead[keyPath: keyPath] = value
+            lead.markDirty(field)
+        }
+        set(.firstName, \.firstName, clean(firstName))
+        set(.lastName, \.lastName, clean(lastName))
+        set(.company, \.company, clean(company))
+        set(.jobTitle, \.jobTitle, clean(jobTitle))
+        set(.email, \.email, clean(trimmedEmail))
+        set(.phoneRaw, \.phoneRaw, clean(phone))
+        set(.country, \.country, clean(country))
+        set(.notes, \.notes, clean(notes))
+        set(.hotFlag, \.hotFlag, hotFlag)
+        set(.needsReview, \.needsReview, false)
+        // Queue the PATCH; it is a no-op until the lead has a server id (the pending ingest carries
+        // these values), and sends only the dirty fields once it does.
         lead.pendingEditSync = true
         try? context.save()
         dismiss()
