@@ -32,9 +32,11 @@ final class KeychainTokenStore: TokenStoring {
         set { write(refreshKey, newValue) }
     }
 
-    func clear() {
+    @discardableResult
+    func clear() -> Bool {
         accessToken = nil
         refreshToken = nil
+        return read(accessKey) == nil && read(refreshKey) == nil
     }
 
     private func query(_ account: String) -> [String: Any] {

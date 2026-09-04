@@ -6,7 +6,10 @@ import Foundation
 public protocol TokenStoring: AnyObject, Sendable {
     var accessToken: String? { get set }
     var refreshToken: String? { get set }
-    func clear()
+    /// Remove both tokens. False when the store still holds one afterwards (a Keychain failure):
+    /// the caller must not tell the user they are signed out cleanly.
+    @discardableResult
+    func clear() -> Bool
 }
 
 // Test-only; not thread-safe, but only exercised single-threaded in the check runner.
@@ -19,8 +22,10 @@ public final class InMemoryTokenStore: TokenStoring, @unchecked Sendable {
         self.refreshToken = refreshToken
     }
 
-    public func clear() {
+    @discardableResult
+    public func clear() -> Bool {
         accessToken = nil
         refreshToken = nil
+        return true
     }
 }

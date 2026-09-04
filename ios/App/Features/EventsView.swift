@@ -43,6 +43,12 @@ struct EventsView: View {
 
     private var eventList: some View {
         List {
+            if model.showingCached {
+                Label("Couldn't reach the server. Showing the events from your last connection.", systemImage: "wifi.slash")
+                    .font(Theme.Typography.secondary)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("events.cached")
+            }
             if let message = model.errorMessage {
                 Text(message)
                     .font(Theme.Typography.secondary)
@@ -78,7 +84,6 @@ struct EventsView: View {
                     Section(orgName) { Text(email) }
                 }
                 Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                Button("Sign Out", role: .destructive) { env.signOut() }
             } label: {
                 Label(orgName, systemImage: "building.2")
                     .font(Theme.Typography.secondary)

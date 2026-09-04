@@ -23,6 +23,11 @@ public final class APIClient: Sendable {
     private let baseURLProvider: @Sendable () -> URL
     private let session: URLSession
     private let tokens: TokenStoring
+    private let unauthorized = UnauthorizedHandler()
+
+    public func setUnauthorizedHandler(_ handler: (@Sendable (APIError) -> Void)?) {
+        unauthorized.set(handler)
+    }
 
     /// The server every request goes to, read at request time so a URL the user saves in
     /// Settings applies to the next call without a relaunch.
@@ -101,9 +106,21 @@ public final class APIClient: Sendable {
     ) async throws -> T {
         do {
             return try await perform(build(), as: type)
-        } catch let error as APIError where error.status == 401 && authorized {
-            guard tokens.refreshToken != nil, (try? await refresh()) != nil else { throw error }
-            return try await perform(build(), as: type)  // retry once with the refreshed token
+        } catch let original as APIError where original.status == 401 && authorized {
+            guard tokens.refreshToken != nil else { throw unauthorized.fire(original) }
+            do {
+                _ = try await refresh()
+            } catch let refreshError as APIError where refreshError.isAccountDisabled {
+                // The refresh knows more than the original 401 did: the account is gone.
+                throw unauthorized.fire(refreshError)
+            } catch {
+                throw unauthorized.fire(original)
+            }
+            do {
+                return try await perform(build(), as: type)  // retry once with the refreshed token
+            } catch let retryError as APIError where retryError.status == 401 {
+                throw unauthorized.fire(retryError)
+            }
         }
     }
 
@@ -308,5 +325,29 @@ public struct CustomFieldCreate: Codable, Sendable, Equatable {
     public init(key: String, label: String, fieldType: String, options: [String]? = nil, required: Bool = false, scope: String = "lead", sortOrder: Int = 0) {
         self.key = key; self.label = label; self.fieldType = fieldType; self.options = options
         self.required = required; self.scope = scope; self.sortOrder = sortOrder
+    }
+}
+
+public extension APIError {
+    /// The one 401 body the server guarantees: the account was disabled, not just the token expired.
+    static let accountDisabledDetail = "account_disabled"
+    var isAccountDisabled: Bool { status == 401 && message == Self.accountDisabledDetail }
+}
+
+/// The one place a dead session is reported from, whatever request found it. Guarded by a lock
+/// because requests complete on arbitrary threads.
+final class UnauthorizedHandler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: (@Sendable (APIError) -> Void)?
+
+    func set(_ handler: (@Sendable (APIError) -> Void)?) {
+        lock.withLock { self.handler = handler }
+    }
+
+    /// Reports `error` and returns it, so call sites read `throw unauthorized.fire(error)`.
+    func fire(_ error: APIError) -> APIError {
+        let handler = lock.withLock { self.handler }
+        handler?(error)
+        return error
     }
 }

@@ -10,8 +10,8 @@ import SwiftData
 /// - Retryable failures back off (`nextAttemptAt`) so a burst of pull-to-refresh / foreground cycles
 ///   can't burn the 12-attempt budget in seconds; non-retryable 4xx are marked terminal and skipped
 ///   by auto-sync (the rep retries manually) instead of looping to the attempt cliff (I1).
-/// - A mid-shift refresh-token expiry (a 401 that survives APIClient's one refresh) signals
-///   `onAuthExpired` → the app re-auths; the lead stays `pending` (no attempt burned) and drains
+/// - A mid-shift refresh-token expiry (a 401 that survives APIClient's one refresh) is reported by
+///   the client itself; the app re-auths, the lead stays `pending` (no attempt burned) and drains
 ///   after sign-in, instead of silently marching to Failed all afternoon (I2).
 /// - `send()` is re-entrant-guarded so an immediate `sync()` and a `syncPending()` can't double-send
 ///   the same record (which would reuse the idempotency key with a different image → a 422 wedge) (I3).
@@ -33,7 +33,6 @@ final class SyncService {
     private var pullGeneration: [UUID: Int] = [:]
     /// Called when auth is fatally expired (a 401 the single token refresh couldn't fix). The app
     /// wires this to sign-out / re-auth. Leads are left `pending` so they drain after re-sign-in.
-    var onAuthExpired: (() -> Void)?
 
     init(api: any ScanmeAPI, context: ModelContext) {
         self.api = api
@@ -135,8 +134,7 @@ final class SyncService {
                 try? context.save()
                 reclaimImageIfDone(lead)
             } catch let error as APIError where error.status == 401 {
-                onAuthExpired?()  // I2: auth-fatal; keep the edit queued to retry after re-auth
-                return
+                return  // I2: auth-fatal; the client reported it, the edit stays queued for after re-auth
             } catch let error as APIError where (400..<500).contains(error.status) && error.status != 429 {
                 // Non-retryable (a 422, or a 409 the server will keep rejecting). Stop retrying, but
                 // keep the fields dirty so a pull does not overwrite the rep's edit; saving the lead
@@ -156,14 +154,14 @@ final class SyncService {
     /// server disappear. `LeadReconciler` (ScanmeKit) holds the rules; this applies them. A failed
     /// pull changes nothing.
     func pullLeads(eventID: UUID) async {
+        guard !sealed else { return }
         let generation = (pullGeneration[eventID] ?? 0) + 1
         pullGeneration[eventID] = generation
         let response: LeadListResponse?
         do {
             response = try await api.listLeads(eventId: eventID)
         } catch let error as APIError where error.status == 401 {
-            onAuthExpired?()
-            return
+            return  // the client reported the dead session; nothing here to reconcile
         } catch {
             response = nil
         }
@@ -216,6 +214,7 @@ final class SyncService {
     /// Sync a single record immediately after capture; for a photo lead, poll extraction to
     /// completion for responsive feedback (one lead, so no queue starvation).
     func sync(_ record: LeadRecord) async {
+        guard !sealed else { discardSealed(record); return }
         await send(record)
         if record.status == .synced, record.extractionState == .pending, let id = record.serverLeadID {
             await pollAndMerge(record, serverId: id, maxAttempts: 12)
@@ -252,6 +251,7 @@ final class SyncService {
     }
 
     private func send(_ record: LeadRecord) async {
+        guard !sealed, !record.isDeleted else { return }
         guard record.status != .syncing else { return }  // I3: per-record re-entrancy guard
         record.status = .syncing
         try? context.save()
@@ -293,7 +293,6 @@ final class SyncService {
             record.status = .pending
             record.lastError = "Sign-in expired — sign in again to sync."
             try? context.save()
-            onAuthExpired?()
         } catch let error as APIError {
             fail(record, status: error.status, message: "\(error.status): \(error.message)")
         } catch {
@@ -371,5 +370,57 @@ final class SyncService {
         ImageStore.delete(path: path)
         record.imageLocalPath = nil
         try? context.save()
+    }
+
+    /// Remove everything this device holds for the deployment: every lead, every badge photo, and
+    /// the cached event list. Used on sign-out, on a server-confirmed deactivation, and when a
+    /// different account signs in on this phone. The leads themselves stay on the server.
+    /// Returns whether everything was removed. On failure the owner marker stays, so the next
+    /// sign-in tries again instead of adopting the leftovers.
+    @discardableResult
+    func wipeLocalData() -> Bool {
+        sealed = true
+        pullGeneration = pullGeneration.mapValues { $0 + 1 }  // in-flight pulls drop their responses
+        var ok = true
+        do {
+            try context.delete(model: LeadRecord.self)
+            try context.save()
+        } catch {
+            ok = false
+        }
+        let images = (try? FileManager.default.contentsOfDirectory(at: ImageStore.directory, includingPropertiesForKeys: nil)) ?? []
+        for url in images where (try? FileManager.default.removeItem(at: url)) == nil {
+            ok = false
+        }
+        EventsCache.clear()
+        MeCache.clear()
+        URLCache.shared.removeAllCachedResponses()
+        if ok { LocalDataOwner.clear() }
+        refreshPendingCount()
+        return ok
+    }
+
+    /// True from a wipe until an account claims the device: a capture task that outlived the
+    /// sign-out, or a pull that was in flight, must not write the team's data back.
+    private(set) var sealed = false
+
+    func unseal() { sealed = false }
+
+    /// A record inserted after the wipe by a task that was still running: remove it and its photo.
+    private func discardSealed(_ record: LeadRecord) {
+        ImageStore.delete(path: record.imageLocalPath)
+        context.delete(record)
+        try? context.save()
+    }
+
+    /// How much this device holds: every lead, the ones never sent to the server, and the synced
+    /// ones with an edit not yet sent. The last two are what a sign-out would lose.
+    func localCounts() -> (leads: Int, unsynced: Int, pendingEdits: Int) {
+        let all = (try? context.fetch(FetchDescriptor<LeadRecord>())) ?? []
+        return (
+            all.count,
+            all.filter { $0.status != .synced }.count,
+            all.filter { $0.status == .synced && $0.pendingEditSync }.count
+        )
     }
 }

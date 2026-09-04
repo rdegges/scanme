@@ -11,19 +11,31 @@ final class EventsModel {
     var events: [EventOut] = []
     var isLoading = false
     var errorMessage: String?
+    /// True while the list on screen is the on-disk copy from the last successful load (no signal
+    /// at the venue). The rep can still open an event and capture; leads queue as usual.
+    var showingCached = false
 
-    /// Load the team's events. Surfaces API errors inline rather than clearing the current list,
-    /// so a transient refresh failure doesn't blank the screen.
+    /// Load the team's events. Shows the cached list first when there is nothing on screen, then
+    /// the server's. A failure keeps whatever is showing: the cache with a note, or the current
+    /// list with the error inline, never a blank screen.
     func load(api: any ScanmeAPI) async {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
+        if events.isEmpty, let cached = EventsCache.load(), !cached.isEmpty {
+            events = cached
+            showingCached = true
+        }
         do {
-            events = try await api.listEvents()
+            let fresh = try await api.listEvents()
+            guard !Task.isCancelled else { return }  // the screen is gone (signed out): keep nothing
+            events = fresh
+            showingCached = false
+            EventsCache.save(events)
         } catch let e as APIError {
-            errorMessage = e.message
+            if !showingCached { errorMessage = e.message }
         } catch {
-            errorMessage = error.localizedDescription
+            if !showingCached { errorMessage = error.localizedDescription }
         }
     }
 
@@ -41,6 +53,8 @@ final class EventsModel {
         do {
             _ = try await api.createEvent(EventCreate(name: name, timezone: timezone, startsAt: startsAt))
             events = try await api.listEvents()
+            showingCached = false
+            EventsCache.save(events)
             return true
         } catch let e as APIError {
             errorMessage = e.message

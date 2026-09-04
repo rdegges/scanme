@@ -1,0 +1,144 @@
+import XCTest
+
+/// Marketers use personal phones, so the team's data lives on the device only while the rep is
+/// signed in. Sign-out says what it removes, a deactivated account wipes, a plain expiry does not,
+/// a different account starts from an empty device, and the events home works offline.
+@MainActor
+final class LocalDataUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func launch(_ env: [String: String] = [:]) {
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST"] = "1"
+        app.launchEnvironment["UITEST_AUTH_METHODS"] = "otp,dev"
+        for (k, v) in env { app.launchEnvironment[k] = v }
+        app.launch()
+    }
+
+    private func createEvent(_ name: String) {
+        let create = app.buttons["events.empty.create"].exists ? app.buttons["events.empty.create"] : app.buttons["events.create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        create.tap()
+        let field = app.textFields["createEvent.name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(name)
+        app.buttons["createEvent.submit"].tap()
+        let row = app.staticTexts[name]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+    }
+
+    /// From event detail: capture one manual lead and come back.
+    private func captureLead(named first: String) {
+        app.buttons["event.capture"].tap()
+        let field = app.textFields["capture.firstName"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText(first)
+        let save = app.buttons["capture.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 8), "back on event detail")
+    }
+
+    private func openSettings() {
+        if app.navigationBars.buttons.firstMatch.exists, !app.navigationBars["Events"].exists {
+            app.navigationBars.buttons.firstMatch.tap()  // back to Events
+        }
+        let menu = app.buttons["events.accountMenu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.tap()
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+    }
+
+    private func deviceLeadsLabel() -> String {
+        let row = app.staticTexts["settings.deviceLeads"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        return row.label + " " + (row.value as? String ?? "")
+    }
+
+    private func devSignIn() {
+        let email = app.textFields["signin.email"]
+        XCTAssertTrue(email.waitForExistence(timeout: 10), "sign-in screen")
+        email.tap()
+        email.typeText("rep@example.com")
+        app.buttons["signin.dev"].tap()
+        XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 10))
+    }
+
+    func testSignOutNamesTheUnsyncedLeadsAndRemovesThem() {
+        launch(["UITEST_INGEST_FAILS": "1"])
+        createEvent("Wipe Show")
+        captureLead(named: "Ada")
+        captureLead(named: "Grace")
+        openSettings()
+        XCTAssertTrue(deviceLeadsLabel().contains("2 (2 unsynced)"), "two unsynced leads on the device")
+        let signOut = app.buttons["settings.signOut"]
+        var scrolls = 0
+        while !signOut.exists, scrolls < 4 { app.swipeUp(); scrolls += 1 }
+        XCTAssertTrue(signOut.waitForExistence(timeout: 5), "sign-out button (below the fold in Settings)")
+        signOut.tap()
+        let warning = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "2 unsynced leads will be lost")).firstMatch
+        XCTAssertTrue(warning.waitForExistence(timeout: 5), "the confirmation names what is lost")
+        // The dialog exposes its destructive action twice (sheet + accessibility mirror); tap one.
+        app.buttons["settings.signOut.confirm"].firstMatch.tap()
+        devSignIn()
+        openSettings()
+        XCTAssertTrue(deviceLeadsLabel().contains("0 (0 unsynced)"), "the device is empty after sign-out")
+    }
+
+    func testDeactivatedAccountIsWipedAndToldWhy() {
+        launch(["UITEST_AUTH_FAULT": "disabled"])
+        createEvent("Gone Show")
+        captureLead(named: "Ada")  // ingest succeeds, then every call 401s with account_disabled
+        app.buttons["event.viewLeads"].tap()
+        let notice = app.staticTexts["signin.notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 10), "back at sign-in with an explanation")
+        XCTAssertTrue(notice.label.contains("deactivated"), notice.label)
+        devSignIn()
+        openSettings()
+        XCTAssertTrue(deviceLeadsLabel().contains("0 (0 unsynced)"), "a deactivated account's data is gone")
+    }
+
+    func testExpiredSessionKeepsTheDeviceData() {
+        launch(["UITEST_AUTH_FAULT": "expired"])
+        createEvent("Expiry Show")
+        captureLead(named: "Ada")
+        app.buttons["event.viewLeads"].tap()
+        let notice = app.staticTexts["signin.notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 10), "back at sign-in")
+        XCTAssertTrue(notice.label.contains("expired"), notice.label)
+        devSignIn()
+        openSettings()
+        XCTAssertTrue(deviceLeadsLabel().contains("1 (0 unsynced)"), "an expiry loses nothing: \(deviceLeadsLabel())")
+    }
+
+    func testAnotherAccountSigningInStartsFromAnEmptyDevice() {
+        launch(["UITEST_AUTH_FAULT": "expired", "UITEST_OTHER_USER": "1"])
+        createEvent("Handover Show")
+        captureLead(named: "Ada")
+        app.buttons["event.viewLeads"].tap()
+        XCTAssertTrue(app.staticTexts["signin.notice"].waitForExistence(timeout: 10))
+        devSignIn()  // a different account this time
+        openSettings()
+        XCTAssertTrue(deviceLeadsLabel().contains("0 (0 unsynced)"), "the previous account's leads do not carry over")
+    }
+
+    func testOfflineLaunchShowsTheSavedEvents() {
+        launch()
+        createEvent("Cached Show")
+        app.terminate()
+        launch(["UITEST_EVENTS_OFFLINE": "1", "UITEST_KEEP_EVENTS_CACHE": "1"])
+        XCTAssertTrue(app.staticTexts["Cached Show"].waitForExistence(timeout: 10), "the saved list renders offline")
+        XCTAssertTrue(app.staticTexts["events.cached"].exists || app.otherElements["events.cached"].exists, "and says it is the saved copy")
+    }
+}

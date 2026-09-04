@@ -4,6 +4,9 @@ import Foundation
 /// is an in-memory stand-in for UI tests / SwiftUI previews. Depending on the protocol
 /// (not the concrete client) is what lets XCUITest run the post-auth flow with no backend.
 public protocol ScanmeAPI: Sendable {
+    /// Called when an authorized request ends in a 401 the client could not fix by refreshing:
+    /// the session is over. `error.isAccountDisabled` says whether the account was removed.
+    func setUnauthorizedHandler(_ handler: (@Sendable (APIError) -> Void)?) async
     func authConfig() async throws -> AuthConfigResponse
     func devSignIn(email: String) async throws -> TokenResponse
     func oidcSignIn(code: String, codeVerifier: String) async throws -> TokenResponse
@@ -50,9 +53,47 @@ public actor FakeAPI: ScanmeAPI {
     private var listedEvents: Set<UUID> = []
     public static let teammateId = UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!
 
-    public init(authMethods: Set<String> = ["otp"], teammate: Teammate = .none) {
+    /// Auth faults for the local-data tests. After the first successful ingest every call fails
+    /// with a 401 (`account_disabled`: the rep was removed; or a plain expiry) until the next
+    /// sign-in, which clears the fault.
+    public enum AuthFault: Sendable { case none, disabledAfterFirstLead, expiredAfterFirstLead }
+    private let authFault: AuthFault
+    private var faultArmed = false
+    /// Events cannot be listed (offline at the venue); the app must fall back to its cache.
+    private let eventsOffline: Bool
+    /// Ingest fails with a 503, so captured leads stay unsynced on the device.
+    private let ingestFails: Bool
+    /// The next sign-in belongs to a different account (a shared or handed-over phone).
+    private let otherUserOnSignIn: Bool
+    private var signedInAsOther = false
+    private let otherUserId = UUID()
+
+    public init(
+        authMethods: Set<String> = ["otp"], teammate: Teammate = .none, authFault: AuthFault = .none,
+        eventsOffline: Bool = false, ingestFails: Bool = false, otherUserOnSignIn: Bool = false
+    ) {
         self.authMethods = authMethods
         self.teammate = teammate
+        self.authFault = authFault
+        self.eventsOffline = eventsOffline
+        self.ingestFails = ingestFails
+        self.otherUserOnSignIn = otherUserOnSignIn
+    }
+
+    private var onUnauthorized: (@Sendable (APIError) -> Void)?
+
+    public func setUnauthorizedHandler(_ handler: (@Sendable (APIError) -> Void)?) {
+        onUnauthorized = handler
+    }
+
+    private func checkAuth() throws {
+        guard faultArmed else { return }
+        let error = APIError(
+            status: 401,
+            message: authFault == .disabledAfterFirstLead ? APIError.accountDisabledDetail : "token expired"
+        )
+        onUnauthorized?(error)
+        throw error
     }
 
     /// The other rep's lead for one event (fresh ids per event, like the real server would issue),
@@ -87,7 +128,11 @@ public actor FakeAPI: ScanmeAPI {
         MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: "owner", orgName: "QA Org")
     }
 
-    public func me() async throws -> MeResponse { seededMe() }
+    public func me() async throws -> MeResponse {
+        try checkAuth()
+        guard signedInAsOther else { return seededMe() }
+        return MeResponse(id: otherUserId, email: "other@scanme.app", fullName: "Other Rep", role: "member", orgName: "QA Org")
+    }
 
     public func authConfig() async throws -> AuthConfigResponse {
         if authMethods.isEmpty {
@@ -107,11 +152,19 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     public func devSignIn(email: String) async throws -> TokenResponse {
-        TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
+        signedIn()
+        return TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
     }
 
     public func oidcSignIn(code: String, codeVerifier: String) async throws -> TokenResponse {
-        TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
+        signedIn()
+        return TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
+    }
+
+    /// A fresh sign-in ends any armed auth fault; with `otherUserOnSignIn` it is another account.
+    private func signedIn() {
+        faultArmed = false
+        if otherUserOnSignIn { signedInAsOther = true }
     }
 
     public func emailStart(email: String) async throws -> EmailStartResponse {
@@ -123,10 +176,15 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     public func refresh() async throws -> TokenResponse {
-        TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
+        try checkAuth()
+        return TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
     }
 
-    public func listEvents() async throws -> [EventOut] { events }
+    public func listEvents() async throws -> [EventOut] {
+        try checkAuth()
+        if eventsOffline { throw APIError(status: -1, message: "Could not connect to the server.") }
+        return events
+    }
 
     public func createEvent(_ event: EventCreate) async throws -> EventOut {
         let out = EventOut(
@@ -158,6 +216,8 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     public func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {
+        try checkAuth()
+        if ingestFails { throw APIError(status: 503, message: "server unavailable") }
         guard events.contains(where: { $0.id == eventId }) else {
             throw APIError(status: 404, message: "event not found")  // matches the backend's _get_event
         }
@@ -183,10 +243,12 @@ public actor FakeAPI: ScanmeAPI {
         leadsByEvent[eventId] = existing
         leadsById[out.id] = out
         if lead.imageObjectKey != nil { extractable.insert(out.id) }
+        if authFault != .none { faultArmed = true }  // the next call finds the account gone or the token dead
         return out
     }
 
     public func listLeads(eventId: UUID) async throws -> LeadListResponse {
+        try checkAuth()
         guard events.contains(where: { $0.id == eventId }) else {
             throw APIError(status: 404, message: "event not found")  // matches the backend's _get_event
         }

@@ -25,6 +25,9 @@ final class SignInModel {
     var authRequestId: UUID?
     var isLoading = false
     var errorMessage: String?
+    /// A sign-in the server refused because the account is disabled: the view routes it to the
+    /// device wipe instead of showing the raw message.
+    var onAccountDisabled: (() -> Void)?
 
     var config: AuthConfigResponse? {
         if case .ready(let config) = configState { return config }
@@ -118,6 +121,8 @@ final class SignInModel {
         defer { isLoading = false }
         do {
             try await body()
+        } catch let e as APIError where e.isAccountDisabled {
+            onAccountDisabled?()
         } catch let e as APIError {
             errorMessage = e.message
         } catch where OIDCSignIn.isCancellation(error) {

@@ -22,6 +22,17 @@ enum BackendConfig {
         return url
     }
 
+    /// The same server written two ways ("https://x.com" and "https://x.com/") must not count as a
+    /// switch, because a switch removes this device's data.
+    nonisolated static func normalized(_ url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
+        if (parts.scheme == "https" && parts.port == 443) || (parts.scheme == "http" && parts.port == 80) { parts.port = nil }
+        while parts.path.hasSuffix("/") { parts.path.removeLast() }
+        return parts.url ?? url
+    }
+
     /// Plain http is only for a server on this machine or network (ATS blocks it anywhere else).
     nonisolated static func isLocal(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased() else { return false }
@@ -54,6 +65,9 @@ enum BackendConfig {
 @Observable
 final class Session {
     var me: MeResponse?
+    /// Why the user is looking at the sign-in screen again (expired, deactivated). Shown there,
+    /// cleared by the next successful sign-in.
+    var notice: String?
 
     var isSignedIn: Bool { me != nil }
     var role: String? { me?.role }
@@ -92,50 +106,114 @@ final class AppEnvironment {
             case "vanishes": .vanishes
             default: .none
             }
-            let fake = FakeAPI(authMethods: methods, teammate: teammate)
+            // Local-data seams: UITEST_AUTH_FAULT=disabled|expired (every call 401s after the first
+            // ingest), UITEST_EVENTS_OFFLINE=1, UITEST_INGEST_FAILS=1, UITEST_OTHER_USER=1 (the next
+            // sign-in is another account). The events cache is wiped per launch like the store,
+            // unless a test keeps it to prove the offline fallback (UITEST_KEEP_EVENTS_CACHE=1).
+            let fault: FakeAPI.AuthFault = switch uiEnv["UITEST_AUTH_FAULT"] {
+            case "disabled": .disabledAfterFirstLead
+            case "expired": .expiredAfterFirstLead
+            default: .none
+            }
+            let fake = FakeAPI(
+                authMethods: methods, teammate: teammate, authFault: fault,
+                eventsOffline: uiEnv["UITEST_EVENTS_OFFLINE"] == "1",
+                ingestFails: uiEnv["UITEST_INGEST_FAILS"] == "1",
+                otherUserOnSignIn: uiEnv["UITEST_OTHER_USER"] == "1"
+            )
+            if uiEnv["UITEST_KEEP_EVENTS_CACHE"] != "1" { EventsCache.clear() }
+            LocalDataOwner.clear()
             api = fake
             tokenStore = InMemoryTokenStore()
             if uiEnv["UITEST_SIGNED_OUT"] != "1" {
                 session.me = fake.seededMe()
             }
+            installUnauthorizedHandler()
             return
         }
         #endif
         isUITest = false
         let store = KeychainTokenStore()
         tokenStore = store
-        // Background-capable session so the sync worker can run while backgrounded.
+        // Background-capable session so the sync worker can run while backgrounded. No URL cache:
+        // responses carry lead PII and must not outlive the session on disk.
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         // The URL is read per request, so "Save server URL" in Settings takes effect at once.
         api = APIClient(
             baseURL: { BackendConfig.url ?? BackendConfig.placeholder },
             tokens: store, session: URLSession(configuration: config)
         )
+        installUnauthorizedHandler()
     }
 
-    /// On launch, if we hold tokens, hydrate the session from /v1/me (refreshing on 401).
-    func bootstrap() async {
-        guard tokenStore.accessToken != nil else { return }
-        do {
-            try await loadMe()
-        } catch {
-            // Access token likely expired; try one refresh then reload.
-            if (try? await api.refresh()) != nil {
-                try? await loadMe()
-            } else {
-                signOut()
+    /// Every authorized request goes through the client, so this is the one place a dead session
+    /// is noticed, whichever screen or background task hit it.
+    private func installUnauthorizedHandler() {
+        let api = self.api
+        Task { [weak self] in
+            await api.setUnauthorizedHandler { error in
+                Task { @MainActor in self?.sessionEnded(by: error) }
             }
         }
     }
 
-    func loadMe() async throws {
-        session.me = try await api.me()
+    func sessionEnded(by error: APIError) {
+        guard session.isSignedIn || tokenStore.accessToken != nil else { return }  // already handled
+        if error.isAccountDisabled {
+            accountDisabled()
+        } else {
+            signOut(notice: Self.expiredNotice)
+        }
     }
 
-    func signOut() {
-        tokenStore.clear()
+    static let expiredNotice = "Your session expired. Sign in again to keep syncing. Nothing on this device was lost."
+    static let deactivatedNotice = "Your account was deactivated. The leads on this device were removed."
+    static let wipeFailedNotice = "Some leads on this device could not be removed. Sign in and sign out again to retry."
+    static let tokensStuckNotice = "Signed out, but the saved sign-in could not be removed from this device. Restart the app and sign out again."
+
+    /// Set by the root view, which owns the store: remove this device's data when the server says
+    /// the account is gone. Returns whether everything was removed.
+    var onAccountDisabled: (() -> Bool)?
+
+    /// On launch, if we hold tokens, hydrate the session from /v1/me. The client refreshes an expired
+    /// access token itself and reports a dead session (expired or disabled) through
+    /// `sessionEnded(by:)`. With no signal, the last known account is restored so the booth still
+    /// opens on Events and the cached event list.
+    func bootstrap() async {
+        guard tokenStore.accessToken != nil else { return }
+        do {
+            try await loadMe()
+        } catch let error as APIError where error.status == 401 {
+            _ = error  // reported by the client; `sessionEnded(by:)` has the say
+        } catch {
+            if let cached = MeCache.load() { session.me = cached }
+        }
+    }
+
+    func loadMe() async throws {
+        let me = try await api.me()
+        session.me = me
+        session.notice = nil
+        MeCache.save(me)
+    }
+
+    /// Drop the credentials and the session. The device's data is the caller's call: an expiry
+    /// keeps it (the rep signs back in and sync resumes), a real sign-out or deactivation wipes it.
+    func signOut(notice: String? = nil) {
+        let cleared = tokenStore.clear()
+        MeCache.clear()
         session.reset()
+        session.notice = cleared ? notice : Self.tokensStuckNotice
+    }
+
+    /// The server said the account is disabled: this device's data goes, and the sign-in screen
+    /// says why (or that some of it could not be removed).
+    func accountDisabled() {
+        let wiped = onAccountDisabled?() ?? true
+        signOut(notice: wiped ? Self.deactivatedNotice : Self.wipeFailedNotice)
     }
 
     /// The camera doesn't exist in the Simulator (or under UI tests), so fall back to the

@@ -19,6 +19,13 @@ struct SignInView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
                 header
 
+                if let notice = env.session.notice {
+                    Label(notice, systemImage: "info.circle")
+                        .font(Theme.Typography.secondary)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("signin.notice")
+                }
+
                 switch model.configState {
                 case .loading:
                     ProgressView("Connecting…")
@@ -44,6 +51,7 @@ struct SignInView: View {
             .padding(Theme.Spacing.lg)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onAppear { model.onAccountDisabled = { env.accountDisabled() } }
         .disabled(model.isLoading)
         .overlay {
             if model.isLoading {

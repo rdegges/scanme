@@ -159,6 +159,44 @@ func authFlowChecks() async {
     }
 }
 
+final class FiredBox: @unchecked Sendable { var error: APIError? }
+
+/// A disabled account whose access token already lapsed answers the first request with a plain
+/// expiry and the refresh with `account_disabled`. The client must surface the second, and tell
+/// the app through the unauthorized handler.
+@MainActor
+func deadSessionChecks() async {
+    print("APIClient dead sessions")
+    func unauthorized(_ detail: String, _ req: URLRequest) -> (HTTPURLResponse, Data) {
+        (HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+         Data(#"{"detail":"\#(detail)"}"#.utf8))
+    }
+    let store = InMemoryTokenStore(accessToken: "stale", refreshToken: "r")
+    MockURLProtocol.handler = { req in
+        if req.url!.path.hasSuffix("/v1/auth/refresh") { return unauthorized("account_disabled", req) }
+        return unauthorized("invalid or expired token", req)
+    }
+    let client = makeClient(store)
+    let fired = FiredBox()
+    client.setUnauthorizedHandler { fired.error = $0 }
+    do {
+        _ = try await client.me()
+        c.ok(false, "me() must throw for a disabled account")
+    } catch let e as APIError {
+        c.ok(e.isAccountDisabled, "the refresh's account_disabled wins over the original expiry")
+    } catch { c.ok(false, "unexpected error: \(error)") }
+    c.ok(fired.error?.isAccountDisabled == true, "the app is told the account is disabled, not just expired")
+
+    // A plain expiry (refresh also expired) is reported as such.
+    let store2 = InMemoryTokenStore(accessToken: "stale", refreshToken: "r")
+    MockURLProtocol.handler = { req in unauthorized(req.url!.path.hasSuffix("/v1/auth/refresh") ? "invalid refresh token" : "invalid or expired token", req) }
+    let client2 = makeClient(store2)
+    let fired2 = FiredBox()
+    client2.setUnauthorizedHandler { fired2.error = $0 }
+    _ = try? await client2.me()
+    c.ok(fired2.error != nil && fired2.error?.isAccountDisabled == false, "an ordinary expiry is reported as an expiry")
+}
+
 @MainActor
 func apiChecks() async {
     print("APIClient")
@@ -289,6 +327,7 @@ normalizationChecks()
 syncChecks()
 badgeParserChecks()
 await apiChecks()
+await deadSessionChecks()
 await authFlowChecks()
 
 // MARK: - PKCE / OIDC flow (RFC 7636 appendix B test vector)
