@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.extraction import review_reasons
 from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
@@ -49,6 +50,21 @@ async def _enqueue_extraction(request: Request, enqueue: dict | None) -> None:
 def _scorable(email, first_name, last_name, full_name_raw, company) -> bool:
     has_name = bool((first_name and last_name) or full_name_raw)
     return bool(email) or (has_name and bool(company))
+
+
+_REVIEW_POLICY_FIELDS = frozenset({"email", "last_name", "company"})
+
+
+def _needs_review_no_extraction(email, last_name, company) -> bool:
+    """Same missing-field policy the extraction worker applies to photo leads (M1 §15), for a
+    lead with no image — manual entry or a QR scan. No AI confidence signal exists here, so the
+    threshold check is a no-op (overall_confidence/threshold both 1.0 -> never trips)."""
+    return bool(
+        review_reasons(
+            email=email, last_name=last_name, company=company,
+            overall_confidence=1.0, threshold=1.0,
+        )
+    )
 
 
 def _validate_image_object_key(image_object_key: str | None, user: CurrentUser) -> None:
@@ -161,6 +177,13 @@ async def _create_lead_with_dedup(
         "badge_symbology": body.badge_symbology,
         "image_object_key": body.image_object_key,
         "extraction_state": "pending" if body.image_object_key else None,
+        # A photo lead's needs_review is decided by the worker once extraction finishes; a
+        # manual/QR lead gets no extraction job at all, so it must be judged now or never.
+        "needs_review": (
+            False
+            if body.image_object_key
+            else _needs_review_no_extraction(email, body.last_name, body.company)
+        ),
         "consent_basis": consent_basis,
         "consent_method": consent_method,
         "notice_version": event.notice_version,
@@ -385,6 +408,16 @@ async def patch_lead(
     lead.scorable = _scorable(
         lead.email, lead.first_name, lead.last_name, lead.full_name_raw, lead.company
     )
+    # A manual/QR lead has no extraction job to maintain its flag, so re-derive it when one of
+    # the fields the policy reads changes. An explicit needs_review in the same request wins,
+    # and an edit that touches none of those fields (notes, hot flag) leaves a rep's deliberate
+    # clear alone instead of silently re-flagging the lead.
+    if (
+        lead.image_object_key is None
+        and "needs_review" not in data
+        and data.keys() & _REVIEW_POLICY_FIELDS
+    ):
+        lead.needs_review = _needs_review_no_extraction(lead.email, lead.last_name, lead.company)
     if custom_values is not None:
         # Last-wins de-dupe by field_id so a repeated field_id can't violate the unique
         # constraint and 500 (B4); the key is looked up server-side, not taken from client (B9).
