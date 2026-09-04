@@ -39,6 +39,16 @@ final class CaptureModel {
             || !filledCustomValues.isEmpty
     }
 
+    /// Required questions the rep has not answered yet. Enforced here because the server does not:
+    /// an admin who marks a qualifier required means it.
+    var missingRequired: [CustomFieldOut] {
+        customFields.filter { field in
+            field.required && (customValues[field.id]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+    }
+
+    var canSave: Bool { hasContent && missingRequired.isEmpty }
+
     /// Non-empty custom answers as ingest DTOs, keyed to their field definition.
     var filledCustomValues: [LeadCustomValueIn] {
         customFields.compactMap { field in

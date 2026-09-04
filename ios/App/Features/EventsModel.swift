@@ -14,6 +14,11 @@ final class EventsModel {
     /// True while the list on screen is the on-disk copy from the last successful load (no signal
     /// at the venue). The rep can still open an event and capture; leads queue as usual.
     var showingCached = false
+    /// Active (the booth list) or Past (archived). Filtered here over the full list, so the choice
+    /// works offline and switching is instant.
+    var scope: EventScope = .active
+
+    var visible: [EventOut] { events.filter { scope.matches(status: $0.status) } }
 
     /// Load the team's events. Shows the cached list first when there is nothing on screen, then
     /// the server's. A failure keeps whatever is showing: the cache with a note, or the current
@@ -55,6 +60,7 @@ final class EventsModel {
             events = try await api.listEvents()
             showingCached = false
             EventsCache.save(events)
+            scope = .active  // the new event is active; do not hide it behind Past
             return true
         } catch let e as APIError {
             errorMessage = e.message

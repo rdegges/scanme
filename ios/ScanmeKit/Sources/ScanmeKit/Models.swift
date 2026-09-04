@@ -54,6 +54,54 @@ public struct MeResponse: Codable, Sendable, Equatable {
     public let orgName: String
 }
 
+/// Admins and the owner manage the team and the events; members capture.
+public enum Role {
+    public static func isAdmin(_ role: String?) -> Bool {
+        role == "admin" || role == "owner"
+    }
+}
+
+/// The custom-field types the capture form knows how to render.
+public enum CustomFieldType: String, CaseIterable, Sendable, Identifiable {
+    case text, number, boolean
+    case singleSelect = "single_select"
+    case multiSelect = "multi_select"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .text: "Text"
+        case .number: "Number"
+        case .boolean: "Yes / no"
+        case .singleSelect: "Choose one"
+        case .multiSelect: "Choose many"
+        }
+    }
+
+    public var hasOptions: Bool { self == .singleSelect || self == .multiSelect }
+}
+
+public enum CustomFieldKey {
+    /// A stable key from a human label: lowercase ASCII words joined by underscores, at most 80
+    /// characters ("Budget (USD)" -> "budget_usd"). Exports and the leaderboard read this key.
+    public static func slug(_ label: String) -> String {
+        let folded = label.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+        var out = ""
+        var pendingSeparator = false
+        for ch in folded {
+            if ch.isASCII, ch.isLetter || ch.isNumber {
+                if pendingSeparator, !out.isEmpty { out.append("_") }
+                pendingSeparator = false
+                out.append(ch)
+            } else {
+                pendingSeparator = true
+            }
+        }
+        return String(out.prefix(80))
+    }
+}
+
 public struct CustomFieldOut: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let key: String
@@ -77,6 +125,47 @@ public struct EventOut: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let noticeVersion: String
     public let createdBy: UUID
     public let createdAt: String
+}
+
+/// A partial event update (admins). Only the fields set here are sent; the server keeps the rest.
+/// `location` is the one nullable column, so clearing it sends an explicit null.
+public struct EventPatch: Encodable, Sendable, Equatable {
+    public var name: String?
+    public var timezone: String?
+    public var startsAt: String?
+    public var endsAt: String?
+    public var location: Patch<String> = .unset
+    public var status: String?
+
+    public init(
+        name: String? = nil, timezone: String? = nil, startsAt: String? = nil, endsAt: String? = nil,
+        location: Patch<String> = .unset, status: String? = nil
+    ) {
+        self.name = name
+        self.timezone = timezone
+        self.startsAt = startsAt
+        self.endsAt = endsAt
+        self.location = location
+        self.status = status
+    }
+
+    public var isEmpty: Bool {
+        name == nil && timezone == nil && startsAt == nil && endsAt == nil && !location.isSet && status == nil
+    }
+
+    enum CodingKeys: String, CodingKey { case name, timezone, startsAt, endsAt, location, status }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(timezone, forKey: .timezone)
+        try c.encodeIfPresent(startsAt, forKey: .startsAt)
+        try c.encodeIfPresent(endsAt, forKey: .endsAt)
+        if case .set(let value) = location {
+            if let value { try c.encode(value, forKey: .location) } else { try c.encodeNil(forKey: .location) }
+        }
+        try c.encodeIfPresent(status, forKey: .status)
+    }
 }
 
 public struct EventDetail: Codable, Sendable, Equatable, Identifiable {

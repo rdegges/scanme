@@ -449,6 +449,26 @@ do {
          "Captured by Grace Hopper · edited by you", "my edit to a teammate's lead reads as 'you'")
 }
 
+// MARK: - Event admin rules
+
+print("EventAdminRules")
+do {
+    c.ok(EventScope.active.matches(status: "active") && !EventScope.active.matches(status: "archived"), "Active shows active events")
+    c.ok(EventScope.past.matches(status: "archived") && !EventScope.past.matches(status: "active"), "Past shows archived events")
+    c.ok(Role.isAdmin("owner") && Role.isAdmin("admin"), "owners and admins manage events")
+    c.ok(!Role.isAdmin("member") && !Role.isAdmin(nil), "members and signed-out do not")
+    c.eq(CustomFieldKey.slug("Budget (USD)"), "budget_usd", "labels become snake_case keys")
+    c.eq(CustomFieldKey.slug("  Décision maker?  "), "decision_maker", "accents fold, punctuation and edges drop")
+    c.eq(CustomFieldKey.slug(String(repeating: "a", count: 100)).count, 80, "keys are capped at the server's 80")
+    c.ok(CustomFieldType(rawValue: "single_select")?.hasOptions == true && CustomFieldType.text.hasOptions == false, "select types carry options")
+    let enc = JSONEncoder(); enc.keyEncodingStrategy = .convertToSnakeCase; enc.outputFormatting = .sortedKeys
+    c.eq(String(decoding: try enc.encode(EventPatch(status: "archived")), as: UTF8.self), #"{"status":"archived"}"#,
+         "an event patch sends only the fields that are set")
+    c.eq(String(decoding: try enc.encode(EventPatch(location: .set(nil))), as: UTF8.self), #"{"location":null}"#,
+         "clearing the location sends an explicit null")
+    c.ok(EventPatch().isEmpty && !EventPatch(name: "x").isEmpty, "an empty patch is detectable, so Save with no changes sends nothing")
+} catch { c.ok(false, "EventAdminRules threw: \(error)") }
+
 // MARK: - LeadReconciler (pull + reconcile rules)
 
 print("LeadReconciler")

@@ -115,8 +115,9 @@ final class AppEnvironment {
             case "expired": .expiredAfterFirstLead
             default: .none
             }
+            // UITEST_ROLE=member exercises the non-admin views (no create/edit, member empty state).
             let fake = FakeAPI(
-                authMethods: methods, teammate: teammate, authFault: fault,
+                authMethods: methods, teammate: teammate, role: uiEnv["UITEST_ROLE"] ?? "owner", authFault: fault,
                 eventsOffline: uiEnv["UITEST_EVENTS_OFFLINE"] == "1",
                 ingestFails: uiEnv["UITEST_INGEST_FAILS"] == "1",
                 otherUserOnSignIn: uiEnv["UITEST_OTHER_USER"] == "1"

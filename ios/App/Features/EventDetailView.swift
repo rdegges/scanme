@@ -8,14 +8,17 @@ import SwiftUI
 /// demoted into a collapsed "Event details". The stat strip reads the on-device store (`@Query`), so
 /// it's instant and correct offline.
 struct EventDetailView: View {
-    let event: EventOut
+    @State private var event: EventOut
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(EventsModel.self) private var eventsModel: EventsModel?
+    @Environment(\.dismiss) private var dismiss
     @Query private var leads: [LeadRecord]
     @State private var model = Model()
+    @State private var showingEdit = false
 
     init(event: EventOut) {
-        self.event = event
+        _event = State(initialValue: event)
         let id = event.id
         _leads = Query(filter: #Predicate<LeadRecord> { $0.eventID == id })
     }
@@ -33,6 +36,25 @@ struct EventDetailView: View {
         .navigationTitle(event.name)
         .navigationBarTitleDisplayMode(.large)
         .task { await model.load(eventID: event.id, api: env.api) }
+        .toolbar {
+            if Role.isAdmin(env.session.role) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Edit") { showingEdit = true }
+                        .accessibilityIdentifier("event.edit")
+                }
+            }
+        }
+        .sheet(isPresented: $showingEdit, onDismiss: {
+            // Custom fields commit on their own screen, so the details card refreshes after any visit.
+            Task { await model.load(eventID: event.id, api: env.api) }
+        }) {
+            EditEventSheet(event: event) { updated in
+                let archivedChanged = updated.status != event.status
+                event = updated
+                Task { await eventsModel?.load(api: env.api) }  // not awaited before leaving: never strand the admin here
+                if archivedChanged { dismiss() }  // the event changed lists, so go back to them
+            }
+        }
     }
 
     // MARK: - Capture (the money action)

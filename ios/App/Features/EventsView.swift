@@ -26,18 +26,43 @@ struct EventsView: View {
                 }
                 .task { await model.load(api: env.api) }
                 .refreshable { await model.load(api: env.api) }
+                .environment(model)
         }
     }
 
+    private var canManage: Bool { Role.isAdmin(env.session.role) }
+
     @ViewBuilder
     private var content: some View {
-        if model.events.isEmpty, model.isLoading {
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if model.events.isEmpty {
-            emptyState
-        } else {
-            eventList
+        VStack(spacing: 0) {
+            Picker("Show", selection: $model.scope) {
+                ForEach(EventScope.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, Theme.Spacing.md)
+            .padding(.vertical, Theme.Spacing.xs)
+            .accessibilityIdentifier("events.scope")
+            if model.events.isEmpty, model.isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.visible.isEmpty {
+                if let message = model.errorMessage {
+                    // Nothing to show AND the load failed: say so, or an admin is told to create an
+                    // event and a member to ask for one when the real problem is the network.
+                    Text(message)
+                        .font(Theme.Typography.secondary)
+                        .foregroundStyle(Theme.Palette.error)
+                        .padding(.horizontal, Theme.Spacing.md)
+                        .accessibilityIdentifier("events.error")
+                }
+                switch model.scope {
+                case .active where canManage: emptyState
+                case .active: memberEmptyState
+                case .past: pastEmptyState
+                }
+            } else {
+                eventList
+            }
         }
     }
 
@@ -54,7 +79,7 @@ struct EventsView: View {
                     .font(Theme.Typography.secondary)
                     .foregroundStyle(Theme.Palette.error)
             }
-            ForEach(model.events) { event in
+            ForEach(model.visible) { event in
                 NavigationLink(value: event) {
                     EventRow(event: event)
                 }
@@ -74,6 +99,25 @@ struct EventsView: View {
                 .frame(maxWidth: 280)
                 .accessibilityIdentifier("events.empty.create")
         }
+    }
+
+    /// A rep whose admin has not created the event yet. Members cannot create one.
+    private var memberEmptyState: some View {
+        ScanmeEmptyState(
+            icon: "calendar",
+            title: "No active events",
+            message: "Ask an admin to create one. It appears here as soon as they do."
+        ) { EmptyView() }
+            .accessibilityIdentifier("events.memberEmpty")
+    }
+
+    private var pastEmptyState: some View {
+        ScanmeEmptyState(
+            icon: "archivebox",
+            title: "No past events",
+            message: "Events an admin archives move here."
+        ) { EmptyView() }
+            .accessibilityIdentifier("events.pastEmpty")
     }
 
     @ToolbarContentBuilder
@@ -101,13 +145,15 @@ struct EventsView: View {
             }
         }
 
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showingCreate = true
-            } label: {
-                Label("Create Event", systemImage: "plus")
+        if canManage {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showingCreate = true
+                } label: {
+                    Label("Create Event", systemImage: "plus")
+                }
+                .accessibilityIdentifier("events.create")
             }
-            .accessibilityIdentifier("events.create")
         }
     }
 
@@ -170,9 +216,7 @@ private struct CreateEventSheet: View {
                     TextField("Name", text: $name)
                         .textInputAutocapitalization(.words)
                         .accessibilityIdentifier("createEvent.name")
-                    TextField("Timezone", text: $timezone)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
+                    TimeZonePicker(selection: $timezone)
                 }
                 Section("Start") {
                     DatePicker(
@@ -180,6 +224,8 @@ private struct CreateEventSheet: View {
                         selection: $startsAt,
                         displayedComponents: [.date, .hourAndMinute]
                     )
+                    // Wall time in the event's zone, not the phone's: 9:00 in New York is 9:00.
+                    .environment(\.timeZone, TimeZone(identifier: timezone) ?? .current)
                 }
                 if let message = model.errorMessage {
                     Section {

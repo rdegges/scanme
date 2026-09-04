@@ -18,6 +18,8 @@ public protocol ScanmeAPI: Sendable {
     func createEvent(_ event: EventCreate) async throws -> EventOut
     func event(_ id: UUID) async throws -> EventDetail
     func addCustomField(eventId: UUID, field: CustomFieldCreate) async throws -> CustomFieldOut
+    func patchEvent(_ id: UUID, _ patch: EventPatch) async throws -> EventOut
+    func deleteCustomField(eventId: UUID, fieldId: UUID) async throws
     func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut
     func listLeads(eventId: UUID) async throws -> LeadListResponse
     func lead(_ id: UUID) async throws -> LeadOut
@@ -36,7 +38,10 @@ extension APIClient: ScanmeAPI {}
 /// Lives in ScanmeKit so it can build DTOs via their internal initializers.
 public actor FakeAPI: ScanmeAPI {
     public let userId = UUID()
+    /// The seeded account's role ("owner" by default; UITEST_ROLE=member exercises the member views).
+    private let role: String
     private var events: [EventOut] = []
+    private var customFieldsByEvent: [UUID: [CustomFieldOut]] = [:]
     private var leadsByEvent: [UUID: [LeadOut]] = [:]
     private var leadsById: [UUID: LeadOut] = [:]
     // Leads ingested with an image — simulate async vision extraction filling their fields.
@@ -69,11 +74,13 @@ public actor FakeAPI: ScanmeAPI {
     private let otherUserId = UUID()
 
     public init(
-        authMethods: Set<String> = ["otp"], teammate: Teammate = .none, authFault: AuthFault = .none,
-        eventsOffline: Bool = false, ingestFails: Bool = false, otherUserOnSignIn: Bool = false
+        authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
+        authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFails: Bool = false,
+        otherUserOnSignIn: Bool = false
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
+        self.role = role
         self.authFault = authFault
         self.eventsOffline = eventsOffline
         self.ingestFails = ingestFails
@@ -125,7 +132,7 @@ public actor FakeAPI: ScanmeAPI {
     /// The seeded session the app installs in UI-test mode (auth bypassed). Nonisolated so the
     /// app's synchronous init can read it without awaiting the actor (uses only immutable lets).
     public nonisolated func seededMe() -> MeResponse {
-        MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: "owner", orgName: "QA Org")
+        MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: role, orgName: "QA Org")
     }
 
     public func me() async throws -> MeResponse {
@@ -204,15 +211,39 @@ public actor FakeAPI: ScanmeAPI {
         return EventDetail(
             id: e.id, name: e.name, timezone: e.timezone, startsAt: e.startsAt, endsAt: e.endsAt,
             location: e.location, status: e.status, consentBasis: e.consentBasis,
-            noticeVersion: e.noticeVersion, createdBy: e.createdBy, createdAt: e.createdAt, customFields: []
+            noticeVersion: e.noticeVersion, createdBy: e.createdBy, createdAt: e.createdAt,
+            customFields: customFieldsByEvent[id] ?? []
         )
     }
 
     public func addCustomField(eventId: UUID, field: CustomFieldCreate) async throws -> CustomFieldOut {
-        CustomFieldOut(
+        let out = CustomFieldOut(
             id: UUID(), key: field.key, label: field.label, fieldType: field.fieldType,
             options: field.options, required: field.required, scope: field.scope, sortOrder: field.sortOrder
         )
+        customFieldsByEvent[eventId, default: []].append(out)
+        return out
+    }
+
+    public func deleteCustomField(eventId: UUID, fieldId: UUID) async throws {
+        customFieldsByEvent[eventId]?.removeAll { $0.id == fieldId }
+    }
+
+    public func patchEvent(_ id: UUID, _ patch: EventPatch) async throws -> EventOut {
+        guard let idx = events.firstIndex(where: { $0.id == id }) else {
+            throw APIError(status: 404, message: "event not found")
+        }
+        let e = events[idx]
+        let updated = EventOut(
+            id: e.id, name: patch.name ?? e.name, timezone: patch.timezone ?? e.timezone,
+            startsAt: patch.startsAt ?? e.startsAt, endsAt: patch.endsAt ?? e.endsAt,
+            location: { if case .set(let v) = patch.location { return v } else { return e.location } }(),
+            status: patch.status ?? e.status,
+            consentBasis: e.consentBasis, noticeVersion: e.noticeVersion, createdBy: e.createdBy,
+            createdAt: e.createdAt
+        )
+        events[idx] = updated
+        return updated
     }
 
     public func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {

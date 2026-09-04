@@ -139,7 +139,7 @@ struct CaptureView: View {
         VStack(spacing: Theme.Spacing.xs) {
             Button("Save lead", action: save)
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(!model.hasContent)
+                .disabled(!model.canSave)
                 .accessibilityIdentifier("capture.save")
             Text("Saves offline — capture the next lead right away.")
                 .font(Theme.Typography.caption)
@@ -174,19 +174,19 @@ private struct CustomFieldInput: View {
 
     @ViewBuilder
     private var content: some View {
-        switch field.fieldType {
-        case "boolean":
+        switch CustomFieldType(rawValue: field.fieldType) {
+        case .boolean:
             Toggle(labelText, isOn: Binding(
                 get: { value == "true" },
                 set: { value = $0 ? "true" : "false" }
             ))
             .tint(Theme.Palette.accent)
-        case "single_select":
+        case .singleSelect:
             Picker(labelText, selection: $value) {
                 Text("—").tag("")
                 ForEach(field.options ?? [], id: \.self) { Text($0).tag($0) }
             }
-        case "multi_select":
+        case .multiSelect:
             Menu {
                 ForEach(field.options ?? [], id: \.self) { option in
                     Button { toggle(option) } label: {
@@ -196,13 +196,13 @@ private struct CustomFieldInput: View {
             } label: {
                 LabeledContent(labelText, value: value.isEmpty ? "None" : value)
             }
-        case "number":
+        case .number:
             LabeledContent(labelText) {
                 TextField("", text: $value)
                     .keyboardType(.numbersAndPunctuation)
                     .multilineTextAlignment(.trailing)
             }
-        default:  // text — full width, label above (LabeledContent squishes prose into a trailing sliver)
+        case .text, nil:  // text — full width, label above (LabeledContent squishes prose into a trailing sliver)
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 Text(labelText)
                     .font(Theme.Typography.caption)

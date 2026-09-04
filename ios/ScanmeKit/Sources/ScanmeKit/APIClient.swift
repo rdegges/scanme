@@ -201,6 +201,16 @@ public final class APIClient: Sendable {
         try await send(.post, "v1/events/\(eventId.uuidString)/custom-fields", body: field, as: CustomFieldOut.self)
     }
 
+    public func patchEvent(_ id: UUID, _ patch: EventPatch) async throws -> EventOut {
+        try await send(.patch, "v1/events/\(id.uuidString)", body: patch, as: EventOut.self)
+    }
+
+    public func deleteCustomField(eventId: UUID, fieldId: UUID) async throws {
+        _ = try await performAuthed(as: EmptyResponse.self, authorized: true) {
+            self.makeRequest(.delete, "v1/events/\(eventId.uuidString)/custom-fields/\(fieldId.uuidString)", authorized: true)
+        }
+    }
+
     // MARK: - Leads
     public func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {
         try await send(
