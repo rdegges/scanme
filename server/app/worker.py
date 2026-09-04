@@ -17,9 +17,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from arq import Retry
+from arq import Retry, cron
 from arq.connections import RedisSettings
-from sqlalchemy import and_, or_, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -30,6 +30,17 @@ from app.database import SessionLocal
 from app.models import ExtractionJob, Lead
 
 logger = logging.getLogger(__name__)
+
+PROVIDER_UNAVAILABLE = "extraction_provider_unavailable"
+
+
+def arq_job_id(job_id) -> str:
+    """One ARQ job per extraction job: a re-enqueue while a delivery is queued or in flight is
+    a no-op (ARQ deduplicates on this id), so the sweep and an ARQ retry never race two
+    deliveries. Results are not kept (WorkerSettings.keep_result = 0), so a finished job can be
+    enqueued again by the sweep."""
+    return f"extract:{job_id}"
+
 
 # (extraction contact key -> lead column). full_name/phone map to the *_raw columns.
 _FIELD_MAP = (
@@ -76,11 +87,13 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
     job_id = uuid.UUID(str(job_id))
     lead_id = uuid.UUID(str(lead_id))
 
-    # 1) Atomically claim the job. queued/failed are always claimable; a 'running' job is only
-    #    re-claimable once its started_at is older than the stale timeout (a worker that was
-    #    killed/timed-out mid-flight). The single UPDATE makes the transition exclusive, so a
-    #    redelivery can't double-process a FRESH running job. 0 rows means either the ingest
-    #    commit hasn't landed yet (retry) or the job is done/refused/actively running elsewhere.
+    # 1) Atomically claim the job. 'queued' is claimable; a 'running' job is only re-claimable
+    #    once its started_at is older than the stale timeout (a worker that was killed or timed
+    #    out mid-flight). Terminal states (done/refused/failed) are never re-run by a stray
+    #    delivery; the sweep moves a job back to 'queued' first when it should run again. The
+    #    single UPDATE makes the transition exclusive, so a redelivery can't double-process a
+    #    FRESH running job. 0 rows means either the ingest commit hasn't landed yet (retry) or
+    #    the job is terminal / actively running elsewhere.
     stale_before = now() - timedelta(seconds=settings.extraction_stale_running_seconds)
     async with _session() as db:
         claimed = (
@@ -89,7 +102,7 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
                 .where(
                     ExtractionJob.id == job_id,
                     or_(
-                        ExtractionJob.state.in_(("queued", "failed")),
+                        ExtractionJob.state == "queued",
                         and_(
                             ExtractionJob.state == "running",
                             ExtractionJob.started_at < stale_before,
@@ -97,9 +110,10 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
                     ),
                 )
                 .values(state="running", started_at=now(), attempts=ExtractionJob.attempts + 1)
-                .returning(ExtractionJob.id)
+                .returning(ExtractionJob.attempts)
             )
         ).scalar_one_or_none()
+        attempts = claimed
         if claimed is None:
             existing = await db.get(ExtractionJob, job_id)
             if existing is None:
@@ -112,25 +126,35 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
     try:
         provider = get_extraction_provider()
     except Exception as exc:  # noqa: BLE001 — misconfiguration; keep image for a retry
-        await _finalize(job_id, lead_id, lead_state="failed",
-                        job_state="failed", error=f"provider_init_failed: {exc}")
+        await _finalize(
+            job_id,
+            lead_id,
+            lead_state="failed",
+            job_state="failed",
+            error=f"provider_init_failed: {exc}",
+        )
         return "failed"
     if provider is None:
         # No AI configured (self-host without a key, or the key wasn't wired into the worker):
-        # route the lead to manual review but KEEP the image and leave the job re-runnable
-        # (state 'failed' is re-claimable) so extraction can complete once a key is configured.
-        # Purging here would silently destroy the only copy of the capture.
-        await _finalize(job_id, lead_id, lead_state="needs_review",
-                        job_state="failed", error="extraction_provider_unavailable")
+        # route the lead to manual review but KEEP the image; sweep_stuck_jobs re-enqueues
+        # these once a provider exists. Purging here would silently destroy the only copy of
+        # the capture.
+        await _finalize(
+            job_id,
+            lead_id,
+            lead_state="needs_review",
+            job_state="failed",
+            error=PROVIDER_UNAVAILABLE,
+        )
         return "needs_review"
     try:
         image_bytes = await asyncio.to_thread(storage.get_object, object_key)
     except Exception as exc:  # noqa: BLE001 — transient/ordering; keep image for a retry
-        return await _fail_or_retry(ctx, job_id, lead_id, f"image_fetch_failed: {exc}")
+        return await _fail_or_retry(job_id, lead_id, f"image_fetch_failed: {exc}", attempts)
     try:
         result = await asyncio.to_thread(provider.extract, image_bytes)
     except Exception as exc:  # noqa: BLE001 — keep image for a retry/manual re-trigger
-        return await _fail_or_retry(ctx, job_id, lead_id, f"extraction_failed: {exc}")
+        return await _fail_or_retry(job_id, lead_id, f"extraction_failed: {exc}", attempts)
 
     # 3) Write back, then purge — we got what we needed from the image.
     state = await _apply_result(job_id, lead_id, result)
@@ -170,9 +194,7 @@ async def _apply_result(job_id, lead_id, result) -> str:
                 setattr(lead, attr, value)
                 written.append(contact_key)
         confidence = {
-            k: result.per_field_confidence[k]
-            for k in written
-            if k in result.per_field_confidence
+            k: result.per_field_confidence[k] for k in written if k in result.per_field_confidence
         }
         lead.per_field_confidence = confidence or None
         lead.overall_confidence = result.overall_confidence
@@ -186,8 +208,14 @@ async def _apply_result(job_id, lead_id, result) -> str:
             overall_confidence=result.overall_confidence,
             threshold=settings.extraction_confidence_threshold,
         )
-        lead.needs_review = bool(reasons)
-        lead.extraction_state = "needs_review" if reasons else "done"
+        if lead.updated_by is not None and not lead.needs_review:
+            # A teammate already finished this lead by hand (and cleared review). A late
+            # extraction, for example a sweep re-run after an API key was added, fills gaps
+            # above but must not reopen their review.
+            lead.extraction_state = "done"
+        else:
+            lead.needs_review = bool(reasons)
+            lead.extraction_state = "needs_review" if reasons else "done"
         # Clear any stale error from a prior failed attempt (e.g. a provider-unavailable run that
         # later succeeded once the key was configured) so the poll endpoint doesn't report done +
         # a stale error (codex P2).
@@ -205,27 +233,105 @@ async def _finalize(job_id, lead_id, *, lead_state, job_state, error) -> None:
             lead.extraction_state, lead.needs_review = lead_state, True
 
 
-async def _fail_or_retry(ctx: dict, job_id, lead_id, error: str) -> str:
-    """A TRANSIENT failure (image fetch / extraction call): retry via ARQ until the try count
-    reaches settings.extraction_max_tries, then finalize to 'failed' on the last attempt so it
-    can't loop forever (B2). On a retry, release the claim (running -> queued) and record the
-    error but DON'T finalize the lead — it stays 'pending' so the next attempt can re-claim it.
-    The image is retained either way so a retry/manual re-trigger can still read it."""
-    job_try = ctx.get("job_try", 1)
-    if job_try < settings.extraction_max_tries:
+async def _fail_or_retry(job_id, lead_id, error: str, attempts: int) -> str:
+    """A TRANSIENT failure (image fetch / extraction call): retry via ARQ until the job's own
+    attempt count (from the claim, so it survives redeliveries and sweeps) reaches
+    settings.extraction_max_tries, then finalize to 'failed' so it can't loop forever (B2). On
+    a retry, release the claim (running -> queued) and record the error but DON'T finalize the
+    lead — it stays 'pending' so the next attempt can re-claim it. The image is retained either
+    way so a retry can still read it."""
+    if attempts < settings.extraction_max_tries:
         async with _session() as db:
             job = await db.get(ExtractionJob, job_id)
             if job is not None:
                 job.state, job.error = "queued", error
-        raise Retry(defer=min(2**job_try, 30))
+        raise Retry(defer=min(2**attempts, 30))
     await _finalize(job_id, lead_id, lead_state="failed", job_state="failed", error=error)
     return "failed"
 
 
+async def sweep_stuck_jobs(ctx: dict) -> int:
+    """Re-enqueue extraction jobs that would otherwise sit forever.
+
+    Three cases. (1) 'queued' and untouched for extraction_stale_running_seconds: the API's
+    enqueue is best-effort, so a Redis blip at ingest time leaves a durable job row with no
+    queue entry. (2) 'running' past the same threshold: ARQ's job timeout cancelled the
+    delivery after the claim and dropped the queue entry; the claim's stale-running rule lets a
+    fresh delivery take it over. (3) 'failed' with PROVIDER_UNAVAILABLE: a self-host that
+    captured badges before an API key was configured; once a provider exists the kept images
+    can finally be read, and the attempts spent on that configuration problem are reset. Jobs
+    that exhausted their real attempts stay failed.
+
+    `started_at` doubles as "last touched" for queued jobs: the sweep stamps it on re-enqueue
+    so the same job is not re-enqueued on every run while it waits for a worker. Bounded per
+    run; returns how many were handed to the queue."""
+    cutoff = now() - timedelta(seconds=settings.extraction_stale_running_seconds)
+    try:
+        provider_ready = get_extraction_provider() is not None
+    except Exception as exc:  # noqa: BLE001 — a bad EXTRACTION_PROVIDER must not stop cases 1-2
+        logger.warning("sweep: extraction provider misconfigured (%s); skipping re-runs", exc)
+        provider_ready = False
+    conditions = [
+        and_(
+            ExtractionJob.state == "queued",
+            func.coalesce(ExtractionJob.started_at, ExtractionJob.created_at) < cutoff,
+            ExtractionJob.attempts < settings.extraction_max_tries,
+        ),
+        and_(
+            ExtractionJob.state == "running",
+            ExtractionJob.started_at < cutoff,
+            ExtractionJob.attempts < settings.extraction_max_tries,
+        ),
+    ]
+    if provider_ready:
+        conditions.append(
+            and_(ExtractionJob.state == "failed", ExtractionJob.error == PROVIDER_UNAVAILABLE)
+        )
+    async with _session() as db:
+        jobs = (
+            (
+                await db.execute(
+                    select(ExtractionJob)
+                    .where(or_(*conditions))
+                    .order_by(ExtractionJob.created_at)
+                    .limit(settings.extraction_sweep_batch_size)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        touched = now()
+        for job in jobs:
+            if job.state == "running":
+                continue  # the claim re-takes a stale running job; only the delivery is missing
+            if job.error == PROVIDER_UNAVAILABLE:
+                job.attempts = 0
+            job.state, job.error, job.started_at = "queued", None, touched
+        picked = [(j.id, j.lead_id, j.image_object_key) for j in jobs]
+    redis = ctx["redis"]
+    enqueued = 0
+    for job_id, lead_id, object_key in picked:
+        job = await redis.enqueue_job(
+            "extract_vision",
+            job_id=str(job_id),
+            lead_id=str(lead_id),
+            object_key=object_key,
+            _job_id=arq_job_id(job_id),
+        )
+        enqueued += job is not None  # None: a delivery for this job is already queued/running
+    if picked:
+        logger.info("sweep: %d stuck job(s) found, %d handed to the queue", len(picked), enqueued)
+    return enqueued
+
+
 class WorkerSettings:
     functions = [ping, extract_vision]
+    cron_jobs = [cron(sweep_stuck_jobs, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55})]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_tries = settings.extraction_max_tries
+    # Results are never read, and a kept result would block the sweep from re-enqueueing a
+    # finished job under its stable id (see arq_job_id).
+    keep_result = 0
     # Bound a single attempt so a hung vision call can't hold a job 'running' forever; a job
     # exceeding this is picked up again once it passes the stale-running threshold (B2).
     job_timeout = settings.extraction_job_timeout_seconds

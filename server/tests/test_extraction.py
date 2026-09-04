@@ -159,7 +159,7 @@ async def test_rep_edits_win_over_extraction(client, monkeypatch):
 
 
 async def test_double_delivery_does_not_reprocess(client, monkeypatch):
-    # A redelivered job must not be processed twice (atomic queued/failed -> running claim).
+    # A redelivered job must not be processed twice (atomic queued -> running claim).
     _use_stub(monkeypatch)
     deleted = _patch_storage(monkeypatch, b"\xff\xd8canned")
     token, event_id = await _setup(client)
@@ -299,6 +299,6 @@ async def test_no_provider_degrades_to_needs_review(client, monkeypatch):
     assert poll["job_state"] == "failed"
     assert poll["error"] == "extraction_provider_unavailable"
     # A missing key is a config error, not a terminal extraction — KEEP the
-    # image (job state 'failed' is re-claimable) so extraction completes once a key is added.
+    # image; the worker sweep re-queues the job once a key is added and extraction completes.
     # Purging here would silently destroy the only copy of the capture.
     assert deleted == []

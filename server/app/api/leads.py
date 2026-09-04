@@ -22,6 +22,7 @@ from app.schemas import (
     LeadOut,
     LeadPatch,
 )
+from app.worker import arq_job_id
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +31,8 @@ router = APIRouter(tags=["leads"])
 
 async def _enqueue_extraction(request: Request, enqueue: dict | None) -> None:
     """Best-effort enqueue of the vision-extraction job. The ExtractionJob row is the durable
-    record; if the ARQ pool is absent (tests) or Redis is down, the row persists for a later
-    sweep/retry rather than losing the work."""
+    record; if the ARQ pool is absent (tests) or Redis is down, the row stays 'queued' and the
+    worker's periodic sweep (app.worker.sweep_stuck_jobs) enqueues it later."""
     if enqueue is None:
         return
     pool = getattr(request.app.state, "arq_pool", None)
@@ -43,8 +44,9 @@ async def _enqueue_extraction(request: Request, enqueue: dict | None) -> None:
             job_id=enqueue["job_id"],
             lead_id=enqueue["lead_id"],
             object_key=enqueue["object_key"],
+            _job_id=arq_job_id(enqueue["job_id"]),
         )
-    except Exception:  # noqa: BLE001 — durable job row remains; enqueue is best-effort
+    except Exception:  # noqa: BLE001 — the job row remains for the worker sweep
         logger.warning("failed to enqueue extraction job %s", enqueue.get("job_id"))
 
 

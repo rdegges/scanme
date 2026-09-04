@@ -19,7 +19,7 @@ if not settings.is_production:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Hold an ARQ pool so handlers can enqueue extraction jobs. Skipped under tests, and
-    tolerant of an unreachable Redis (the durable ExtractionJob row is the backstop) so the
+    tolerant of an unreachable Redis (the job row persists and the worker sweep enqueues it) so the
     API still boots for self-host/dev without the worker stack."""
     check_production_runtime(settings)
     app.state.arq_pool = None

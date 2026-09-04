@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     # re-claimable so the lead isn't stranded; the ARQ job_timeout bounds a single attempt (B2).
     extraction_job_timeout_seconds: int = 120
     extraction_stale_running_seconds: int = 300
+    # The worker sweeps every few minutes for jobs stuck 'queued' or 'running' longer than
+    # extraction_stale_running_seconds and for jobs that failed only because no AI provider was
+    # configured, once one is. Bounded per run so a backlog drains steadily.
+    extraction_sweep_batch_size: int = 50
     # PII default: delete the captured image once extraction reaches a terminal state.
     retain_capture_image: bool = False
 
