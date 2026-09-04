@@ -6,3 +6,7 @@ __pycache__/
 .git/
 .env
 *.md
+# Only PEM roots reach the image from docker/certs/ (git-ignore does not apply to build contexts).
+docker/certs/*
+!docker/certs/*.crt
+!docker/certs/.gitkeep

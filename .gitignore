@@ -38,6 +38,9 @@ htmlcov/
 *.key
 secrets/
 .local/
+# Local corporate root CAs for the backend image (see server/Dockerfile)
+server/docker/certs/*
+!server/docker/certs/.gitkeep
 
 # ---- Editors / tooling ----
 .idea/
