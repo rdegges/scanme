@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import auth, events, export, health, leads, me, stats, uploads
 from app.config import settings
+from app.core.guardrails import check_production_runtime
 
 # In dev, surface app logs (incl. the console-email OTP) at INFO. Production wires
 # its own structured logging and never logs OTP codes.
@@ -20,6 +21,7 @@ async def lifespan(app: FastAPI):
     """Hold an ARQ pool so handlers can enqueue extraction jobs. Skipped under tests, and
     tolerant of an unreachable Redis (the durable ExtractionJob row is the backstop) so the
     API still boots for self-host/dev without the worker stack."""
+    check_production_runtime(settings)
     app.state.arq_pool = None
     if settings.environment.lower() != "test":
         try:

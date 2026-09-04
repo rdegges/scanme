@@ -45,6 +45,11 @@ class EmailVerifyRequest(BaseModel):
     device_id: str | None = None
 
 
+class DevAuthRequest(BaseModel):
+    email: EmailStr
+    device_id: str | None = None
+
+
 class OIDCAuthRequest(BaseModel):
     code: str = Field(min_length=1, max_length=4096)
     # RFC 7636 §4.1: 43-128 chars from the unreserved set.

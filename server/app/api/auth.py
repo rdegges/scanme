@@ -12,6 +12,7 @@ from app.deps import CurrentUser, get_current_user
 from app.models import AuthRequest, RefreshToken, User
 from app.schemas import (
     AuthConfigResponse,
+    DevAuthRequest,
     EmailStartRequest,
     EmailStartResponse,
     EmailVerifyRequest,
@@ -28,8 +29,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 @router.get("/config", response_model=AuthConfigResponse)
 async def auth_config() -> AuthConfigResponse:
     """Public: the sign-in methods this deployment offers, so the app renders its sign-in
-    screen from server config instead of a baked-in build. `dev_bypass` is a placeholder
-    until that method lands; it always reads false today."""
+    screen from server config instead of a baked-in build."""
     oidc_cfg = None
     if settings.oidc_enabled:
         try:
@@ -47,9 +47,35 @@ async def auth_config() -> AuthConfigResponse:
         org_name=settings.organization_name,
         privacy_policy_url=settings.privacy_policy_url or None,
         email_otp=settings.email_otp_enabled,
-        dev_bypass=False,
+        dev_bypass=settings.dev_bypass_enabled,
         oidc=oidc_cfg,
     )
+
+
+def require_dev_bypass() -> None:
+    if not settings.dev_bypass_enabled:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+
+
+@router.post(
+    "/dev",
+    response_model=TokenResponse,
+    dependencies=[Depends(require_dev_bypass)],
+    include_in_schema=settings.dev_bypass_enabled,
+)
+async def dev_auth(body: DevAuthRequest, db: AsyncSession = Depends(get_db)):
+    """Local development only: sign in as any allowlisted email with no code and no identity
+    provider. Exists only when AUTH_DEV_BYPASS is on AND ENVIRONMENT is development or test;
+    the production boot check refuses to start with it on."""
+    email = str(body.email).lower()
+    if not _email_allowed(email):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "this email domain is not permitted")
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if user is None:
+        user = User(email=email, full_name=email.split("@")[0], role=await _new_user_role(db))
+        db.add(user)
+        await db.flush()
+    return await issue_tokens(db, user, body.device_id)
 
 
 def require_oidc() -> None:

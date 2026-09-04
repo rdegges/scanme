@@ -75,6 +75,9 @@ services:
       JWT_SECRET: dev-secret-change-me
       ENVIRONMENT: development
       EMAIL_PROVIDER: console
+      # Local default: sign in from the app with no code. Set AUTH_DEV_BYPASS=false in
+      # server/.env to exercise the email-code path (`make otp` reads the codes).
+      AUTH_DEV_BYPASS: ${AUTH_DEV_BYPASS:-true}
       S3_ENDPOINT_URL: http://minio:9000
       S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:${MINIO_HOST_PORT:-9000}}
       S3_REGION: us-east-1

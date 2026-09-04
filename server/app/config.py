@@ -1,9 +1,11 @@
+import os
 from functools import lru_cache
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EMAIL_PROVIDERS = frozenset({"console", "smtp", "memory", "disabled"})
+ENVIRONMENTS = frozenset({"development", "test", "staging", "production"})
 
 
 class Settings(BaseSettings):
@@ -35,6 +37,11 @@ class Settings(BaseSettings):
     oidc_issuer: str = ""
     oidc_client_id: str = ""
     oidc_redirect_uri: str = "scanme://oidc/callback"
+
+    # Local development only: POST /v1/auth/dev signs in any (allowlisted) email with no code
+    # and no identity provider. Ignored unless ENVIRONMENT is development or test, and refused
+    # outright by the production boot check.
+    auth_dev_bypass: bool = False
 
     # Email. "disabled" turns the one-time-code sign-in off entirely (a deployment that uses
     # only SSO); the /v1/auth/email/* routes then answer 404.
@@ -107,6 +114,16 @@ class Settings(BaseSettings):
     # are enabled solely for configured origins (never with a "*" wildcard) (B8).
     cors_origins: list[str] = []
 
+    @field_validator("environment")
+    @classmethod
+    def _known_environment(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v == "prod":
+            v = "production"
+        if v not in ENVIRONMENTS:
+            raise ValueError(f"ENVIRONMENT must be one of {sorted(ENVIRONMENTS)}, got {v!r}")
+        return v
+
     @field_validator("email_provider")
     @classmethod
     def _known_email_provider(cls, v: str) -> str:
@@ -122,6 +139,14 @@ class Settings(BaseSettings):
     @property
     def oidc_enabled(self) -> bool:
         return bool(self.oidc_issuer.strip() and self.oidc_client_id.strip())
+
+    @property
+    def dev_bypass_enabled(self) -> bool:
+        """On only in development/test, and never on a managed platform: Render sets RENDER=true
+        on every service, so a deploy that forgot ENVIRONMENT still cannot expose the bypass."""
+        if os.environ.get("RENDER"):
+            return False
+        return self.auth_dev_bypass and self.environment in {"development", "test"}
 
     @staticmethod
     def _to_asyncpg(url: str) -> str:
@@ -144,7 +169,7 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.environment.lower() in {"production", "prod"}
+        return self.environment == "production"
 
 
 @lru_cache

@@ -11,6 +11,8 @@ from pathlib import Path
 # --- force test configuration before importing the app ---------------------- #
 os.environ["ENVIRONMENT"] = "test"
 os.environ["EMAIL_PROVIDER"] = "memory"
+# The dev compose stack turns the no-code sign-in on; tests must start with it off.
+os.environ["AUTH_DEV_BYPASS"] = "false"
 os.environ["JWT_SECRET"] = "test-secret-test-secret-test-secret-0123"
 
 _TEST_DB = "scanme_test"

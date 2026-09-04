@@ -94,4 +94,4 @@ async def seed() -> None:
 
 if __name__ == "__main__":
     asyncio.run(seed())
-    print("seed: done. Sign in as", SEED_EMAIL, "(OTP is in the api logs — `make otp`).")
+    print("seed: done. Sign in as", SEED_EMAIL, "(the OTP is in the api log: `make otp`).")
