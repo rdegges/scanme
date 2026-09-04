@@ -67,7 +67,7 @@ struct SettingsView: View {
             Button("Save server URL", action: saveServerURL)
                 .disabled(serverURL.trimmingCharacters(in: .whitespaces).isEmpty)
             if urlSaved {
-                Label("Saved — relaunch scanme to connect to the new server.", systemImage: "checkmark.circle.fill")
+                Label("Saved — scanme now talks to this server.", systemImage: "checkmark.circle.fill")
                     .font(Theme.Typography.caption)
                     .foregroundStyle(Theme.Palette.success)
             }
@@ -75,7 +75,7 @@ struct SettingsView: View {
             Text("Server")
         } footer: {
             Text("The backend this app syncs to. Self-hosters point this at their own deployment; a "
-                 + "packaged build ships with one baked in. Applies on next launch.")
+                 + "packaged build ships with one baked in. Applies immediately; you are signed out.")
         }
     }
 

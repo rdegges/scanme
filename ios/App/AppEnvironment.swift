@@ -5,10 +5,11 @@ import ScanmeKit
 /// Per-instance backend URL. A company's App Store build bakes one in; an OSS/self-host build
 /// lets the user enter their server URL on first run (BUILD_PLAN §6.3). Stored in UserDefaults.
 enum BackendConfig {
-    private static let key = "scanme.backendURL"
-    static let `default` = URL(string: "http://localhost:8000")!
+    nonisolated private static let key = "scanme.backendURL"
+    nonisolated static let `default` = URL(string: "http://localhost:8000")!
 
-    static var url: URL {
+    // Read by the API client at request time from any thread (UserDefaults is thread-safe).
+    nonisolated static var url: URL {
         get { UserDefaults.standard.string(forKey: key).flatMap(URL.init) ?? `default` }
         set { UserDefaults.standard.set(newValue.absoluteString, forKey: key) }
     }
@@ -39,17 +40,24 @@ final class AppEnvironment {
     let session = Session()
     let isUITest: Bool
 
-    init(baseURL: URL = BackendConfig.url) {
+    init() {
         #if DEBUG
         // UI-test mode — DEBUG-only, so the bypass and FakeAPI are stripped from release builds.
         // Installs a pre-seeded signed-in session + in-memory backend so XCUITest drives the
         // post-auth flow deterministically with no server and no OTP.
-        if ProcessInfo.processInfo.environment["UITEST"] == "1" {
+        let uiEnv = ProcessInfo.processInfo.environment
+        if uiEnv["UITEST"] == "1" {
             isUITest = true
-            let fake = FakeAPI()
+            // UITEST_AUTH_METHODS drives the fake's /v1/auth/config ("otp,oidc,dev"; "" = the
+            // server is unreachable); UITEST_SIGNED_OUT=1 starts on the sign-in screen instead of
+            // the seeded session so the sign-in UI itself can be tested.
+            let methods = Set((uiEnv["UITEST_AUTH_METHODS"] ?? "otp").split(separator: ",").map(String.init))
+            let fake = FakeAPI(authMethods: methods)
             api = fake
             tokenStore = InMemoryTokenStore()
-            session.me = fake.seededMe()
+            if uiEnv["UITEST_SIGNED_OUT"] != "1" {
+                session.me = fake.seededMe()
+            }
             return
         }
         #endif
@@ -59,7 +67,8 @@ final class AppEnvironment {
         // Background-capable session so the sync worker can run while backgrounded.
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
-        api = APIClient(baseURL: baseURL, tokens: store, session: URLSession(configuration: config))
+        // The URL is read per request, so "Save server URL" in Settings takes effect at once.
+        api = APIClient(baseURL: { BackendConfig.url }, tokens: store, session: URLSession(configuration: config))
     }
 
     /// On launch, if we hold tokens, hydrate the session from /v1/me (refreshing on 401).

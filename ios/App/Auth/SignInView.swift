@@ -1,11 +1,13 @@
 import ScanmeKit
 import SwiftUI
 
-/// Sign-in screen (BUILD_PLAN §6.1): passwordless email OTP. A successful verify yields a
-/// server-minted session JWT and then `env.loadMe()`, which RootView observes to re-route off
-/// the sign-in screen.
+/// Sign-in screen, rendered from the server's `GET /v1/auth/config`: single sign-on when the
+/// deployment has an identity provider, an email code when it allows one, and a developer
+/// sign-in on a local stack. A successful sign-in yields a server-minted session and then
+/// `env.loadMe()`, which RootView observes to re-route off this screen.
 struct SignInView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.openURL) private var openURL
     @State private var model = SignInModel()
     @State private var showingSettings = false
     @FocusState private var focusedField: Field?
@@ -17,13 +19,24 @@ struct SignInView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
                 header
 
-                emailSection
+                switch model.configState {
+                case .loading:
+                    ProgressView("Connecting…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, Theme.Spacing.lg)
+                        .accessibilityIdentifier("signin.loading")
+                case .unreachable(let message):
+                    unreachable(message)
+                case .ready(let config):
+                    methods(config)
+                }
 
                 if let errorMessage = model.errorMessage {
                     Text(errorMessage)
                         .font(Theme.Typography.secondary)
                         .foregroundStyle(Theme.Palette.error)
                         .accessibilityLabel("Error: \(errorMessage)")
+                        .accessibilityIdentifier("signin.error")
                 }
             }
             .padding(Theme.Spacing.lg)
@@ -49,7 +62,10 @@ struct SignInView: View {
             .accessibilityLabel("Server settings")
             .accessibilityIdentifier("signin.settings")
         }
-        .sheet(isPresented: $showingSettings) { SettingsView() }
+        .sheet(isPresented: $showingSettings, onDismiss: { Task { await model.loadConfig(api: env.api) } }) {
+            SettingsView()
+        }
+        .task { await model.loadConfig(api: env.api) }
     }
 
     private var header: some View {
@@ -65,10 +81,11 @@ struct SignInView: View {
             .accessibilityHidden(true)
             Text("scanme")
                 .font(Theme.Typography.hero)
-            Text("Capture booth leads in seconds — scan a badge, ship a clean lead.")
+            Text(model.config?.orgName ?? "Capture booth leads in seconds — scan a badge, ship a clean lead.")
                 .font(Theme.Typography.secondary)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .accessibilityIdentifier("signin.org")
             // Always show which deployment receives the credentials entered below — on a shared
             // booth device, a silently repointed server URL must be visible, not discoverable
             // only by opening Settings.
@@ -82,8 +99,85 @@ struct SignInView: View {
         .padding(.bottom, Theme.Spacing.sm)
     }
 
+    private func unreachable(_ message: String) -> some View {
+        Card {
+            VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                Label(message, systemImage: "wifi.exclamationmark")
+                    .font(Theme.Typography.body)
+                    .accessibilityIdentifier("signin.unreachable")
+                Text("Check your connection, or point the app at your company's server in Settings.")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Retry") { Task { await model.loadConfig(api: env.api) } }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .accessibilityIdentifier("signin.retry")
+                    Button("Settings") { showingSettings = true }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
+            }
+        }
+    }
+
     @ViewBuilder
-    private var emailSection: some View {
+    private func methods(_ config: AuthConfigResponse) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
+            if let oidc = config.oidc {
+                Button {
+                    Task { await model.signInWithSSO(config: oidc, api: env.api, loadMe: { try await env.loadMe() }) }
+                } label: {
+                    Label("Continue with single sign-on", systemImage: "person.badge.key")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .accessibilityIdentifier("signin.sso")
+            }
+
+            if config.emailOtp || config.devBypass {
+                if config.oidc != nil { divider }
+                emailSection(config)
+            }
+
+            if !config.emailOtp && config.oidc == nil && !config.devBypass {
+                Text("This server offers no way to sign in. Ask your administrator to configure one.")
+                    .font(Theme.Typography.secondary)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let policy = config.privacyPolicyUrl, let url = URL(string: policy) {
+                Button("Privacy policy") { openURL(url) }
+                    .font(Theme.Typography.caption)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("signin.privacy")
+            }
+        }
+    }
+
+    private var sendCodeButton: some View {
+        Button("Send code") {
+            focusedField = nil
+            Task {
+                await model.sendCode(api: env.api)
+                if model.codeRequested { focusedField = .code }
+            }
+        }
+        .disabled(!model.canSendCode)
+        .accessibilityIdentifier("signin.sendCode")
+    }
+
+    private var divider: some View {
+        HStack(spacing: Theme.Spacing.md) {
+            Rectangle().fill(.quaternary).frame(height: 1)
+            Text("or")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+            Rectangle().fill(.quaternary).frame(height: 1)
+        }
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func emailSection(_ config: AuthConfigResponse) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
             TextField("Email", text: $model.email)
                 .textContentType(.emailAddress)
@@ -96,6 +190,7 @@ struct SignInView: View {
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: Theme.Radius.md))
                 .disabled(model.codeRequested)
                 .accessibilityLabel("Email address")
+                .accessibilityIdentifier("signin.email")
 
             if model.codeRequested {
                 TextField("6-digit code", text: $model.code)
@@ -112,12 +207,11 @@ struct SignInView: View {
                     }
 
                 Button("Verify") {
-                    Task {
-                        await model.verify(api: env.api, loadMe: { try await env.loadMe() })
-                    }
+                    Task { await model.verify(api: env.api, loadMe: { try await env.loadMe() }) }
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(!model.canVerify)
+                .accessibilityIdentifier("signin.verify")
 
                 Button("Use a different email") {
                     model.authRequestId = nil
@@ -128,16 +222,25 @@ struct SignInView: View {
                 .font(Theme.Typography.secondary)
                 .frame(maxWidth: .infinity)
             } else {
-                Button("Send code") {
-                    focusedField = nil
-                    Task {
-                        await model.sendCode(api: env.api)
-                        if model.codeRequested { focusedField = .code }
+                if config.emailOtp {
+                    // Primary when it is the only way in; secondary under the SSO button.
+                    if config.oidc == nil {
+                        sendCodeButton.buttonStyle(PrimaryButtonStyle())
+                    } else {
+                        sendCodeButton.buttonStyle(SecondaryButtonStyle())
                     }
                 }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!model.canSendCode)
+                if config.devBypass {
+                    Button("Developer sign-in (no code)") {
+                        focusedField = nil
+                        Task { await model.devSignIn(api: env.api, loadMe: { try await env.loadMe() }) }
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(!model.canSendCode)
+                    .accessibilityIdentifier("signin.dev")
+                }
             }
         }
     }
 }
+

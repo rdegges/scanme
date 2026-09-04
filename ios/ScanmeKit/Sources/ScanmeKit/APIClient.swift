@@ -20,12 +20,22 @@ public enum HTTPMethod: String, Sendable {
 /// Client for the scanme `/v1` API (BUILD_PLAN §19). Foundation/URLSession only, so it
 /// builds and unit-tests on macOS and links unchanged into the iOS app.
 public final class APIClient: Sendable {
-    public let baseURL: URL
+    private let baseURLProvider: @Sendable () -> URL
     private let session: URLSession
     private let tokens: TokenStoring
 
-    public init(baseURL: URL, tokens: TokenStoring, session: URLSession = .shared) {
-        self.baseURL = baseURL
+    /// The server every request goes to, read at request time so a URL the user saves in
+    /// Settings applies to the next call without a relaunch.
+    public var baseURL: URL { baseURLProvider() }
+
+    public convenience init(baseURL: URL, tokens: TokenStoring, session: URLSession = .shared) {
+        self.init(baseURL: { baseURL }, tokens: tokens, session: session)
+    }
+
+    public init(
+        baseURL: @escaping @Sendable () -> URL, tokens: TokenStoring, session: URLSession = .shared
+    ) {
+        self.baseURLProvider = baseURL
         self.tokens = tokens
         self.session = session
     }
@@ -122,6 +132,23 @@ public final class APIClient: Sendable {
     }
 
     // MARK: - Auth
+    public func authConfig() async throws -> AuthConfigResponse {
+        try await perform(makeRequest(.get, "v1/auth/config", authorized: false), as: AuthConfigResponse.self)
+    }
+
+    public func devSignIn(email: String) async throws -> TokenResponse {
+        let tokens = try await send(.post, "v1/auth/dev", body: ["email": email], as: TokenResponse.self, authorized: false)
+        store(tokens)
+        return tokens
+    }
+
+    public func oidcSignIn(code: String, codeVerifier: String) async throws -> TokenResponse {
+        let body = ["code": code, "code_verifier": codeVerifier]
+        let tokens = try await send(.post, "v1/auth/oidc", body: body, as: TokenResponse.self, authorized: false)
+        store(tokens)
+        return tokens
+    }
+
     public func emailStart(email: String) async throws -> EmailStartResponse {
         try await send(.post, "v1/auth/email/start", body: ["email": email], as: EmailStartResponse.self, authorized: false)
     }

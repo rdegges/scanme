@@ -4,6 +4,9 @@ import Foundation
 /// is an in-memory stand-in for UI tests / SwiftUI previews. Depending on the protocol
 /// (not the concrete client) is what lets XCUITest run the post-auth flow with no backend.
 public protocol ScanmeAPI: Sendable {
+    func authConfig() async throws -> AuthConfigResponse
+    func devSignIn(email: String) async throws -> TokenResponse
+    func oidcSignIn(code: String, codeVerifier: String) async throws -> TokenResponse
     func emailStart(email: String) async throws -> EmailStartResponse
     func emailVerify(authRequestId: UUID, code: String) async throws -> TokenResponse
     func refresh() async throws -> TokenResponse
@@ -36,7 +39,12 @@ public actor FakeAPI: ScanmeAPI {
     // Leads ingested with an image — simulate async vision extraction filling their fields.
     private var extractable: Set<UUID> = []
 
-    public init() {}
+    /// Which sign-in methods the fake advertises ("otp", "oidc", "dev"); empty = unreachable server.
+    private let authMethods: Set<String>
+
+    public init(authMethods: Set<String> = ["otp"]) {
+        self.authMethods = authMethods
+    }
 
     // Canned "extraction" result used for the simulated photo flow (UI tests + previews).
     private static let cannedEmail = "ada@analyticalengines.example"
@@ -53,6 +61,31 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     public func me() async throws -> MeResponse { seededMe() }
+
+    public func authConfig() async throws -> AuthConfigResponse {
+        if authMethods.isEmpty {
+            throw APIError(status: -1, message: "Could not connect to the server.")
+        }
+        let oidc = authMethods.contains("oidc")
+            ? OIDCPublicConfig(
+                issuer: "https://idp.example.com", clientId: "fake-client",
+                authorizationEndpoint: "https://idp.example.com/authorize",
+                redirectUri: "scanme://oidc/callback", scopes: ["openid", "profile", "email"]
+            )
+            : nil
+        return AuthConfigResponse(
+            orgName: "QA Org", privacyPolicyUrl: "https://example.com/privacy",
+            emailOtp: authMethods.contains("otp"), devBypass: authMethods.contains("dev"), oidc: oidc
+        )
+    }
+
+    public func devSignIn(email: String) async throws -> TokenResponse {
+        TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
+    }
+
+    public func oidcSignIn(code: String, codeVerifier: String) async throws -> TokenResponse {
+        TokenResponse(accessToken: "uitest", refreshToken: "uitest", tokenType: "bearer", expiresIn: 900)
+    }
 
     public func emailStart(email: String) async throws -> EmailStartResponse {
         EmailStartResponse(authRequestId: UUID())

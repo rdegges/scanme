@@ -122,6 +122,43 @@ func ok200(_ json: String, _ req: URLRequest) -> (HTTPURLResponse, Data) {
     (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
 }
 
+
+@MainActor
+func authFlowChecks() async {
+    print("APIClient auth flows")
+    // authConfig is public: no bearer even when tokens exist.
+    let store = InMemoryTokenStore(accessToken: "old", refreshToken: "oldr")
+    MockURLProtocol.handler = { req in
+        c.ok(req.url!.path.hasSuffix("/v1/auth/config"), "config path")
+        c.eq(req.value(forHTTPHeaderField: "Authorization"), nil, "config request carries no bearer")
+        return ok200(#"{"org_name":"Acme","privacy_policy_url":null,"email_otp":true,"dev_bypass":false,"oidc":{"issuer":"https://i","client_id":"c","authorization_endpoint":"https://i/a","redirect_uri":"scanme://oidc/callback","scopes":["openid"]}}"#, req)
+    }
+    do {
+        let cfg = try await makeClient(store).authConfig()
+        c.eq(cfg.orgName, "Acme", "config decodes org name")
+        c.eq(cfg.oidc?.clientId, "c", "config decodes the oidc block")
+    } catch { c.ok(false, "authConfig threw: \(error)") }
+
+    // devSignIn and oidcSignIn both persist the returned session tokens.
+    for (name, call) in [
+        ("devSignIn", { (client: APIClient) async throws -> TokenResponse in try await client.devSignIn(email: "rep@example.com") }),
+        ("oidcSignIn", { (client: APIClient) async throws -> TokenResponse in try await client.oidcSignIn(code: "abc", codeVerifier: "v") }),
+    ] {
+        let fresh = InMemoryTokenStore()
+        MockURLProtocol.handler = { req in
+            c.ok(req.url!.path.hasSuffix(name == "devSignIn" ? "/v1/auth/dev" : "/v1/auth/oidc"), "\(name) path")
+            c.eq(req.httpMethod, "POST", "\(name) is a POST")
+            c.eq(req.value(forHTTPHeaderField: "Authorization"), nil, "\(name) sends no bearer")
+            return ok200(#"{"access_token":"acc2","refresh_token":"ref2","token_type":"bearer","expires_in":900}"#, req)
+        }
+        do {
+            _ = try await call(makeClient(fresh))
+            c.eq(fresh.accessToken, "acc2", "\(name) stored the access token")
+            c.eq(fresh.refreshToken, "ref2", "\(name) stored the refresh token")
+        } catch { c.ok(false, "\(name) threw: \(error)") }
+    }
+}
+
 @MainActor
 func apiChecks() async {
     print("APIClient")
@@ -252,4 +289,58 @@ normalizationChecks()
 syncChecks()
 badgeParserChecks()
 await apiChecks()
+await authFlowChecks()
+
+// MARK: - PKCE / OIDC flow (RFC 7636 appendix B test vector)
+
+print("PKCE")
+c.eq(
+    PKCE.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+    "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "S256 challenge matches the RFC 7636 test vector"
+)
+let generated = PKCE.generate()
+c.ok((43...128).contains(generated.verifier.count), "verifier length within RFC bounds")
+c.ok(generated.verifier.allSatisfy { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~".contains($0) },
+     "verifier uses only unreserved characters")
+c.eq(generated.challenge, PKCE.challenge(for: generated.verifier), "generated challenge derives from its verifier")
+c.ok(PKCE.generate().verifier != generated.verifier, "verifiers are random")
+let oidcCfg = OIDCPublicConfig(
+    issuer: "https://idp.example.com", clientId: "abc",
+    authorizationEndpoint: "https://idp.example.com/v1/authorize",
+    redirectUri: "scanme://oidc/callback", scopes: ["openid", "profile", "email"]
+)
+let fixed = PKCE(verifier: "v", challenge: "ch", state: "st")
+let authorize = OIDCFlow.authorizeURL(config: oidcCfg, pkce: fixed)!
+let q = Dictionary(uniqueKeysWithValues: URLComponents(url: authorize, resolvingAgainstBaseURL: false)!
+    .queryItems!.map { ($0.name, $0.value ?? "") })
+c.eq(q["response_type"], "code", "authorize URL asks for a code")
+c.eq(q["client_id"], "abc", "authorize URL carries the client id")
+c.eq(q["redirect_uri"], "scanme://oidc/callback", "authorize URL carries the redirect uri")
+c.eq(q["scope"], "openid profile email", "scopes are space-joined")
+c.eq(q["code_challenge"], "ch", "authorize URL carries the challenge")
+c.eq(q["code_challenge_method"], "S256", "challenge method is S256")
+c.eq(q["state"], "st", "authorize URL carries the state")
+c.eq(OIDCFlow.callbackScheme(config: oidcCfg), "scanme", "callback scheme comes from the redirect uri")
+c.eq(try? OIDCFlow.code(from: URL(string: "scanme://oidc/callback?code=xyz&state=st")!, expectedState: "st"), "xyz",
+     "callback yields the code when the state matches")
+c.ok((try? OIDCFlow.code(from: URL(string: "scanme://oidc/callback?code=xyz&state=other")!, expectedState: "st")) == nil,
+     "callback with a foreign state is rejected")
+c.ok((try? OIDCFlow.code(from: URL(string: "scanme://oidc/callback?state=st")!, expectedState: "st")) == nil,
+     "callback without a code is rejected")
+do {
+    _ = try OIDCFlow.code(from: URL(string: "scanme://oidc/callback?error=access_denied&error_description=nope&state=st")!, expectedState: "st")
+    c.ok(false, "provider error should throw")
+} catch let e as OIDCFlowError {
+    c.eq(e, .providerError("nope"), "provider error surfaces the description")
+} catch { c.ok(false, "unexpected error type") }
+
+c.ok((try? OIDCFlow.code(from: URL(string: "scanme://oidc/callback?error=x&error_description=ATTACKER&state=other")!, expectedState: "st")) == nil,
+     "a provider error with a foreign state is rejected as a state mismatch, not shown")
+do {
+    _ = try OIDCFlow.code(from: URL(string: "scanme://oidc/callback?error=x&error_description=ATTACKER&state=other")!, expectedState: "st")
+} catch let e as OIDCFlowError { c.eq(e, .stateMismatch, "state is checked before the error is trusted") } catch { c.ok(false, "unexpected") }
+c.eq(OIDCFlow.callbackScheme(config: OIDCPublicConfig(issuer: "i", clientId: "c", authorizationEndpoint: "https://x/a",
+     redirectUri: "https://app.example.com/callback", scopes: [])), nil, "a web redirect uri is not a custom-scheme callback")
+
 c.summary()

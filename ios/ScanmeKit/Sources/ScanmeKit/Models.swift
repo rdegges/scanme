@@ -11,6 +11,41 @@ public struct TokenResponse: Codable, Sendable, Equatable {
     public let expiresIn: Int
 }
 
+/// What a client needs to start an OIDC authorization-code + PKCE flow. No secrets.
+public struct OIDCPublicConfig: Codable, Sendable, Equatable {
+    public let issuer: String
+    public let clientId: String
+    public let authorizationEndpoint: String
+    public let redirectUri: String
+    public let scopes: [String]
+
+    public init(issuer: String, clientId: String, authorizationEndpoint: String, redirectUri: String, scopes: [String]) {
+        self.issuer = issuer
+        self.clientId = clientId
+        self.authorizationEndpoint = authorizationEndpoint
+        self.redirectUri = redirectUri
+        self.scopes = scopes
+    }
+}
+
+/// Which sign-in methods this deployment offers. The sign-in screen renders from it, so the
+/// build carries no identity-provider configuration.
+public struct AuthConfigResponse: Codable, Sendable, Equatable {
+    public let orgName: String
+    public let privacyPolicyUrl: String?
+    public let emailOtp: Bool
+    public let devBypass: Bool
+    public let oidc: OIDCPublicConfig?
+
+    public init(orgName: String, privacyPolicyUrl: String?, emailOtp: Bool, devBypass: Bool, oidc: OIDCPublicConfig?) {
+        self.orgName = orgName
+        self.privacyPolicyUrl = privacyPolicyUrl
+        self.emailOtp = emailOtp
+        self.devBypass = devBypass
+        self.oidc = oidc
+    }
+}
+
 public struct MeResponse: Codable, Sendable, Equatable {
     public let id: UUID
     public let email: String

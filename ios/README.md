@@ -1,6 +1,6 @@
 # scanme — iOS app
 
-The iOS client: a SwiftUI app on top of `ScanmeKit`, a Foundation-only Swift package that holds
+The iOS client: a SwiftUI app on top of `ScanmeKit`, a Swift package (Apple system frameworks only: Foundation, CryptoKit; no third-party dependencies) that holds
 the API client, the offline sync-queue state machine, normalization, and the token-store protocol.
 
 ## Layout

@@ -8,8 +8,9 @@ let package = Package(
         .library(name: "ScanmeKit", targets: ["ScanmeKit"]),
     ],
     targets: [
-        // Platform-agnostic core (Foundation + URLSession only) so it compiles & unit-tests
-        // on macOS with the Swift toolchain, and links unchanged into the iOS app target.
+        // Core with Apple system frameworks only (Foundation, URLSession, CryptoKit) and no
+        // third-party dependencies, so it compiles & unit-tests on macOS with the Swift toolchain
+        // and links unchanged into the iOS app target.
         .target(
             name: "ScanmeKit",
             swiftSettings: [.swiftLanguageMode(.v6)]

@@ -58,13 +58,20 @@ enum Theme {
         static let silver = dynamic(light: 0x8C93A0, dark: 0xC2C8D4)
         static let bronze = dynamic(light: 0xB4703A, dark: 0xD08A4E)
 
-        static func dynamic(light: UInt32, dark: UInt32) -> Color {
-            Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(rgb: dark) : UIColor(rgb: light) })
+        // UIKit resolves dynamic colors on whatever thread SwiftUI renders from. Under the app's
+        // MainActor default isolation these closures would be inferred main-actor-only and trap
+        // (`dispatch_assert_queue`) the first time a tint resolves off the main thread, so they
+        // live in nonisolated helpers.
+        nonisolated static func dynamic(light: UInt32, dark: UInt32) -> Color {
+            Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark ? UIColor(rgb: dark) : UIColor(rgb: light)
+            })
         }
 
-        static func dynamicA(light: UInt32, lightA: CGFloat, dark: UInt32, darkA: CGFloat) -> Color {
-            Color(uiColor: UIColor {
-                $0.userInterfaceStyle == .dark ? UIColor(rgb: dark, alpha: darkA) : UIColor(rgb: light, alpha: lightA)
+        nonisolated static func dynamicA(light: UInt32, lightA: CGFloat, dark: UInt32, darkA: CGFloat) -> Color {
+            Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(rgb: dark, alpha: darkA) : UIColor(rgb: light, alpha: lightA)
             })
         }
     }
@@ -95,7 +102,8 @@ enum Theme {
 // MARK: - Color / UIColor helpers
 
 extension UIColor {
-    convenience init(rgb: UInt32, alpha: CGFloat = 1) {
+    // Called from the nonisolated dynamic-color closures above, so it cannot be main-actor-only.
+    nonisolated convenience init(rgb: UInt32, alpha: CGFloat = 1) {
         self.init(
             red: CGFloat((rgb >> 16) & 0xFF) / 255,
             green: CGFloat((rgb >> 8) & 0xFF) / 255,
