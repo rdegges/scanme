@@ -147,3 +147,53 @@ jobs:
           path: TestResults-*.xcresult
           if-no-files-found: ignore
           retention-days: 7
+
+  release-archive:
+    name: Release archive (unsigned)
+    # Proves a Release build of the app target links and packages with no Local.xcconfig present,
+    # i.e. the open-source configuration, and that the version keys flow from the xcconfigs into
+    # the built Info.plist. Signing and upload happen from a developer's machine (fastlane).
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: latest-stable
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Lint the privacy manifest
+        run: plutil -lint App/PrivacyInfo.xcprivacy
+
+      - name: Archive (Release, unsigned)
+        run: |
+          test ! -f Config/Local.xcconfig
+          xcodebuild archive \
+            -project Scanme.xcodeproj -scheme Scanme -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Scanme.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -quiet
+
+      - name: Version keys come from the xcconfigs
+        run: |
+          PLIST="$RUNNER_TEMP/Scanme.xcarchive/Products/Applications/Scanme.app/Info.plist"
+          WANT=$(sed -n 's/^MARKETING_VERSION = //p' Config/Base.xcconfig | tr -d ' ')
+          GOT=$(plutil -extract CFBundleShortVersionString raw "$PLIST")
+          echo "MARKETING_VERSION=$WANT CFBundleShortVersionString=$GOT"
+          test "$GOT" = "$WANT"
+          WANT_BUILD=$(sed -n 's/^CURRENT_PROJECT_VERSION = //p' Config/Base.xcconfig | tr -d ' ')
+          GOT_BUILD=$(plutil -extract CFBundleVersion raw "$PLIST")
+          echo "CURRENT_PROJECT_VERSION=$WANT_BUILD CFBundleVersion=$GOT_BUILD"
+          test -n "$WANT_BUILD" && test "$GOT_BUILD" = "$WANT_BUILD"
+          test "$(plutil -extract ScanmeDefaultAPIURL raw "$PLIST")" = ""
+          test -f "$RUNNER_TEMP/Scanme.xcarchive/Products/Applications/Scanme.app/PrivacyInfo.xcprivacy"

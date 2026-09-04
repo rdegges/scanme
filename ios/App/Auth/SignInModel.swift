@@ -11,6 +11,8 @@ import ScanmeKit
 final class SignInModel {
     enum ConfigState: Equatable {
         case loading
+        /// The build bakes no server and the user has not chosen one yet (open-source Release).
+        case needsServer
         case unreachable(String)
         case ready(AuthConfigResponse)
     }
@@ -41,8 +43,12 @@ final class SignInModel {
 
     /// Ask the server which sign-in methods it offers. Runs on appear and on Retry.
     func loadConfig(api: any ScanmeAPI) async {
-        configState = .loading
         errorMessage = nil
+        guard let server = BackendConfig.url else {
+            configState = .needsServer
+            return
+        }
+        configState = .loading
         do {
             configState = .ready(try await api.authConfig())
         } catch let e as APIError where e.status > 0 {
@@ -50,9 +56,7 @@ final class SignInModel {
             // it said instead of blaming the network.
             configState = .unreachable(e.message)
         } catch {
-            configState = .unreachable(
-                "Can't reach \(BackendConfig.url.host() ?? BackendConfig.url.absoluteString)."
-            )
+            configState = .unreachable("Can't reach \(server.host() ?? server.absoluteString).")
         }
     }
 

@@ -1,0 +1,13 @@
+// Copy to Local.xcconfig (git-ignored) and fill in your company's values.
+// DEVELOPMENT_TEAM and PRODUCT_BUNDLE_IDENTIFIER apply to Debug and Release.
+// SCANME_DEFAULT_API_URL applies to Release only: Debug always bakes localhost (Debug.xcconfig
+// sets it after including this file).
+
+// Your Apple Developer team id (Xcode > Settings > Accounts).
+DEVELOPMENT_TEAM = ABCDE12345
+
+// A bundle id you own in App Store Connect. It cannot change after the first upload.
+PRODUCT_BUNDLE_IDENTIFIER = com.example.scanme
+
+// The backend this build talks to. `$()` keeps xcconfig from reading `//` as a comment.
+SCANME_DEFAULT_API_URL = https:/$()/scanme.example.com

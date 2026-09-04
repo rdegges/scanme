@@ -1,0 +1,4 @@
+#include "Base.xcconfig"
+
+// Local development talks to the Docker stack on the Mac (the Simulator shares its network).
+SCANME_DEFAULT_API_URL = http:/$()/localhost:8000

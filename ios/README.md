@@ -36,9 +36,14 @@ open Scanme.xcodeproj          # run on an iOS 18+ Simulator or device
 The deployment target is **iOS 18**, built against the iOS 26 SDK. No paid signing team is
 needed for Simulator builds.
 
-The app talks to `http://localhost:8000` by default (the Simulator reaches the host). Tap the gear on
-the sign-in screen to point a build at another server. See [docs/QUICKSTART.md](../docs/QUICKSTART.md)
-for the full local loop.
+Bundle id, version, team, and the baked-in server URL live in `Config/*.xcconfig`. Debug builds talk
+to `http://localhost:8000` (the Simulator reaches the host); Release builds bake no server, so the
+first run asks for one. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (git-ignored)
+to set your own team, bundle id, and server URL. The gear on the sign-in screen changes the server on
+any build. See [docs/QUICKSTART.md](../docs/QUICKSTART.md) for the full local loop.
+
+`App/PrivacyInfo.xcprivacy` is the App Store privacy manifest: no tracking, `UserDefaults` for the
+server URL only, and the attendee contact fields the app collects for the company's own server.
 
 ## Tests
 

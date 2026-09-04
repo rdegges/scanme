@@ -8,9 +8,10 @@ struct SettingsView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
 
-    @State private var serverURL = BackendConfig.url.absoluteString
+    @State private var serverURL = BackendConfig.url?.absoluteString ?? ""
     @State private var urlError: String?
     @State private var urlSaved = false
+    @State private var privacyPolicyURL: URL?
 
     var body: some View {
         NavigationStack {
@@ -34,6 +35,7 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .task { await loadPrivacyPolicy() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -82,6 +84,12 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section("About") {
             LabeledContent("Version", value: Self.appVersion)
+            if let privacyPolicyURL {
+                Link(destination: privacyPolicyURL) {
+                    Label("Privacy policy", systemImage: "hand.raised")
+                }
+                .accessibilityIdentifier("settings.privacy")
+            }
             Link(destination: URL(string: "https://github.com/rdegges/scanme")!) {
                 Label("Source & docs on GitHub", systemImage: "book.closed")
             }
@@ -92,10 +100,14 @@ struct SettingsView: View {
     }
 
     private func saveServerURL() {
-        let trimmed = serverURL.trimmingCharacters(in: .whitespaces)
-        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https", url.host != nil else {
+        guard let url = BackendConfig.serverURL(serverURL) else {
             urlError = "Enter a full URL, e.g. https://scanme.acme.com"
+            return
+        }
+        // iOS blocks plain http off the local network anyway; refuse it here rather than "save"
+        // a server that every request will then fail to reach.
+        guard url.scheme?.lowercased() == "https" || BackendConfig.isLocal(url) else {
+            urlError = "Use https:// for a server outside your local network."
             return
         }
         // Switching deployments invalidates the session AND must drop the stored tokens —
@@ -103,9 +115,20 @@ struct SettingsView: View {
         if url != BackendConfig.url {
             env.signOut()
         }
-        BackendConfig.url = url
+        BackendConfig.saved = url
         urlError = nil
         urlSaved = true
+        // The link belongs to the deployment, so it follows the server the user just chose.
+        Task { await loadPrivacyPolicy() }
+    }
+
+    /// The deployment publishes its privacy policy with its sign-in config (public).
+    private func loadPrivacyPolicy() async {
+        privacyPolicyURL = nil
+        if let raw = try? await env.api.authConfig().privacyPolicyUrl,
+           let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host != nil {
+            privacyPolicyURL = url
+        }
     }
 
     static var appVersion: String {

@@ -2,17 +2,50 @@ import Foundation
 import Observation
 import ScanmeKit
 
-/// Per-instance backend URL. A company's App Store build bakes one in; an OSS/self-host build
-/// lets the user enter their server URL on first run (BUILD_PLAN §6.3). Stored in UserDefaults.
+/// Which backend this app talks to. Two sources, in order: a URL the user saved in Settings, then
+/// the URL baked into the build (`SCANME_DEFAULT_API_URL` in Config/*.xcconfig -> Info.plist).
+/// Debug builds bake localhost; an open-source Release build bakes nothing, so the first run asks
+/// for a server; a company build bakes its own URL via Local.xcconfig.
 enum BackendConfig {
     nonisolated private static let key = "scanme.backendURL"
-    nonisolated static let `default` = URL(string: "http://localhost:8000")!
 
-    // Read by the API client at request time from any thread (UserDefaults is thread-safe).
-    nonisolated static var url: URL {
-        get { UserDefaults.standard.string(forKey: key).flatMap(URL.init) ?? `default` }
-        set { UserDefaults.standard.set(newValue.absoluteString, forKey: key) }
+    /// The URL compiled into this build, or nil when the build carries none. A malformed value
+    /// (no scheme, no host) counts as none, so the first run asks instead of failing obscurely.
+    nonisolated static let baked: URL? = (Bundle.main.object(forInfoDictionaryKey: "ScanmeDefaultAPIURL") as? String)
+        .flatMap(serverURL)
+
+    /// A usable server URL: absolute, http or https, with a host.
+    nonisolated static func serverURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespaces)),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host != nil else { return nil }
+        return url
     }
+
+    /// Plain http is only for a server on this machine or network (ATS blocks it anywhere else).
+    nonisolated static func isLocal(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local")
+    }
+
+    /// What the user saved in Settings, if anything (UserDefaults is thread-safe).
+    nonisolated static var saved: URL? {
+        get { UserDefaults.standard.string(forKey: key).flatMap(URL.init) }
+        set { UserDefaults.standard.set(newValue?.absoluteString, forKey: key) }
+    }
+
+    // Read by the API client at request time from any thread.
+    nonisolated static var url: URL? {
+        #if DEBUG
+        // UI tests exercise the open-source first run (no baked server) on a Debug build.
+        if ProcessInfo.processInfo.environment["UITEST_NO_SERVER"] == "1" { return nil }
+        #endif
+        return saved ?? baked
+    }
+
+    /// Stands in for the API client's base URL until the user picks a server; every request to
+    /// it fails fast and the sign-in screen shows the "choose a server" state instead.
+    nonisolated static let placeholder = URL(string: "https://scanme.invalid")!
 }
 
 /// Session state the UI observes: whether we're signed in and the current user. Single-tenant —
@@ -68,7 +101,10 @@ final class AppEnvironment {
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         // The URL is read per request, so "Save server URL" in Settings takes effect at once.
-        api = APIClient(baseURL: { BackendConfig.url }, tokens: store, session: URLSession(configuration: config))
+        api = APIClient(
+            baseURL: { BackendConfig.url ?? BackendConfig.placeholder },
+            tokens: store, session: URLSession(configuration: config)
+        )
     }
 
     /// On launch, if we hold tokens, hydrate the session from /v1/me (refreshing on 401).

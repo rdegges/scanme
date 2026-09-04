@@ -25,6 +25,8 @@ struct SignInView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, Theme.Spacing.lg)
                         .accessibilityIdentifier("signin.loading")
+                case .needsServer:
+                    needsServer
                 case .unreachable(let message):
                     unreachable(message)
                 case .ready(let config):
@@ -89,14 +91,32 @@ struct SignInView: View {
             // Always show which deployment receives the credentials entered below — on a shared
             // booth device, a silently repointed server URL must be visible, not discoverable
             // only by opening Settings.
-            Text("Server: \(BackendConfig.url.host() ?? BackendConfig.url.absoluteString)")
-                .font(Theme.Typography.caption)
-                .foregroundStyle(.tertiary)
-                .accessibilityIdentifier("signin.server")
+            if let server = BackendConfig.url {
+                Text("Server: \(server.host() ?? server.absoluteString)")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityIdentifier("signin.server")
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, Theme.Spacing.xl)
         .padding(.bottom, Theme.Spacing.sm)
+    }
+
+    private var needsServer: some View {
+        Card {
+            VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                Label("Choose your company's server", systemImage: "server.rack")
+                    .font(Theme.Typography.body)
+                    .accessibilityIdentifier("signin.needsServer")
+                Text("This build is not tied to a deployment. Enter the URL your administrator gave you.")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                Button("Set server URL") { showingSettings = true }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .accessibilityIdentifier("signin.chooseServer")
+            }
+        }
     }
 
     private func unreachable(_ message: String) -> some View {

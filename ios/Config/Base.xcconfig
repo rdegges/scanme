@@ -1,0 +1,20 @@
+// Shared build settings for the scanme app target. XcodeGen wires Debug.xcconfig and
+// Release.xcconfig (which include this file) into the generated project.
+//
+// Anything that differs per company or per machine goes in Local.xcconfig (git-ignored;
+// copy Local.xcconfig.example). Values there override the defaults below.
+
+PRODUCT_BUNDLE_IDENTIFIER = co.scanme.app
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+// Signing. Empty = Xcode's default (a personal team for Simulator and device builds).
+DEVELOPMENT_TEAM =
+
+// The server this build talks to by default. Empty = the app asks for a server on first run
+// (the open-source release). A company build bakes its own URL in via Local.xcconfig; that
+// applies to Release only, because Debug.xcconfig sets localhost after this file is included.
+// xcconfig treats `//` as a comment, so URLs are written with `$()` splitting the slashes.
+SCANME_DEFAULT_API_URL =
+
+#include? "Local.xcconfig"

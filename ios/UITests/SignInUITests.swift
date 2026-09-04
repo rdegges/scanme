@@ -42,6 +42,19 @@ final class SignInUITests: XCTestCase {
         XCTAssertFalse(app.buttons["signin.sendCode"].exists, "no sign-in controls without config")
     }
 
+    func testBuildWithoutABakedServerAsksForOne() {
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST"] = "1"
+        app.launchEnvironment["UITEST_SIGNED_OUT"] = "1"
+        app.launchEnvironment["UITEST_NO_SERVER"] = "1"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["signin.needsServer"].waitForExistence(timeout: 10), "first-run server prompt")
+        XCTAssertTrue(app.buttons["signin.chooseServer"].exists)
+        XCTAssertFalse(app.buttons["signin.sendCode"].exists, "no sign-in controls before a server is chosen")
+        app.buttons["signin.chooseServer"].tap()
+        XCTAssertTrue(app.textFields["settings.serverURL"].waitForExistence(timeout: 5), "opens Settings")
+    }
+
     func testDeveloperSignInLandsOnEvents() {
         launchSignedOut(methods: "otp,dev")
         let email = app.textFields["signin.email"]

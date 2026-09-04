@@ -2,6 +2,8 @@
 .DS_Store
 
 # ---- Xcode / Swift (iOS app) ----
+# Per-company / per-machine build values (team id, bundle id, baked server URL)
+ios/Config/Local.xcconfig
 build/
 DerivedData/
 *.xcuserstate
