@@ -1,0 +1,3 @@
+# Reads DEVELOPMENT_TEAM and PRODUCT_BUNDLE_IDENTIFIER from Config/Local.xcconfig, so the
+# release lane has one source of truth and no Appfile duplicates it.
+gem "fastlane-plugin-xcconfig"

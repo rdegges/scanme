@@ -64,3 +64,9 @@ xcodebuild test -project Scanme.xcodeproj -scheme Scanme \
 ```
 
 CI runs both on every pull request that touches `ios/`.
+
+## Releasing
+
+TestFlight and App Store builds go through fastlane. See [docs/ios-release.md](../docs/ios-release.md)
+for the one-time setup (Apple team, App Store Connect API key, `Config/Local.xcconfig`) and the
+lanes: `screenshots` and `beta`. Tests stay with CI and the commands above.

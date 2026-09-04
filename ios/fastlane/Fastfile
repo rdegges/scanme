@@ -1,0 +1,82 @@
+# Release lanes for the scanme iOS app. Everything company-specific comes from the git-ignored
+# Config/Local.xcconfig (team, bundle id, API URL) and from App Store Connect API key env vars.
+# Nothing here names a company.
+default_platform(:ios)
+
+PROJECT = "Scanme.xcodeproj".freeze
+SCHEME = "Scanme".freeze
+LOCAL_XCCONFIG = "Config/Local.xcconfig".freeze
+
+# `SCANME_SIMULATOR_ID` pins a simulator by UDID when several share a name (parallel runs);
+# otherwise the default device name is used.
+def test_destination
+  id = ENV["SCANME_SIMULATOR_ID"].to_s
+  id.empty? ? "platform=iOS Simulator,name=iPhone 17 Pro" : "platform=iOS Simulator,id=#{id}"
+end
+
+# Nil when the file or the key is missing, so the lane can explain instead of the plugin crashing.
+def xcconfig_value(name)
+  return nil unless File.exist?(File.join("..", LOCAL_XCCONFIG))
+
+  value = begin
+    get_xcconfig_value(path: LOCAL_XCCONFIG, name: name)
+  rescue StandardError
+    nil
+  end
+  value.to_s.strip.empty? ? nil : value.to_s.strip
+end
+
+platform :ios do
+  desc "Screenshots from ScreenshotTourUITests (attachments land in fastlane/screenshots)"
+  lane :screenshots do
+    sh("cd .. && xcodegen generate")
+    run_tests(
+      project: PROJECT,
+      scheme: SCHEME,
+      destination: test_destination,
+      only_testing: ["ScanmeUITests/ScreenshotTourUITests"],
+      xcargs: "CODE_SIGNING_ALLOWED=NO",
+      result_bundle: true,
+      output_directory: "fastlane/screenshots"
+    )
+    UI.success("Screenshots are attachments in fastlane/screenshots/*.xcresult (open in Xcode).")
+  end
+
+  desc "Build a signed Release archive and upload it to TestFlight"
+  lane :beta do
+    team = xcconfig_value("DEVELOPMENT_TEAM")
+    bundle_id = xcconfig_value("PRODUCT_BUNDLE_IDENTIFIER")
+    if team.nil? || bundle_id.nil?
+      UI.user_error!("needs Apple team: set DEVELOPMENT_TEAM and PRODUCT_BUNDLE_IDENTIFIER in ios/#{LOCAL_XCCONFIG} " \
+                     "(copy Config/Local.xcconfig.example)")
+    end
+    %w[APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_KEY_ISSUER_ID APP_STORE_CONNECT_API_KEY_CONTENT].each do |name|
+      UI.user_error!("needs Apple team: set #{name} (App Store Connect API key, see docs/ios-release.md)") if ENV[name].to_s.empty?
+    end
+
+    app_store_connect_api_key(
+      key_id: ENV.fetch("APP_STORE_CONNECT_API_KEY_ID"),
+      issuer_id: ENV.fetch("APP_STORE_CONNECT_API_KEY_ISSUER_ID"),
+      key_content: ENV.fetch("APP_STORE_CONNECT_API_KEY_CONTENT"),
+      is_key_content_base64: true
+    )
+    sh("cd .. && xcodegen generate")
+    # The build number must rise with every upload. Apple already knows the last one, so ask it;
+    # a commit count would go backwards on a hotfix branch or a shallow clone.
+    build_number = latest_testflight_build_number(app_identifier: bundle_id, initial_build_number: 0) + 1
+    build_app(
+      project: PROJECT,
+      scheme: SCHEME,
+      configuration: "Release",
+      export_method: "app-store",
+      # -allowProvisioningUpdates lets automatic signing fetch the App Store profile on a laptop
+      # that has never archived this app.
+      xcargs: "CURRENT_PROJECT_VERSION=#{build_number} DEVELOPMENT_TEAM=#{team} -allowProvisioningUpdates",
+      export_xcargs: "-allowProvisioningUpdates",
+      export_options: { teamID: team },
+      output_directory: "fastlane/build"
+    )
+    upload_to_testflight(skip_waiting_for_build_processing: true)
+    UI.success("Uploaded build #{build_number} of #{bundle_id} to TestFlight.")
+  end
+end

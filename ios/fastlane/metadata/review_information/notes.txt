@@ -1,0 +1,4 @@
+scanme is a client for a server the company runs (open source; see the repository README). Reviewers need a demo server URL and a sign-in: open Settings from the sign-in screen, enter the demo server URL, then use the email code or the developer sign-in the demo server offers. Fill in the demo server URL and account below before submitting.
+
+Demo server URL:
+Demo account:

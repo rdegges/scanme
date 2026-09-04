@@ -16,3 +16,7 @@ updates:
     directory: /server
     schedule:
       interval: weekly
+  - package-ecosystem: bundler
+    directory: /ios
+    schedule:
+      interval: weekly

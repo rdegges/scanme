@@ -1,0 +1,5 @@
+scanme captures conference leads at the booth and shares them with your team.
+
+Scan a badge or business card, or type a lead by hand. Leads sync to your company's own server and every teammate sees one shared list per event. Works offline; syncs when you have signal.
+
+This app connects to a server your company runs. Sign in with your work account.

@@ -50,3 +50,12 @@ server/docker/certs/*
 
 # Local-only real badge eval images (licensing + PII — never committed)
 server/eval/real/
+
+# fastlane (ios/): local gems and lane output
+ios/vendor/
+ios/.bundle/
+ios/fastlane/report.xml
+ios/fastlane/test_output/
+ios/fastlane/screenshots/
+ios/fastlane/build/
+ios/fastlane/README.md
