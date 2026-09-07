@@ -61,7 +61,7 @@ def _as_float(value: object) -> float | None:
 
 @dataclass
 class ExtractionResult:
-    """A provider's structured output. `refused`/`error` are terminal failure signals."""
+    """A provider's output. Transient failures set `retryable` to retain and retry the image."""
 
     email: str | None = None
     first_name: str | None = None
@@ -76,6 +76,7 @@ class ExtractionResult:
     model_used: str = ""
     refused: bool = False
     error: str | None = None
+    retryable: bool = False
 
     def contact(self) -> dict[str, str | None]:
         return {k: getattr(self, k) for k in CONTACT_FIELDS}
@@ -161,8 +162,8 @@ _LEAD_TOOL = {
 
 class ClaudeExtractionProvider:
     """Real provider: one Claude vision call, forced to the record_lead tool for structured
-    output. A model refusal or any API error becomes a terminal signal the worker routes to
-    needs_review/failed — the provider never raises into the worker's happy path."""
+    output. Refusals and invalid requests need review; connection errors, rate limits and
+    provider outages are retried by the worker within its durable attempt budget."""
 
     name = "claude"
 
@@ -202,8 +203,14 @@ class ClaudeExtractionProvider:
                     }
                 ],
             )
-        except Exception as exc:  # noqa: BLE001 — any SDK/transport error is a terminal signal
-            return ExtractionResult(model_used=self.model_id, error=f"{type(exc).__name__}: {exc}")
+        except Exception as exc:  # noqa: BLE001 — never expose SDK bodies/headers to clients
+            status_code = getattr(exc, "status_code", None)
+            retryable = isinstance(exc, anthropic.APIConnectionError) or (
+                isinstance(status_code, int) and (status_code == 429 or status_code >= 500)
+            )
+            return ExtractionResult(
+                model_used=self.model_id, error=type(exc).__name__, retryable=retryable
+            )
 
         if getattr(msg, "stop_reason", None) == "refusal":
             return ExtractionResult(model_used=self.model_id, refused=True)

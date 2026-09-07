@@ -185,6 +185,7 @@ class Lead(Base):
     per_field_confidence: Mapped[dict | None] = mapped_column(JSONB)
     overall_confidence: Mapped[float | None] = mapped_column(Float)
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    edited_fields: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
 
     consent_basis: Mapped[str] = mapped_column(
         String(24), default="legitimate_interest", nullable=False

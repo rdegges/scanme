@@ -9,9 +9,69 @@ test drive a specific outcome (good / incomplete / refused).
 import json
 import uuid
 
+import pytest
 from pytest import approx
 
 from tests.helpers import auth, create_event, otp_login
+
+
+@pytest.mark.parametrize(
+    "status_code,retryable", [(400, False), (401, False), (429, True), (503, True)]
+)
+def test_claude_classifies_and_sanitizes_provider_errors(monkeypatch, status_code, retryable):
+    import anthropic
+    import httpx
+
+    from app.core.extraction import ClaudeExtractionProvider
+
+    class Messages:
+        def create(self, **kwargs):
+            raise anthropic.APIStatusError(
+                "sensitive provider response", response=httpx.Response(
+                    status_code, request=httpx.Request("POST", "https://api.anthropic.com")
+                ), body={"private": "must not be returned"},
+            )
+
+    class Client:
+        messages = Messages()
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kwargs: Client())
+    result = ClaudeExtractionProvider("test-model").extract(b"image")
+    assert result.retryable is retryable
+    assert result.error == "APIStatusError"
+
+
+async def test_retryable_provider_result_retains_image_until_success(client, monkeypatch):
+    from arq import Retry
+
+    from app.core.extraction import ExtractionResult, StubExtractionProvider
+    from app.worker import extract_vision
+
+    _use_stub(monkeypatch)
+    deleted = _patch_storage(monkeypatch, b"image")
+
+    class RecoveringProvider:
+        calls = 0
+
+        def extract(self, image_bytes):
+            self.calls += 1
+            if self.calls == 1:
+                return ExtractionResult(error="RateLimitError", retryable=True)
+            return StubExtractionProvider().extract(image_bytes)
+
+    provider = RecoveringProvider()
+    monkeypatch.setattr("app.worker.get_extraction_provider", lambda: provider)
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    poll = (await client.get(f"/v1/leads/{lead_id}/extraction", headers=auth(token))).json()
+    with pytest.raises(Retry):
+        await extract_vision({}, job_id=poll["job_id"], lead_id=lead_id, object_key=key)
+    assert deleted == []
+    poll = await _run_worker(client, token, lead_id, key)
+    assert poll["job_state"] == "done"
+    assert poll["attempts"] == 2
+    assert poll["error"] is None
+    assert deleted == [key]
 
 
 async def _setup(client):
@@ -175,6 +235,38 @@ async def test_double_delivery_does_not_reprocess(client, monkeypatch):
     assert s1 == "done"
     assert s2 == "done"  # second delivery sees the terminal state and skips
     assert deleted == [key]  # image purged exactly once
+
+
+async def test_duplicate_badge_photos_finish_extraction(client, monkeypatch):
+    _use_stub(monkeypatch)
+    deleted = _patch_storage(monkeypatch, b"same badge")
+    token, event_id = await _setup(client)
+    first, first_key = await _ingest_photo(client, token, event_id)
+    second, second_key = await _ingest_photo(client, token, event_id, notes="A second conversation")
+    assert (await _run_worker(client, token, first, first_key))["job_state"] == "done"
+    assert (await _run_worker(client, token, second, second_key))["job_state"] == "done"
+    one = (await client.get(f"/v1/leads/{first}", headers=auth(token))).json()
+    two = (await client.get(f"/v1/leads/{second}", headers=auth(token))).json()
+    assert one["email"] == two["email"]
+    assert one["dedup_state"] == "primary" and two["dedup_state"] == "duplicate"
+    assert two["notes"] == "A second conversation"
+    assert deleted == [first_key, second_key]
+
+
+async def test_extraction_keeps_a_teammates_explicitly_cleared_field(client, monkeypatch):
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id, company="Incorrect company")
+    teammate = (await otp_login(client, "teammate@example.com"))["access_token"]
+    edited = await client.patch(
+        f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(teammate)
+    )
+    assert edited.status_code == 200
+    await _run_worker(client, token, lead_id, key)
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    assert lead["company"] is None
+    assert lead["first_name"] == "Ada", "untouched fields still extract normally"
 
 
 async def test_transient_failure_retries_then_succeeds(client, monkeypatch):

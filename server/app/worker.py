@@ -20,6 +20,7 @@ from datetime import timedelta
 from arq import Retry, cron
 from arq.connections import RedisSettings
 from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -137,7 +138,7 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
             lead_id,
             lead_state="failed",
             job_state="failed",
-            error=f"provider_init_failed: {exc}",
+            error=f"provider_init_failed: {type(exc).__name__}",
         )
         return "failed"
     if provider is None:
@@ -156,22 +157,41 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
     try:
         image_bytes = await asyncio.to_thread(storage.get_object, object_key)
     except Exception as exc:  # noqa: BLE001 — transient/ordering; keep image for a retry
-        return await _fail_or_retry(job_id, lead_id, f"image_fetch_failed: {exc}", attempts)
+        return await _fail_or_retry(
+            job_id, lead_id, f"image_fetch_failed: {type(exc).__name__}", attempts
+        )
     try:
         result = await asyncio.to_thread(provider.extract, image_bytes)
     except Exception as exc:  # noqa: BLE001 — keep image for a retry/manual re-trigger
-        return await _fail_or_retry(job_id, lead_id, f"extraction_failed: {exc}", attempts)
+        return await _fail_or_retry(
+            job_id, lead_id, f"extraction_failed: {type(exc).__name__}", attempts
+        )
+
+    if result.error and result.retryable:
+        return await _fail_or_retry(job_id, lead_id, result.error, attempts)
 
     # 3) Write back, then purge — we got what we needed from the image.
-    state = await _apply_result(job_id, lead_id, result)
+    try:
+        try:
+            state = await _apply_result(job_id, lead_id, result)
+        except IntegrityError as exc:
+            if "uq_lead_event_email" not in str(exc.orig):
+                raise
+            # Two badge photos can discover the same email only AFTER ingest. Keep the
+            # second capture and its notes as a duplicate, excluded from leaderboard totals.
+            state = await _apply_result(job_id, lead_id, result, duplicate=True)
+    except Exception as exc:  # noqa: BLE001 — database errors must not strand a running job
+        return await _fail_or_retry(
+            job_id, lead_id, f"writeback_failed: {type(exc).__name__}", attempts
+        )
     await _maybe_purge(object_key)
     return state
 
 
-async def _apply_result(job_id, lead_id, result) -> str:
+async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> str:
     async with _session() as db:
         job = await db.get(ExtractionJob, job_id)
-        lead = await db.get(Lead, lead_id)
+        lead = await db.get(Lead, lead_id, with_for_update=True)
         # Integrity: never write across a job/lead mismatch.
         if job is None or lead is None or job.lead_id != lead.id:
             return "missing"
@@ -189,6 +209,8 @@ async def _apply_result(job_id, lead_id, result) -> str:
 
         # Drop an invalid email rather than persisting garbage.
         result_email = result.email.lower() if valid_email(result.email) else None
+        if duplicate:
+            lead.dedup_state = "duplicate"
 
         # rep-edits-win merge: fill only fields the rep hasn't set, and record confidence
         # ONLY for the fields extraction actually populated (so a kept rep value isn't
@@ -196,7 +218,7 @@ async def _apply_result(job_id, lead_id, result) -> str:
         written: list[str] = []
         for contact_key, attr in _FIELD_MAP:
             value = result_email if contact_key == "email" else getattr(result, contact_key)
-            if value and not getattr(lead, attr):
+            if value and not getattr(lead, attr) and attr not in (lead.edited_fields or []):
                 setattr(lead, attr, value)
                 written.append(contact_key)
         confidence = {

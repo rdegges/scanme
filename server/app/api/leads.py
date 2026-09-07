@@ -427,6 +427,7 @@ async def patch_lead(
     lead = await _load_lead(db, lead_id, for_update=True)
     data = body.model_dump(exclude_unset=True)
     custom_values = data.pop("custom_values", None)
+    lead.edited_fields = sorted(set(lead.edited_fields or []) | data.keys())
     if data.get("email"):
         data["email"] = str(data["email"]).lower()
     for field, value in data.items():
