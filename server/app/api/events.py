@@ -183,8 +183,11 @@ async def add_custom_field(
     if body.field_type in ("single_select", "multi_select") and not body.options:
         raise HTTPException(422, "select fields require options")
 
-    # (event_id, key) is unique and a removed field keeps its row for history, so adding the
-    # same key again restores that row with the new definition instead of colliding.
+    # Serialize additions for an event, including keys without a row to lock yet.
+    # A double tap or two admins adding the same key must produce a conflict, not a 500.
+    await db.execute(select(Event.id).where(Event.id == event_id).with_for_update())
+    # Removed fields keep their identity and historical answers. Restoring a key must not
+    # reinterpret those answers or the values still queued on offline phones.
     field = (
         await db.execute(
             select(EventCustomField).where(
@@ -194,6 +197,16 @@ async def add_custom_field(
     ).scalar_one_or_none()
     if field is not None and field.deleted_at is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "a custom field with this key already exists")
+    if field is not None and (
+        field.field_type != body.field_type
+        or field.scope != body.scope
+        or not set(field.options or []).issubset(body.options or [])
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "restoring a custom field must keep its type, scope, and existing options; "
+            "use a new key for a different definition",
+        )
     if field is None:
         field = EventCustomField(event_id=event_id, key=body.key)
         db.add(field)

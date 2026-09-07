@@ -11,6 +11,8 @@ It does not prove that S3, Anthropic, or the identity provider work.
 
 from __future__ import annotations
 
+import os
+
 from app.config import Settings
 
 DEFAULT_JWT_SECRET = "dev-secret-change-me"
@@ -40,7 +42,8 @@ def production_violations(s: Settings) -> list[str]:
 
 def check_production_runtime(s: Settings) -> None:
     """Raise if this process must not serve production traffic with its current settings."""
-    if not s.is_production:
+    # A hosted deployment that forgot ENVIRONMENT must not quietly use local defaults.
+    if not (s.is_production or s.environment == "staging" or os.environ.get("RENDER")):
         return
     problems = production_violations(s)
     if problems:

@@ -21,7 +21,7 @@ services:
     autoDeployTrigger: commit
     preDeployCommand: "alembic upgrade head"
     # Render tells the container which port to serve on.
-    dockerCommand: 'sh -c "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"'
+    dockerCommand: "python -m app.serve"
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: scanme-db, property: connectionString }

@@ -2,6 +2,8 @@
 
 import uuid
 
+import pytest
+
 from tests.helpers import auth, create_event, otp_login
 
 
@@ -88,6 +90,51 @@ async def test_re_adding_a_removed_field_key_restores_it(client):
     assert again.json()["label"] == "K again"
     detail = (await client.get(f"/v1/events/{event['id']}", headers=h)).json()
     assert [f["key"] for f in detail["custom_fields"]] == ["k"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"field_type": "text"},
+        {"scope": "event"},
+        {"options": ["New choice"]},
+    ],
+)
+async def test_restoring_field_cannot_reinterpret_historical_answers(client, changes):
+    owner, _, event = await _setup(client)
+    h = auth(owner)
+    url = f"/v1/events/{event['id']}/custom-fields"
+    definition = {
+        "key": "interest",
+        "label": "Interest",
+        "field_type": "single_select",
+        "scope": "lead",
+        "options": ["Platform"],
+    }
+    first = await client.post(url, json=definition, headers=h)
+    assert first.status_code == 201, first.text
+    assert (await client.delete(f"{url}/{first.json()['id']}", headers=h)).status_code == 204
+    changed = await client.post(url, json={**definition, **changes}, headers=h)
+    assert changed.status_code == 409, changed.text
+    assert (await client.get(url, headers=h)).json() == []
+    restored = await client.post(
+        url, json={**definition, "options": ["Platform", "New choice"]}, headers=h
+    )
+    assert restored.status_code == 201, restored.text
+    assert restored.json()["id"] == first.json()["id"]
+
+
+async def test_concurrent_custom_field_creation_returns_conflict(client):
+    import asyncio
+
+    owner, _, event = await _setup(client)
+    url = f"/v1/events/{event['id']}/custom-fields"
+    definition = {"key": "interest", "label": "Interest", "field_type": "text"}
+    responses = await asyncio.gather(
+        client.post(url, json=definition, headers=auth(owner)),
+        client.post(url, json=definition, headers=auth(owner)),
+    )
+    assert sorted(r.status_code for r in responses) == [201, 409]
 
 
 async def test_lead_patch_keeps_values_of_removed_fields(client):

@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from arq import create_pool
 from arq.connections import RedisSettings
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import auth, events, export, health, leads, me, stats, uploads, users
@@ -42,6 +42,21 @@ app = FastAPI(
     description="Open-source, single-tenant event lead-capture API.",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def prevent_private_response_caching(request: Request, call_next):
+    """Tokens, contact data, and exports must never persist in intermediary caches.
+
+    Apply to errors as well: validation bodies can echo submitted contact details.
+    """
+    response = await call_next(request)
+    if request.url.path == "/v1" or request.url.path.startswith("/v1/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
 
 # Only mount CORS when origins are explicitly configured. A native bearer-token API needs no
 # browser origins, and shipping allow_origins=["*"] with allow_credentials=True is invalid /

@@ -64,6 +64,17 @@ def test_checks_are_skipped_outside_production():
     check_production_runtime(s)  # does not raise
 
 
+def test_render_missing_environment_still_fails_closed(monkeypatch):
+    monkeypatch.setenv("RENDER", "true")
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        check_production_runtime(Settings(_env_file=None, jwt_secret="dev-secret-change-me"))
+
+
+def test_staging_uses_production_guardrails():
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        check_production_runtime(_prod(environment="staging", jwt_secret="short"))
+
+
 def test_prod_alias_and_unknown_environment(monkeypatch):
     assert Settings(_env_file=None, environment="Prod").environment == "production"
     with pytest.raises(ValidationError, match="ENVIRONMENT"):
