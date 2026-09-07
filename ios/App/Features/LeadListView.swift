@@ -178,15 +178,16 @@ private extension LeadRecord {
 private struct LeadRow: View {
     let lead: LeadRecord
     let me: UUID?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            HStack(spacing: Theme.Spacing.sm) {
+            rowLayout {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: Theme.Spacing.xs) {
                         Text(displayName)
                             .font(Theme.Typography.heading)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         if lead.hotFlag {
                             Image(systemName: "flame.fill")
                                 .foregroundStyle(Theme.Palette.hot)
@@ -197,13 +198,13 @@ private struct LeadRow: View {
                         Text(company)
                             .font(Theme.Typography.secondary)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     }
                     if let email = lead.email, !email.isEmpty {
                         Text(email)
                             .font(Theme.Typography.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     }
                     if lead.extractionState == .pending {
                         HStack(spacing: 4) {
@@ -225,7 +226,7 @@ private struct LeadRow: View {
                         Text(attribution)
                             .font(Theme.Typography.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                             .accessibilityIdentifier("lead.attribution")
                     }
                 }
@@ -241,6 +242,12 @@ private struct LeadRow: View {
             }
         }
         .padding(.vertical, Theme.Spacing.xs)
+    }
+
+    private var rowLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.sm))
+            : AnyLayout(HStackLayout(spacing: Theme.Spacing.sm))
     }
 
     /// Best available human label for the lead.

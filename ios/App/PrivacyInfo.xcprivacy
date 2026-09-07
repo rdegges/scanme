@@ -4,13 +4,14 @@
 <dict>
 	<!-- scanme does not track users across apps or websites, and links no data to third parties
 	     for advertising. Collected data is attendee contact details a marketer types or scans,
-	     plus the marketer's own account (email, server-issued id), sent to the company's own server. -->
+	     plus the marketer's own account (email, server-issued id). Photos go to the configured
+	     private storage and, when enabled, Anthropic for server-side extraction. -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
 		<dict>
-			<!-- UserDefaults holds the server URL only. -->
+			<!-- UserDefaults holds app configuration and the local-data ownership marker. -->
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
 			<key>NSPrivacyAccessedAPITypeReasons</key>

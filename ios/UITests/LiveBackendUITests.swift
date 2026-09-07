@@ -1,0 +1,102 @@
+import XCTest
+
+/// Opt-in acceptance test against a disposable HTTPS backend and a Dex test identity provider.
+/// This deliberately does NOT enable UITEST/FakeAPI. Credentials arrive through the test
+/// runner environment, never through source code. See docs/testing.md.
+@MainActor
+final class LiveBackendUITests: XCTestCase {
+    func testRealSingleSignOnAndCapture() throws {
+        let config = ProcessInfo.processInfo.environment
+        guard config["SCANME_E2E_CONFIRM"] == "synthetic-data-only",
+              let server = config["SCANME_E2E_URL"],
+              let email = config["SCANME_E2E_EMAIL"],
+              let password = config["SCANME_E2E_PASSWORD"] else {
+            throw XCTSkip("Set SCANME_E2E_* and confirm synthetic-data-only for a disposable test deployment.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        if app.buttons["events.accountMenu"].waitForExistence(timeout: 5) {
+            app.buttons["events.accountMenu"].tap()
+            app.buttons["Settings"].tap()
+            let signOut = app.buttons["settings.signOut"]
+            if !signOut.isHittable { app.swipeUp() }
+            signOut.tap()
+            app.buttons["settings.signOut.confirm"].firstMatch.tap()
+        }
+        XCTAssertTrue(app.buttons["signin.settings"].waitForExistence(timeout: 30), "Start signed out")
+        app.buttons["signin.settings"].tap()
+        let url = app.textFields["settings.serverURL"]
+        XCTAssertTrue(url.waitForExistence(timeout: 5))
+        if app.buttons["settings.serverURL.clear"].exists { app.buttons["settings.serverURL.clear"].tap() }
+        url.tap()
+        url.typeText(server)
+        XCTAssertEqual(url.value as? String, server)
+        app.buttons["Save server URL"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["signin.sso"].waitForExistence(timeout: 30))
+        app.buttons["signin.sso"].tap()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if app.alerts.buttons["Continue"].waitForExistence(timeout: 2) {
+            app.alerts.buttons["Continue"].tap()
+        } else if springboard.alerts.buttons["Continue"].exists {
+            springboard.alerts.buttons["Continue"].tap()
+        }
+        let login = app.webViews.textFields.firstMatch
+        if login.waitForExistence(timeout: 15) {
+            login.tap()
+            login.typeText(email)
+            let secret = app.webViews.secureTextFields.firstMatch
+            XCTAssertTrue(secret.exists)
+            secret.tap()
+            secret.typeText(password)
+            secret.typeText("\n")  // submit without tapping through the keyboard's accessory bar
+        }
+        XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 40), "OIDC must return to the native app")
+        let create = app.buttons["events.create"]
+        if create.exists { create.tap() } else { app.buttons["events.empty.create"].tap() }
+        let title = "Native QA " + String(UUID().uuidString.prefix(8))
+        let name = app.textFields["createEvent.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(title)
+        app.buttons["createEvent.submit"].tap()
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 20))
+        app.staticTexts[title].tap()
+        app.buttons["event.capture"].tap()
+        for (key, value) in [("firstName", "Native"), ("lastName", "Attendee"),
+                             ("company", "Synthetic Team"), ("email", "native@example.com")] {
+            let field = app.textFields["capture." + key]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            // A SwiftUI form may report an off-screen field as existing beneath its sticky
+            // Save bar. Scroll it into the visible form before tapping (do not tap Save early).
+            var scrolls = 0
+            while field.frame.maxY >= app.buttons["capture.save"].frame.minY - 8, scrolls < 4 {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.43))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.28)))
+                scrolls += 1
+            }
+            field.tap()
+            field.typeText(value)
+        }
+        app.buttons["capture.save"].tap()
+        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5))
+        app.buttons["event.scan"].tap()
+        XCTAssertTrue(app.buttons["capture.shutter"].waitForExistence(timeout: 10))
+        // The simulator's bundled sample still goes through REAL disk, HTTPS upload, queue,
+        // Claude extraction, and polling. Only the unavailable physical camera is substituted.
+        app.buttons["capture.shutter"].tap()
+        XCTAssertTrue(app.staticTexts["capture.count"].waitForExistence(timeout: 10))
+        app.buttons["capture.done"].tap()
+        app.buttons["event.viewLeads"].tap()
+        XCTAssertTrue(app.staticTexts["Native Attendee"].waitForExistence(timeout: 15))
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Real backend — native captures"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 30), "Session survives a real process restart")
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 15), "Event persisted on the backend")
+    }
+}

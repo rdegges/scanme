@@ -26,8 +26,8 @@ struct EventsView: View {
                 }
                 .task { await model.load(api: env.api) }
                 .refreshable { await model.load(api: env.api) }
-                .environment(model)
         }
+        .environment(model)
     }
 
     private var canManage: Bool { Role.isAdmin(env.session.role) }

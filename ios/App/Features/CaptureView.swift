@@ -13,8 +13,11 @@ struct CaptureView: View {
     @Environment(\.modelContext) private var context
     @Environment(SyncService.self) private var sync
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var model = CaptureModel()
+    @State private var questions = EventQuestionsModel()
+    @State private var saveError: String?
     @FocusState private var firstNameFocused: Bool
 
     // Pushed onto the event's navigation stack, so it must not wrap itself in another
@@ -68,6 +71,7 @@ struct CaptureView: View {
         }
         .navigationTitle("New lead")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden()  // Cancel is the single exit from this draft form.
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
@@ -78,12 +82,29 @@ struct CaptureView: View {
         }
         .onAppear { firstNameFocused = true }
         .task { await loadCustomFields() }
+        .alert("Lead not saved", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+            Button("OK") { saveError = nil }
+        } message: {
+            Text(saveError ?? "")
+        }
     }
 
     /// The event's configured qualifier fields (Product interest, Timeline, …). Renders nothing when
     /// the event has none, so the form is unchanged for events that don't use custom fields.
     @ViewBuilder
     private var customFieldsSection: some View {
+        if let message = questions.message {
+            Section("Event questions") {
+                Text(message).font(Theme.Typography.secondary)
+                    .accessibilityIdentifier("capture.questionsStatus")
+                if !questions.isReady {
+                    Button("Try again") { Task { await loadCustomFields() } }
+                        .disabled(questions.isLoading)
+                }
+            }
+        } else if !questions.isReady {
+            Section { ProgressView("Loading event questions…") }
+        }
         if !model.customFields.isEmpty {
             Section("Details") {
                 ForEach(model.customFields) { field in
@@ -100,11 +121,8 @@ struct CaptureView: View {
     }
 
     private func loadCustomFields() async {
-        guard model.customFields.isEmpty,
-              let detail = try? await env.api.event(eventID) else { return }
-        model.customFields = detail.customFields
-            .filter { $0.scope == "lead" }
-            .sorted { $0.sortOrder < $1.sortOrder }
+        await questions.load(eventID: eventID, api: env.api)
+        model.customFields = questions.fields
     }
 
     // One-tap hot-lead flame. Distinct hot tint, never the brand accent.
@@ -139,11 +157,19 @@ struct CaptureView: View {
         VStack(spacing: Theme.Spacing.xs) {
             Button("Save lead", action: save)
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(!model.canSave)
+                .disabled(!model.canSave || !questions.isReady)
                 .accessibilityIdentifier("capture.save")
-            Text("Saves offline — capture the next lead right away.")
-                .font(Theme.Typography.caption)
-                .foregroundStyle(.secondary)
+            // At accessibility sizes a multi-line sticky hint can cover most of the form
+            // above the keyboard. Keep the essential validation and omit the optional tip.
+            if !model.missingRequired.isEmpty {
+                Text("Required answers missing.")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            } else if !dynamicTypeSize.isAccessibilitySize {
+                Text("Saves offline — capture the next lead right away.")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(Theme.Spacing.md)
         .background(.bar)
@@ -151,10 +177,17 @@ struct CaptureView: View {
 
     /// Offline-first: insert + persist + dismiss synchronously, then sync in the background.
     private func save() {
+        guard questions.isReady, model.canSave, !sync.sealed else { return }
         let record = model.makeRecord(eventID: eventID)
         record.capturedBy = env.session.me?.id  // mine, before the server confirms it
         context.insert(record)
-        try? context.save()
+        do {
+            try CapturePersistence.save(context)
+        } catch {
+            context.delete(record)
+            saveError = CapturePersistence.failureMessage
+            return
+        }
         dismiss()
         Task { await sync.sync(record) }
     }

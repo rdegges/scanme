@@ -1,5 +1,6 @@
 import ScanmeKit
 import SwiftUI
+import UIKit
 
 /// Settings > Team: who is on the deployment and what they may do. Admins promote, demote, and
 /// deactivate; only the owner hands ownership over. The screen offers only actions the server will
@@ -42,6 +43,9 @@ struct TeamView: View {
         .disabled(model.isBusy)
         .navigationTitle("Team")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: model.errorMessage) { _, message in
+            if let message { UIAccessibility.post(notification: .announcement, argument: message) }
+        }
         .task {
             // My role first: it decides which actions this screen may offer, and an owner change
             // made on another device must not leave stale "Transfer ownership" buttons here.

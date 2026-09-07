@@ -36,7 +36,7 @@ enum ImageStore {
 
     static func write(_ data: Data, name: String) throws -> URL {
         let url = directory.appendingPathComponent(name)
-        try data.write(to: url, options: .atomic)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         return url
     }
 

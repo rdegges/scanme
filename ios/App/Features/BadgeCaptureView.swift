@@ -32,6 +32,13 @@ struct BadgeCaptureView: View {
     /// They're @Model objects, so the strip updates live as the SyncService merges extracted fields.
     @State private var captured: [LeadRecord] = []
     @State private var reviewing: LeadRecord?
+    @State private var captureError: String?
+    @State private var pendingCapture: PendingCapture?
+
+    private enum PendingCapture {
+        case photo(String)
+        case qr(ParsedBadge)
+    }
 
     enum Phase: Equatable { case preparing, ready, denied, failed(String) }
 
@@ -65,6 +72,22 @@ struct BadgeCaptureView: View {
         .sheet(item: $reviewing) { lead in
             NavigationStack { LeadDetailView(lead: lead) }
         }
+        .alert("Badge not saved", isPresented: Binding(get: { captureError != nil }, set: { if !$0 { captureError = nil } })) {
+            if pendingCapture != nil {
+                Button("Try again") {
+                    Task {
+                        await Task.yield()
+                        retryCapture()
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                if case .photo(let path) = pendingCapture { ImageStore.delete(path: path) }
+                pendingCapture = nil
+            }
+        } message: {
+            Text(captureError ?? "")
+        }
     }
 
     // MARK: - Preview / viewfinder
@@ -74,16 +97,8 @@ struct BadgeCaptureView: View {
         if let cam = source as? CameraCaptureSource {
             CameraPreview(session: cam.session).ignoresSafeArea()
         } else {
-            ZStack {
-                LinearGradient(colors: [Color(white: 0.10), Color(white: 0.03)],
-                               startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-                if let img = UIImage(named: "sample_badge") {
-                    Image(uiImage: img).resizable().scaledToFit()
-                        .padding(Theme.Spacing.xxl)
-                        .opacity(0.5)
-                        .accessibilityHidden(true)
-                }
-            }
+            LinearGradient(colors: [Color(white: 0.10), Color(white: 0.03)],
+                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
         }
     }
 
@@ -100,10 +115,18 @@ struct BadgeCaptureView: View {
         GeometryReader { geo in
             let w = geo.size.width * 0.82
             let h = w * 0.64
-            ReticleShape()
-                .stroke(Theme.Palette.accent.opacity(0.9), style: .init(lineWidth: 3, lineCap: .round))
+            ZStack {
+                // JPEG bundle resources require the extension. Show exactly the fictional
+                // badge the simulator shutter captures, aligned with its framing guide.
+                if source is SampleImageCaptureSource, let sample = UIImage(named: "sample_badge.jpg") {
+                    Image(uiImage: sample).resizable().scaledToFit()
+                        .padding(Theme.Spacing.sm)
+                }
+                ReticleShape()
+                    .stroke(Theme.Palette.accent.opacity(0.9), style: .init(lineWidth: 3, lineCap: .round))
+                    .shadow(color: Theme.Palette.accent.opacity(0.5), radius: 8)
+            }
                 .frame(width: w, height: h)
-                .shadow(color: Theme.Palette.accent.opacity(0.5), radius: 8)
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
                 .opacity(phase == .ready ? 1 : 0.3)
                 .animation(Theme.Motion.standard, value: phase)
@@ -149,7 +172,7 @@ struct BadgeCaptureView: View {
             if hasCamera {
                 banner("Frame the badge, then tap to capture. Keep scanning — tap Done when you're finished.")
             } else {
-                banner("No camera here — import a real badge photo to run it through extraction.")
+                banner("Simulator preview — capture the sample, or import a badge photo.")
             }
         }
     }
@@ -187,12 +210,13 @@ struct BadgeCaptureView: View {
 
     private var controls: some View {
         HStack(spacing: Theme.Spacing.xl) {
-            // Photo library — the universal path; the only one that works in the Simulator.
+            // Photo library — the universal path for testing additional layouts in the Simulator.
             PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
                 ControlIcon(systemName: "photo.on.rectangle")
             }
             .accessibilityIdentifier("capture.library")
             .accessibilityLabel("Import a badge photo from the library")
+            .disabled(capturing)
 
             shutter
 
@@ -234,7 +258,7 @@ struct BadgeCaptureView: View {
         } catch CaptureError.denied {
             phase = .denied
         } catch {
-            phase = .failed("\(error)")
+            phase = .failed(error.localizedDescription)
         }
     }
 
@@ -246,7 +270,7 @@ struct BadgeCaptureView: View {
             let photo = try await source.capturePhoto()
             addPhotoLead(imageLocalPath: photo.fileURL.path)
         } catch {
-            phase = .failed("\(error)")
+            captureError = "Couldn't capture that badge. Please try again."
         }
     }
 
@@ -256,7 +280,10 @@ struct BadgeCaptureView: View {
         capturing = true
         defer { capturing = false }
         do {
-            guard let data = try await item.loadTransferable(type: Data.self) else { return }
+            guard let data = try await item.loadTransferable(type: Data.self) else {
+                captureError = "Couldn't read that photo. Choose another image and try again."
+                return
+            }
             // QR/barcode fast-path (Wave 2): if the badge carries a decodable contact card, parse it
             // on-device and save a complete lead instantly — no upload, no server OCR, no review.
             // Decode off the main actor: for a badge with no barcode (the common photo path) BOTH
@@ -268,7 +295,7 @@ struct BadgeCaptureView: View {
                 addPhotoLead(imageLocalPath: photo.fileURL.path)
             }
         } catch {
-            phase = .failed("Couldn't read that photo: \(error.localizedDescription)")
+            captureError = "Couldn't read that photo. Choose another image and try again."
         }
     }
 
@@ -328,25 +355,40 @@ struct BadgeCaptureView: View {
         record.capturedBy = env.session.me?.id
         record.badgeRawPayload = parsed.rawPayload
         record.badgeSymbology = parsed.symbology
-        context.insert(record)
-        try? context.save()
-        Haptics.capture()
-        withAnimation(Theme.Motion.pop) {
-            captured.insert(record, at: 0)
-            flash = true
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-            withAnimation(Theme.Motion.quick) { flash = false }
-        }
-        Task { await sync.sync(record) }
+        persistCapture(record, retry: .qr(parsed))
     }
 
     /// Offline-first: persist a photo lead immediately, celebrate, and keep the loop going. Upload +
     /// extraction run in the background (SyncService); the strip reflects the result as it lands.
     private func addPhotoLead(imageLocalPath: String) {
         let record = LeadRecord(eventID: eventID, sourceType: "photo", imageLocalPath: imageLocalPath)
+        record.capturedBy = env.session.me?.id
+        persistCapture(record, retry: .photo(imageLocalPath))
+    }
+
+    private func retryCapture() {
+        switch pendingCapture {
+        case .photo(let path): addPhotoLead(imageLocalPath: path)
+        case .qr(let parsed): addQRLead(parsed)
+        case nil: break
+        }
+    }
+
+    private func persistCapture(_ record: LeadRecord, retry: PendingCapture) {
+        guard !sync.sealed else {
+            ImageStore.delete(path: record.imageLocalPath)
+            return
+        }
         context.insert(record)
-        try? context.save()
+        do {
+            try CapturePersistence.save(context)
+        } catch {
+            context.delete(record)
+            pendingCapture = retry
+            captureError = "This badge could not be saved on your iPhone. Free up storage, then try again."
+            return
+        }
+        pendingCapture = nil
         Haptics.capture()
         withAnimation(Theme.Motion.pop) {
             captured.insert(record, at: 0)

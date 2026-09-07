@@ -11,7 +11,8 @@ struct EventDetailView: View {
     @State private var event: EventOut
 
     @Environment(AppEnvironment.self) private var env
-    @Environment(EventsModel.self) private var eventsModel: EventsModel?
+    @Environment(EventsModel.self) private var eventsModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
     @Query private var leads: [LeadRecord]
     @State private var model = Model()
@@ -27,6 +28,13 @@ struct EventDetailView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: Theme.Spacing.md) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    Text(event.name)
+                        .font(.title.bold())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 captureCard
                 statStrip
                 detailsCard
@@ -34,8 +42,8 @@ struct EventDetailView: View {
             .padding(Theme.Spacing.md)
         }
         .background(Theme.Palette.background)
-        .navigationTitle(event.name)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "Event" : event.name)
+        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
         .task { await model.load(eventID: event.id, api: env.api) }
         .toolbar {
             if Role.isAdmin(env.session.role) {
@@ -64,7 +72,7 @@ struct EventDetailView: View {
             EditEventSheet(event: event) { updated in
                 let archivedChanged = updated.status != event.status
                 event = updated
-                Task { await eventsModel?.load(api: env.api) }  // not awaited before leaving: never strand the admin here
+                Task { await eventsModel.load(api: env.api) }
                 if archivedChanged { dismiss() }  // the event changed lists, so go back to them
             }
         }
@@ -84,7 +92,7 @@ struct EventDetailView: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .accessibilityIdentifier("event.scan")
 
-                HStack(spacing: Theme.Spacing.sm) {
+                actionLayout {
                     NavigationLink {
                         CaptureView(eventID: event.id)
                     } label: {
@@ -110,7 +118,7 @@ struct EventDetailView: View {
     private var statStrip: some View {
         Card {
             VStack(spacing: Theme.Spacing.sm) {
-                HStack(spacing: Theme.Spacing.sm) {
+                actionLayout {
                     StatTile(value: "\(leads.count)", label: "Captured", systemImage: "person.2.fill",
                              id: "event.count")
                     StatTile(value: "\(leads.filter(\.hotFlag).count)", label: "Hot",
@@ -131,6 +139,12 @@ struct EventDetailView: View {
     }
 
     // MARK: - Collapsed details
+
+    private var actionLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: Theme.Spacing.sm))
+            : AnyLayout(HStackLayout(spacing: Theme.Spacing.sm))
+    }
 
     private var detailsCard: some View {
         Card {
@@ -203,8 +217,13 @@ extension EventDetailView {
         var errorMessage: String?
 
         func load(eventID: UUID, api: any ScanmeAPI) async {
+            errorMessage = nil
+            if detail == nil { detail = EventDetailCache.load(eventID) }
             do {
-                detail = try await api.event(eventID)
+                let fresh = try await api.event(eventID)
+                guard !Task.isCancelled else { return }
+                detail = fresh
+                EventDetailCache.save(fresh)
             } catch let e as APIError {
                 errorMessage = e.message
             } catch {

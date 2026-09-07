@@ -1,6 +1,46 @@
 import Foundation
 import ScanmeKit
 
+enum LocalFiles {
+    /// Team contacts and pending badge photos belong on this device and the team's server,
+    /// not in a personal iCloud/device backup. Keep them accessible after first unlock so
+    /// an already-running upload can finish when the phone locks.
+    static func prepare() throws {
+        var directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        try FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: directory.path
+        )
+    }
+}
+
+/// Event definitions contain the required questions needed for offline capture and review.
+/// This cache is cleared together with the account's leads on sign-out or a server switch.
+enum EventDetailCache {
+    private static let directory: URL = {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("EventDefinitions", isDirectory: true)
+    }()
+
+    static func save(_ detail: EventDetail) {
+        guard let data = try? JSONEncoder().encode(detail) else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: directory.appendingPathComponent("\(detail.id).json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func load(_ eventID: UUID) -> EventDetail? {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("\(eventID).json")) else { return nil }
+        return try? JSONDecoder().decode(EventDetail.self, from: data)
+    }
+
+    static func clear() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
 /// The last event list the server returned, kept on disk so the events home still renders when
 /// the phone has no signal at the venue. Leads are the SwiftData store's job; this is only the list.
 enum EventsCache {

@@ -16,6 +16,7 @@ struct LeadDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     // Draft copies — committed to the record only on Save.
     @State private var firstName: String
@@ -31,9 +32,12 @@ struct LeadDetailView: View {
     @State private var emailInvalid = false
     @State private var customFields: [CustomFieldOut] = []
     @State private var fieldsUnavailable = false
+    @State private var questionsReady = false
+    @State private var saveError: String?
     @State private var confirmingDelete = false
     @State private var deleteError: String?
     @State private var copied = false
+    @State private var didLoad = false
 
     init(lead: LeadRecord) {
         self.lead = lead
@@ -145,6 +149,11 @@ struct LeadDetailView: View {
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            // SwiftData refreshes can rebuild the NavigationLink destination. Keep this
+            // presentation's load idempotent and store value results, not a newly constructed
+            // observable question model in the destination's identity.
+            guard !didLoad else { return }
+            didLoad = true
             // Pull the latest server state (e.g. Claude-extracted fields) and fill any empty
             // drafts, so the review screen shows extracted data even if the background poll
             // hasn't merged it yet. Only fills blanks — never clobbers what the rep typed.
@@ -158,11 +167,11 @@ struct LeadDetailView: View {
             if country.isEmpty { country = lead.country ?? "" }
             if notes.isEmpty { notes = lead.notes ?? "" }
             // The event's questions, so the rep can answer or correct them here too.
-            if let detail = try? await env.api.event(lead.eventID) {
-                customFields = detail.customFields.sorted { $0.sortOrder < $1.sortOrder }
-            } else if !lead.customValues.isEmpty {
-                fieldsUnavailable = true  // offline: answers exist but their questions cannot be shown
-            }
+            let questions = EventQuestionsModel()
+            await questions.load(eventID: lead.eventID, api: env.api)
+            customFields = questions.fields
+            questionsReady = questions.isReady
+            fieldsUnavailable = !questions.isReady
         }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -177,6 +186,11 @@ struct LeadDetailView: View {
                  ? "It is only on this phone and has not reached the team."
                  : "Everyone on the team loses it. This cannot be undone.")
         }
+        .alert("Changes not saved", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+            Button("OK") { saveError = nil }
+        } message: {
+            Text(saveError ?? "")
+        }
     }
 
     // MARK: - Contact card
@@ -184,17 +198,20 @@ struct LeadDetailView: View {
     private var contactCard: some View {
         Card {
             VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-                HStack(alignment: .top, spacing: Theme.Spacing.md) {
-                    ZStack {
-                        Circle().fill(Theme.Palette.accentSoft).frame(width: 56, height: 56)
-                        Text(initials)
-                            .font(Theme.Typography.heading)
-                            .foregroundStyle(Theme.Palette.accent)
+                contactLayout {
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        ZStack {
+                            Circle().fill(Theme.Palette.accentSoft).frame(width: 56, height: 56)
+                            Text(initials)
+                                .font(Theme.Typography.heading)
+                                .foregroundStyle(Theme.Palette.accent)
+                        }
+                        .accessibilityHidden(true)
                     }
-                    .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: Theme.Spacing.xs) {
-                            Text(displayName).font(Theme.Typography.heading).lineLimit(2)
+                            Text(displayName).font(Theme.Typography.heading)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                             if hotFlag {
                                 Image(systemName: "flame.fill")
                                     .foregroundStyle(Theme.Palette.hot)
@@ -202,7 +219,8 @@ struct LeadDetailView: View {
                             }
                         }
                         if !roleLine.isEmpty {
-                            Text(roleLine).font(Theme.Typography.secondary).foregroundStyle(.secondary).lineLimit(2)
+                            Text(roleLine).font(Theme.Typography.secondary).foregroundStyle(.secondary)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         }
                         if let attribution = LeadListRules.attribution(
                             capturedBy: lead.capturedBy, capturedByName: lead.capturedByName,
@@ -225,7 +243,7 @@ struct LeadDetailView: View {
     /// The things a rep does with a lead between booth conversations: call, write, copy, look up.
     /// They act on the saved record, not on a half-typed draft below.
     private var quickActions: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: Theme.Spacing.sm)], alignment: .leading, spacing: Theme.Spacing.sm) {
+        LazyVGrid(columns: actionColumns, alignment: .leading, spacing: Theme.Spacing.sm) {
             if let url = telURL(lead.phoneRaw ?? "") {
                 quickAction("Call", "phone.fill", id: "lead.action.call") { openURL(url) }
             }
@@ -257,6 +275,17 @@ struct LeadDetailView: View {
         .buttonStyle(.bordered)
         .tint(Theme.Palette.accent)
         .accessibilityIdentifier(id)
+    }
+
+    private var contactLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.sm))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: Theme.Spacing.md))
+    }
+
+    private var actionColumns: [GridItem] {
+        [GridItem(dynamicTypeSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 110),
+                  spacing: Theme.Spacing.sm)]
     }
 
     /// Only a real LinkedIn profile address gets the LinkedIn label; anything else stays a plain field.
@@ -322,6 +351,18 @@ struct LeadDetailView: View {
     }
 
     private func save() {
+        guard !sync.sealed else { return }
+        if !questionsReady {
+            saveError = "Connect once to download this event's questions before completing review. Your changes are still here."
+            return
+        }
+        let missing = customFields.filter {
+            $0.required && (customValues[$0.id]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        if !missing.isEmpty {
+            saveError = "Answer the required event questions: " + missing.map(\.label).joined(separator: ", ") + "."
+            return
+        }
         let trimmedEmail = email.trimmingCharacters(in: .whitespaces)
         if !trimmedEmail.isEmpty, !looksLikeEmail(trimmedEmail) {
             emailInvalid = true
@@ -331,41 +372,47 @@ struct LeadDetailView: View {
             let t = s.trimmingCharacters(in: .whitespaces)
             return t.isEmpty ? nil : t
         }
-        // Only the fields that changed are marked dirty, so the PATCH carries exactly them and a
-        // teammate's concurrent edits to other fields survive.
-        func set<T: Equatable>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
-            guard lead[keyPath: keyPath] != value else { return }
-            lead[keyPath: keyPath] = value
-            lead.markDirty(field)
+        do {
+            try CapturePersistence.update(lead, in: context) {
+                // Only the fields that changed are marked dirty, so the PATCH carries exactly them and a
+                // teammate's concurrent edits to other fields survive.
+                func set<T: Equatable>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
+                    guard lead[keyPath: keyPath] != value else { return }
+                    lead[keyPath: keyPath] = value
+                    lead.markDirty(field)
+                }
+                set(.firstName, \.firstName, clean(firstName))
+                set(.lastName, \.lastName, clean(lastName))
+                set(.company, \.company, clean(company))
+                set(.jobTitle, \.jobTitle, clean(jobTitle))
+                set(.email, \.email, clean(trimmedEmail))
+                set(.phoneRaw, \.phoneRaw, clean(phone))
+                set(.country, \.country, clean(country))
+                set(.notes, \.notes, clean(notes))
+                set(.hotFlag, \.hotFlag, hotFlag)
+                set(.needsReview, \.needsReview, false)
+                // Event questions: an answer the rep did not touch keeps its stored value and type (a
+                // teammate's boolean stays a boolean); only edited answers become the form's text.
+                let stored = Dictionary(uniqueKeysWithValues: lead.customValues.map { ($0.fieldId, $0) })
+                let answers = customFields.compactMap { field -> LeadCustomValueIn? in
+                    let raw = customValues[field.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if let kept = stored[field.id], (kept.value?.displayString ?? "") == raw { return kept }
+                    return raw.isEmpty ? nil : LeadCustomValueIn(fieldId: field.id, key: field.key, value: raw)
+                }
+                let changed = Set(answers.map(\.fieldId)) != Set(stored.keys)
+                    || answers.contains { stored[$0.fieldId] != $0 }
+                if !customFields.isEmpty, changed {
+                    lead.customValues = answers
+                    lead.markDirty(.customValues)
+                }
+                // Queue the PATCH; it is a no-op until the lead has a server id (the pending ingest carries
+                // these values), and sends only the dirty fields once it does.
+                lead.pendingEditSync = true
+            }
+        } catch {
+            saveError = CapturePersistence.failureMessage
+            return
         }
-        set(.firstName, \.firstName, clean(firstName))
-        set(.lastName, \.lastName, clean(lastName))
-        set(.company, \.company, clean(company))
-        set(.jobTitle, \.jobTitle, clean(jobTitle))
-        set(.email, \.email, clean(trimmedEmail))
-        set(.phoneRaw, \.phoneRaw, clean(phone))
-        set(.country, \.country, clean(country))
-        set(.notes, \.notes, clean(notes))
-        set(.hotFlag, \.hotFlag, hotFlag)
-        set(.needsReview, \.needsReview, false)
-        // Event questions: an answer the rep did not touch keeps its stored value and type (a
-        // teammate's boolean stays a boolean); only edited answers become the form's text.
-        let stored = Dictionary(uniqueKeysWithValues: lead.customValues.map { ($0.fieldId, $0) })
-        let answers = customFields.compactMap { field -> LeadCustomValueIn? in
-            let raw = customValues[field.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if let kept = stored[field.id], (kept.value?.displayString ?? "") == raw { return kept }
-            return raw.isEmpty ? nil : LeadCustomValueIn(fieldId: field.id, key: field.key, value: raw)
-        }
-        let changed = Set(answers.map(\.fieldId)) != Set(stored.keys)
-            || answers.contains { stored[$0.fieldId] != $0 }
-        if !customFields.isEmpty, changed {
-            lead.customValues = answers
-            lead.markDirty(.customValues)
-        }
-        // Queue the PATCH; it is a no-op until the lead has a server id (the pending ingest carries
-        // these values), and sends only the dirty fields once it does.
-        lead.pendingEditSync = true
-        try? context.save()
         dismiss()
         Task { await sync.syncEdit(lead) }
     }

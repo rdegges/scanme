@@ -122,13 +122,24 @@ struct SettingsView: View {
 
     private var serverSection: some View {
         Section {
-            TextField("https://your-backend.example.com", text: $serverURL)
-                .textContentType(.URL)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("settings.serverURL")
-                .onChange(of: serverURL) { _, _ in urlSaved = false; urlError = nil }
+            HStack {
+                TextField("https://your-backend.example.com", text: $serverURL)
+                    .textContentType(.URL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("settings.serverURL")
+                    .onChange(of: serverURL) { _, _ in urlSaved = false; urlError = nil }
+                if !serverURL.isEmpty {
+                    Button { serverURL = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear server URL")
+                    .accessibilityIdentifier("settings.serverURL.clear")
+                }
+            }
             if let urlError {
                 Text(urlError).font(Theme.Typography.caption).foregroundStyle(Theme.Palette.error)
             }
@@ -193,6 +204,10 @@ struct SettingsView: View {
         if BackendConfig.url.map(BackendConfig.normalized) != BackendConfig.normalized(url) {
             let wiped = sync.wipeLocalData()
             env.signOut(notice: wiped ? nil : AppEnvironment.wipeFailedNotice)
+            guard wiped, env.tokenStore.accessToken == nil, env.tokenStore.refreshToken == nil else {
+                urlError = "The previous server's data or sign-in could not be removed. The server was not changed. Restart the app and try again."
+                return
+            }
         }
         BackendConfig.saved = url
         urlError = nil

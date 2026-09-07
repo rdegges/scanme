@@ -61,6 +61,7 @@ struct CustomFieldsView: View {
                         .accessibilityIdentifier("fields.options")
                 }
                 Toggle("Required", isOn: $required)
+                    .accessibilityIdentifier("fields.required")
                 Button("Add field") { add() }
                     .disabled(!canAdd)
                     .accessibilityIdentifier("fields.add")

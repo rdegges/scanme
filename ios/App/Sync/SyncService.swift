@@ -39,6 +39,15 @@ final class SyncService {
     init(api: any ScanmeAPI, context: ModelContext) {
         self.api = api
         self.context = context
+        // A process killed during upload/ingest leaves a durable "syncing" state. No request
+        // from that process is still running; retry its original idempotency key on launch.
+        let interrupted = SyncStatus.syncing.rawValue
+        if let records = try? context.fetch(FetchDescriptor<LeadRecord>(
+            predicate: #Predicate { $0.statusRaw == interrupted }
+        )) {
+            for record in records { record.status = .pending }
+            try? context.save()
+        }
         refreshPendingCount()
     }
 
@@ -85,19 +94,21 @@ final class SyncService {
     /// guard in `send`) is what prevents a refresh / scene-active sync from double-sending a lead an
     /// immediate capture sync is already mid-flight on.
     func syncPending() async {
-        guard !isSyncing else { return }
+        guard !sealed, !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
 
         let pending = SyncStatus.pending.rawValue
         let failed = SyncStatus.failed.rawValue
-        var unsent = FetchDescriptor<LeadRecord>(
+        let unsent = FetchDescriptor<LeadRecord>(
             predicate: #Predicate { $0.statusRaw == pending || $0.statusRaw == failed },
             sortBy: [SortDescriptor(\.capturedAt, order: .forward)]
         )
-        unsent.fetchLimit = 200
         let now = Date.now
-        for record in (try? context.fetch(unsent)) ?? [] where isDue(record, now: now) {
+        // Apply the work limit after eligibility: 200 old terminal failures must not starve
+        // a newer capture or a retry that is actually due.
+        let due = ((try? context.fetch(unsent)) ?? []).filter { isDue($0, now: now) }.prefix(200)
+        for record in due {
             await send(record)
         }
 
@@ -141,6 +152,7 @@ final class SyncService {
     /// carries the edits). Sends the dirty fields, round after round, until none are left or a
     /// request fails; leaves the flag set to retry a transient failure.
     func syncEdit(_ lead: LeadRecord) async {
+        guard !sealed else { return }
         guard lead.pendingEditSync, let serverId = lead.serverLeadID else { return }
         guard !editsInFlight.contains(lead.clientUUID) else { return }
         editsInFlight.insert(lead.clientUUID)
@@ -154,7 +166,7 @@ final class SyncService {
                 let updated = try await api.patchLead(
                     serverId, LeadPatch(before, needsReview: beforeNeedsReview, dirty: sent)
                 )
-                guard !lead.isDeleted else { return }  // a pull removed it meanwhile (deleted on the server)
+                guard !sealed, !lead.isDeleted else { return }
                 // Only fields still holding the value we sent become clean; one edited again while
                 // the request was in flight stays dirty and goes out in the next round.
                 let clean = LeadPatch.unchanged(
@@ -294,19 +306,21 @@ final class SyncService {
             //    the object key. Skipped on retry once the key is set.
             if record.imageObjectKey == nil, let path = record.imageLocalPath {
                 let presign = try await api.presignUpload(contentType: "image/jpeg", ext: "jpg")
+                guard !sealed, !record.isDeleted else { return }
                 guard let uploadURL = URL(string: presign.uploadUrl) else {
                     throw APIError(status: -1, message: "bad upload URL")
                 }
                 try await api.uploadImage(
                     to: uploadURL, fileURL: URL(fileURLWithPath: path), contentType: "image/jpeg"
                 )
+                guard !sealed, !record.isDeleted else { return }
                 record.imageObjectKey = presign.objectKey
                 try? context.save()
             }
 
             // 2) Ingest the lead (idempotent on clientUUID; carries the image object key).
             let out = try await api.ingestLead(eventId: record.eventID, lead: record.toLeadCreate())
-            guard !record.isDeleted else { return }  // deleted on this phone while the request was out
+            guard !sealed, !record.isDeleted else { return }
             record.status = .synced
             record.serverLeadID = out.id
             // Who captured it, as the server recorded it, so "Mine" and delete rights are right at once.
@@ -321,6 +335,7 @@ final class SyncService {
                 record.extractionState = ExtractionState(rawValue: state)
             }
             record.serverUpdatedAt = out.updatedAt
+            record.needsReview = out.needsReview
             try? context.save()
             // Extraction is async; the caller (sync/syncPending) polls + merges it.
             // An edit made while the ingest was in flight now has a server id to PATCH against.
@@ -436,6 +451,7 @@ final class SyncService {
             ok = false
         }
         EventsCache.clear()
+        EventDetailCache.clear()
         MeCache.clear()
         ExportFiles.removeAll()
         URLCache.shared.removeAllCachedResponses()

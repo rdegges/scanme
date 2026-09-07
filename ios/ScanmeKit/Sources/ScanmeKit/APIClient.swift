@@ -119,21 +119,39 @@ public final class APIClient: Sendable {
     private func performAuthed<T: Decodable>(
         as type: T.Type, authorized: Bool, _ build: () -> URLRequest
     ) async throws -> T {
+        let origin = baseURL
+        let originalRefresh = tokens.refreshToken
         do {
-            return try await perform(build(), as: type)
+            let result = try await perform(build(), as: type)
+            guard !authorized || (baseURL == origin && tokens.refreshToken == originalRefresh) else {
+                throw CancellationError()
+            }
+            return result
         } catch let original as APIError where original.status == 401 && authorized {
+            guard baseURL == origin, tokens.refreshToken == originalRefresh else { throw CancellationError() }
             guard tokens.refreshToken != nil else { throw unauthorized.fire(original) }
             do {
                 _ = try await refresh()
             } catch let refreshError as APIError where refreshError.isAccountDisabled {
+                guard baseURL == origin, tokens.refreshToken == originalRefresh else { throw CancellationError() }
                 // The refresh knows more than the original 401 did: the account is gone.
                 throw unauthorized.fire(refreshError)
-            } catch {
+            } catch let refreshError as APIError where refreshError.status == 401 {
+                guard baseURL == origin, tokens.refreshToken == originalRefresh else { throw CancellationError() }
                 throw unauthorized.fire(original)
+            } catch {
+                // Losing the network while renewing an expired access token is not a revoked
+                // session. Preserve credentials and let the offline queue retry later.
+                throw error
             }
+            guard baseURL == origin else { throw CancellationError() }
+            let refreshedSession = tokens.refreshToken
             do {
-                return try await perform(build(), as: type)  // retry once with the refreshed token
+                let result = try await perform(build(), as: type)  // retry once with the refreshed token
+                guard baseURL == origin, tokens.refreshToken == refreshedSession else { throw CancellationError() }
+                return result
             } catch let retryError as APIError where retryError.status == 401 {
+                guard baseURL == origin, tokens.refreshToken == refreshedSession else { throw CancellationError() }
                 throw unauthorized.fire(retryError)
             }
         }
@@ -169,14 +187,18 @@ public final class APIClient: Sendable {
     }
 
     public func devSignIn(email: String) async throws -> TokenResponse {
+        let origin = baseURL
         let tokens = try await send(.post, "v1/auth/dev", body: ["email": email], as: TokenResponse.self, authorized: false)
+        guard baseURL == origin else { throw CancellationError() }
         store(tokens)
         return tokens
     }
 
     public func oidcSignIn(code: String, codeVerifier: String) async throws -> TokenResponse {
+        let origin = baseURL
         let body = ["code": code, "code_verifier": codeVerifier]
         let tokens = try await send(.post, "v1/auth/oidc", body: body, as: TokenResponse.self, authorized: false)
+        guard baseURL == origin else { throw CancellationError() }
         store(tokens)
         return tokens
     }
@@ -186,15 +208,19 @@ public final class APIClient: Sendable {
     }
 
     public func emailVerify(authRequestId: UUID, code: String) async throws -> TokenResponse {
+        let origin = baseURL
         let body = ["auth_request_id": authRequestId.uuidString, "code": code]
         let tokens = try await send(.post, "v1/auth/email/verify", body: body, as: TokenResponse.self, authorized: false)
+        guard baseURL == origin else { throw CancellationError() }
         store(tokens)
         return tokens
     }
 
     public func refresh() async throws -> TokenResponse {
         guard let rt = tokens.refreshToken else { throw APIError(status: 401, message: "no refresh token") }
+        let origin = baseURL
         let tokens = try await send(.post, "v1/auth/refresh", body: ["refresh_token": rt], as: TokenResponse.self, authorized: false)
+        guard baseURL == origin, self.tokens.refreshToken == rt else { throw CancellationError() }
         store(tokens)
         return tokens
     }

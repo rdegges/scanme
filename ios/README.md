@@ -12,7 +12,7 @@ ios/
 ├── App/                 # SwiftUI app target (consumes ScanmeKit)
 │   ├── ScanmeApp.swift          @main, root routing (sign in → events)
 │   ├── AppEnvironment.swift      object graph: APIClient, Session, Keychain, backend URL
-│   ├── Auth/                     Keychain token store, email OTP sign-in screen
+│   ├── Auth/                     Keychain token store, OIDC/PKCE and email-code sign-in
 │   ├── Capture/                  CaptureSource protocol + camera and sample-image sources
 │   ├── DesignSystem/             Theme (light/dark tokens), Components, Haptics
 │   ├── Persistence/              SwiftData LeadRecord (offline source of truth)
@@ -43,8 +43,9 @@ first run asks for one. Copy `Config/Local.xcconfig.example` to `Config/Local.xc
 to set your own team, bundle id, and server URL. The gear on the sign-in screen changes the server on
 any build. See [docs/QUICKSTART.md](../docs/QUICKSTART.md) for the full local loop.
 
-`App/PrivacyInfo.xcprivacy` is the App Store privacy manifest: no tracking, `UserDefaults` for the
-server URL only, and the attendee contact fields the app collects for the company's own server.
+`App/PrivacyInfo.xcprivacy` is the privacy manifest: no tracking, `UserDefaults` for app preferences
+and device ownership, and the contact/content data the app collects. Badge images reach configured
+object storage and the backend's AI provider when enabled; see [SECURITY.md](../SECURITY.md).
 
 ## Tests
 
@@ -60,10 +61,14 @@ The UI tests run in the Simulator with a fake API (no backend needed):
 ```sh
 cd ios && xcodegen generate
 xcodebuild test -project Scanme.xcodeproj -scheme Scanme \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' CODE_SIGNING_ALLOWED=NO
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
 ```
 
 CI runs both on every pull request that touches `ios/`.
+
+The app also has native SwiftData recovery unit tests and an opt-in real-backend OIDC acceptance
+test. See [Testing](../docs/testing.md) for hosted tests, result handling, and Release archives.
 
 ## Releasing
 
