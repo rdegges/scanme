@@ -11,6 +11,9 @@ on:
       - "server/**"
       - ".github/workflows/backend.yml"
 
+permissions:
+  contents: read
+
 concurrency:
   group: backend-${{ github.ref }}
   cancel-in-progress: true
@@ -68,7 +71,12 @@ jobs:
             -c "CREATE ROLE scanme_app LOGIN PASSWORD 'scanme_app';"
 
       - name: Lint (ruff)
-        run: uv run ruff check app tests
+        run: uv run ruff check app tests eval/live_smoke.py
+
+      - name: Audit production dependencies
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --no-dev -o /tmp/scanme-requirements.txt
+          uv tool run pip-audit==2.10.1 --disable-pip --no-deps -r /tmp/scanme-requirements.txt
 
       - name: Test (pytest)
         run: uv run pytest
