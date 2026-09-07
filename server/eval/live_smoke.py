@@ -10,7 +10,7 @@ import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -36,13 +36,21 @@ def main() -> None:
         request("GET", "/v1/me", token="invalid", expected=401)
         owner_id = request("GET", "/v1/me").json()["id"]
         assert request("GET", "/v1/me", token=member).json()["role"] == "member"
-        stamp = datetime.now(UTC).isoformat()
+        captured = datetime.now(UTC)
+        stamp = captured.isoformat()
         event = request("POST", "/v1/events", expected=201, json={
             "name": "QA · Synthetic badge acceptance · " + stamp[:16],
-            "timezone": "America/Los_Angeles", "starts_at": stamp,
+            "timezone": "America/Los_Angeles", "starts_at": stamp[:10],
             "location": "Synthetic test data — not real attendees",
+            "description": "Fictional badges for original-photo review.",
+            "campaign_name": "QA calendar/photo acceptance",
         }).json()
         event_path = "/v1/events/" + event["id"]
+        assert event["starts_at"] == stamp[:10] and event["ends_at"] is None
+        request("PATCH", event_path,
+                json={"ends_at": (captured.date() + timedelta(days=1)).isoformat()})
+        cleared = request("PATCH", event_path, json={"ends_at": None}).json()
+        assert cleared["ends_at"] is None and cleared["campaign_name"] == event["campaign_name"]
         print("Created synthetic QA event:", event["id"], flush=True)
         request("PATCH", event_path, token=member, expected=403, json={"name": "Denied"})
         request("GET", event_path + "/export", token=member, expected=403)
@@ -93,6 +101,11 @@ def main() -> None:
                 raise AssertionError("Extraction did not finish within 180 seconds: " + stem)
             assert poll["job_state"] in ("done", "refused"), stem + ": extraction failed"
             lead = request("GET", lead_path).json()
+            assert lead["has_capture_image"], "Original photo was detached after extraction"
+            request("GET", lead_path + "/image", token="invalid", expected=401)
+            original = request("GET", lead_path + "/image", token=member)
+            assert original.content == image, "Team photo review did not return the original bytes"
+            assert original.headers["x-content-type-options"] == "nosniff"
             if duplicate:
                 assert lead["dedup_state"] == "duplicate", "Repeat photo was not deduplicated"
                 assert lead["company"] is None, "Extraction overwrote an explicit human clear"
@@ -112,6 +125,8 @@ def main() -> None:
         assert stats["total_leads"] == len(photos) + 1, "Duplicates inflated event totals"
         request("GET", event_path + "/leaderboard")
         exported = request("GET", event_path + "/export?format=json").json()
+        assert exported["campaign_name"] == event["campaign_name"]
+        assert exported["event_description"] == event["description"]
         assert exported["count"] == len(photos) + 1
         assert duplicate["id"] not in {lead["server_lead_id"] for lead in exported["leads"]}
         csv = request("GET", event_path + "/export?format=csv").text
@@ -119,8 +134,12 @@ def main() -> None:
 
         request("DELETE", manual_path, expected=204)
         request("GET", manual_path, expected=404)
+        duplicate_path = "/v1/leads/" + duplicate["id"]
+        request("DELETE", duplicate_path, expected=204)
+        request("GET", duplicate_path + "/image", expected=404)
         print("PASS roles, capture replay, shared edits, explicit clears, duplicate totals, "
-              "CSV/JSON exports, private uploads and lead deletion", flush=True)
+              "CSV/JSON metadata, date-only events, retained private originals and lead deletion",
+              flush=True)
         print("Synthetic event retained for native review:", event["id"], flush=True)
 
 

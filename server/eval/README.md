@@ -61,3 +61,10 @@ worker, and exports using synthetic owner/member accounts. It creates test data 
 extraction usage; see [Testing](../../docs/testing.md) for required environment variables and
 the separate native OIDC test. No live credentials or hosted test identity configuration are
 committed to the repository.
+
+The hosted check also covers single-/multi-day event edits, clearing the optional end date,
+description/campaign export metadata, and authenticated teammate access to byte-identical
+originals after extraction. It deletes the repeated capture and checks that its image API is
+immediately unavailable; verify eventual object deletion separately after the signed-upload
+URL expiry plus the cleanup grace period. The remaining fictional originals are retained for
+native review, just like real leads would be.

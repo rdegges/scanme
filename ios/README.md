@@ -47,6 +47,22 @@ any build. See [docs/QUICKSTART.md](../docs/QUICKSTART.md) for the full local lo
 and device ownership, and the contact/content data the app collects. Badge images reach configured
 object storage and the backend's AI provider when enabled; see [SECURITY.md](../SECURITY.md).
 
+For a UI-only demo, keep `UITEST=1` enabled in **Product → Scheme → Edit Scheme → Run →
+Arguments → Environment Variables**, then run with **⌘R**. This uses fictional data and a
+sample badge without a backend or SSO. Demo data resets on launch; use a dedicated simulator,
+not a device holding real captures. Remove that variable to test a real server. Regenerating
+the project with XcodeGen can replace scheme customizations, so check it again afterward.
+
+Events use calendar dates, with a single-day default and an optional multi-day end date.
+Description and campaign name are optional. `EventDay` deliberately carries calendar components
+in UTC for the date picker; do not treat these values as instants or calculate duration by dividing
+elapsed seconds by 86,400. The event timezone is for reporting, not shifting its dates.
+
+Original badge photos remain in protected local storage after synchronization and can be reviewed
+from a lead, including offline. Team originals load through the authenticated API and stay in
+memory, with pinch zoom and accessible zoom buttons. Deploy the matching API/worker and migrations
+before using this client against a real server; follow the [upgrade notes](../docs/self-hosting.md).
+
 ## Tests
 
 `ScanmeKit` builds and tests with the plain Swift toolchain, so it runs anywhere:
