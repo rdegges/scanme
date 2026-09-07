@@ -167,10 +167,16 @@ struct EventDetailView: View {
         Card {
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-                    detailRow("When", Self.dateRange(startsAt: event.startsAt, endsAt: event.endsAt))
+                    detailRow("When", EventDay.summary(start: event.startsAt, end: event.endsAt, timezone: event.timezone))
                     detailRow("Time zone", event.timezone)
                     if let location = event.location, !location.isEmpty {
                         detailRow("Location", location)
+                    }
+                    if let description = event.description, !description.isEmpty {
+                        detailRow("Description", description)
+                    }
+                    if let campaign = event.campaignName, !campaign.isEmpty {
+                        detailRow("Campaign", campaign)
                     }
                     customFields
                 }
@@ -208,21 +214,6 @@ struct EventDetailView: View {
         }
     }
 
-    // MARK: - Date formatting
-
-    private static func dateRange(startsAt: String, endsAt: String?) -> String {
-        let start = parse(startsAt).map { $0.formatted(date: .abbreviated, time: .shortened) } ?? startsAt
-        guard let endsAt, !endsAt.isEmpty else { return start }
-        let end = parse(endsAt).map { $0.formatted(date: .abbreviated, time: .shortened) } ?? endsAt
-        return "\(start) – \(end)"
-    }
-
-    private static func parse(_ iso: String) -> Date? {
-        let withFractional = ISO8601DateFormatter()
-        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFractional.date(from: iso) { return date }
-        return ISO8601DateFormatter().date(from: iso)
-    }
 }
 
 extension EventDetailView {

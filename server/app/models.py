@@ -6,10 +6,11 @@ dedup index. These models cover ORM mapping only.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -113,9 +114,12 @@ class Event(Base):
     id: Mapped[uuid.UUID] = _pk()
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     timezone: Mapped[str] = mapped_column(String(64), nullable=False)
-    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Calendar dates, not instants. The historical API/column names are retained.
+    starts_at: Mapped[date] = mapped_column(Date, nullable=False)
+    ends_at: Mapped[date | None] = mapped_column(Date)
     location: Mapped[str | None] = mapped_column(String(200))
+    description: Mapped[str | None] = mapped_column(Text)
+    campaign_name: Mapped[str | None] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)
     consent_basis: Mapped[str] = mapped_column(
         String(24), default="legitimate_interest", nullable=False
@@ -181,6 +185,11 @@ class Lead(Base):
     badge_raw_payload: Mapped[str | None] = mapped_column(Text)
     badge_symbology: Mapped[str | None] = mapped_column(String(24))
     image_object_key: Mapped[str | None] = mapped_column(String(300))
+
+    @property
+    def has_capture_image(self) -> bool:
+        return self.image_object_key is not None
+
     extraction_state: Mapped[str | None] = mapped_column(String(16))
     per_field_confidence: Mapped[dict | None] = mapped_column(JSONB)
     overall_confidence: Mapped[float | None] = mapped_column(Float)
@@ -228,6 +237,22 @@ class ExtractionJob(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
+
+
+class CaptureImage(Base):
+    """Durable photo lifecycle. Unattached uploads expire; attached photos live with leads.
+
+    Deleted markers prevent a delayed ingest from adopting a photo already cleaned up.
+    They contain only an opaque storage key, never the image bytes or a public URL.
+    """
+
+    __tablename__ = "capture_image"
+    object_key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    created_at: Mapped[datetime] = _created()
+    upload_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    delete_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    deletion_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SyncReceipt(Base):

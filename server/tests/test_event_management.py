@@ -56,7 +56,7 @@ async def test_owner_edits_fields_and_validation(client):
 async def test_patch_rejects_null_for_required_columns_and_naive_dates(client):
     owner, _, event = await _setup(client)
     h = auth(owner)
-    for field in ("name", "timezone", "starts_at", "ends_at", "status", "leaderboard_enabled"):
+    for field in ("name", "timezone", "starts_at", "status", "leaderboard_enabled"):
         r = await client.patch(f"/v1/events/{event['id']}", json={field: None}, headers=h)
         assert r.status_code == 422, (field, r.text)
     naive = await client.patch(

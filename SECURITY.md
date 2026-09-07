@@ -27,11 +27,17 @@ immediate remote wipe; removal takes effect when the app receives the server's r
 - Photos upload directly to your private S3-compatible bucket using short-lived signed URLs.
 - With Claude enabled, the worker sends badge images to Anthropic. Review the provider's terms,
   data processing arrangements, and retention settings before capturing real attendees.
-- Server-side processed photos are deleted by default. Transient failures retain the image for retries;
-  missing-provider jobs retain it until extraction becomes available. Configure a bucket lifecycle
-  rule as a hard retention backstop, including noncurrent versions if bucket versioning is enabled.
-- The capturing phone removes clean, completed photos. Review/failed captures keep a local photo
-  for manual transcription; failed-extraction photos can remain until lead deletion or sign-out.
+- Original photos remain attached to leads, including successful extractions, for human review.
+  Active teammates retrieve them through an authenticated, no-store endpoint; there are no public
+  photo read URLs. Deleting a lead immediately removes API access and queues storage deletion.
+  Final deletion waits for its signed upload URL to expire (plus five minutes), preventing a late
+  PUT from recreating the object. A worker retries storage failures; shared objects survive until
+  their last lead is deleted. Unattached uploads are cleaned up after at least 24 hours.
+- The capturing phone keeps its originals for offline review until local lead deletion or sign-out.
+  Photos fetched from the server are held in memory, not cached to disk.
+- Do not apply a blanket short-lived bucket expiration rule to attached photos. Prefer an unversioned
+  capture bucket; if versioning/backups are enabled, define cleanup for noncurrent versions and backups
+  separately. Deleting the live object does not erase historical copies.
 - Exports go wherever the marketer shares them. Removing the app's temporary export cannot remove
   copies from mail, cloud drives, backups, or downstream systems.
 

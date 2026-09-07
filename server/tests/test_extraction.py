@@ -71,7 +71,7 @@ async def test_retryable_provider_result_retains_image_until_success(client, mon
     assert poll["job_state"] == "done"
     assert poll["attempts"] == 2
     assert poll["error"] is None
-    assert deleted == [key]
+    assert deleted == []  # originals remain available for human review
 
 
 async def _setup(client):
@@ -90,11 +90,10 @@ def _photo_body(**over):
     return body
 
 
-def _use_stub(monkeypatch, *, provider="stub", retain=False, threshold=0.7):
+def _use_stub(monkeypatch, *, provider="stub", threshold=0.7):
     from app.config import settings
 
     monkeypatch.setattr(settings, "extraction_provider", provider)
-    monkeypatch.setattr(settings, "retain_capture_image", retain)
     monkeypatch.setattr(settings, "extraction_confidence_threshold", threshold)
 
 
@@ -162,7 +161,7 @@ async def test_extraction_fills_lead_and_marks_done(client, monkeypatch):
     assert lead["company"] == "Analytical Engines"
     assert lead["email"] == "ada@analyticalengines.example"
     assert lead["scorable"] is True
-    assert deleted == [key]  # capture image purged after extraction (PII default)
+    assert deleted == []  # originals remain available for human review
 
 
 async def test_incomplete_extraction_routes_needs_review(client, monkeypatch):
@@ -178,7 +177,7 @@ async def test_incomplete_extraction_routes_needs_review(client, monkeypatch):
     assert poll["extraction_state"] == "needs_review"  # missing email + company
     assert poll["needs_review"] is True
     assert poll["job_state"] == "done"
-    assert deleted == [key]
+    assert deleted == []  # originals remain available for human review
 
 
 async def test_clean_badge_still_needs_required_event_answers(client, monkeypatch):
@@ -205,7 +204,7 @@ async def test_refusal_routes_needs_review(client, monkeypatch):
     poll = await _run_worker(client, token, lead_id, key)
     assert poll["extraction_state"] == "needs_review"
     assert poll["job_state"] == "refused"
-    assert deleted == [key]
+    assert deleted == []  # originals remain available for human review
 
 
 async def test_rep_edits_win_over_extraction(client, monkeypatch):
@@ -249,7 +248,7 @@ async def test_double_delivery_does_not_reprocess(client, monkeypatch):
     s2 = await extract_vision({}, **args)
     assert s1 == "done"
     assert s2 == "done"  # second delivery sees the terminal state and skips
-    assert deleted == [key]  # image purged exactly once
+    assert deleted == []  # originals remain available for human review
 
 
 async def test_duplicate_badge_photos_finish_extraction(client, monkeypatch):
@@ -265,7 +264,7 @@ async def test_duplicate_badge_photos_finish_extraction(client, monkeypatch):
     assert one["email"] == two["email"]
     assert one["dedup_state"] == "primary" and two["dedup_state"] == "duplicate"
     assert two["notes"] == "A second conversation"
-    assert deleted == [first_key, second_key]
+    assert deleted == []  # originals remain available for human review
 
 
 async def test_extraction_keeps_a_teammates_explicitly_cleared_field(client, monkeypatch):
@@ -309,7 +308,7 @@ async def test_transient_failure_retries_then_succeeds(client, monkeypatch):
     assert calls["n"] == 2  # failed once, retried, succeeded
     assert poll["extraction_state"] == "done"
     assert poll["job_state"] == "done"
-    assert deleted == [key]
+    assert deleted == []  # originals remain available for human review
 
 
 async def test_stale_running_job_is_reclaimed(client, monkeypatch):
@@ -339,7 +338,7 @@ async def test_stale_running_job_is_reclaimed(client, monkeypatch):
 
     state = await extract_vision({}, job_id=job_id, lead_id=lead_id, object_key=key)
     assert state == "done"  # reclaimed and processed
-    assert deleted == [key]
+    assert deleted == []  # originals remain available for human review
 
 
 async def test_fresh_running_job_is_not_reclaimed(client, monkeypatch):

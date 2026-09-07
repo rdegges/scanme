@@ -28,6 +28,8 @@ final class ScreenshotTourUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         _ = name.waitForExistence(timeout: 5)
         name.tap(); name.typeText("KubeCon 2026")
+        app.buttons["createEvent.keyboardDone"].tap()
+        shot("01b-new-event")
         app.buttons["createEvent.submit"].tap()
 
         app.staticTexts["KubeCon 2026"].tap()
@@ -80,6 +82,12 @@ final class ScreenshotTourUITests: XCTestCase {
         firstLead.tap()
         XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5))
         shot("08-lead")
+        let original = app.buttons["lead.photo.open"]
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        original.tap()
+        XCTAssertTrue(app.buttons["lead.photo.done"].waitForExistence(timeout: 5))
+        shot("08b-captured-photo")
+        app.buttons["lead.photo.done"].tap()
         app.navigationBars.buttons.firstMatch.tap()
 
         // Back through the event to the events home, where the account menu lives.

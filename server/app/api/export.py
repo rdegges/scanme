@@ -36,7 +36,7 @@ async def export_leads(
     Revisit with streaming only if a very large event makes it hot."""
     if fmt not in ("csv", "json"):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "format must be 'csv' or 'json'")
-    await _get_event(db, event_id)
+    event = await _get_event(db, event_id)
 
     leads = list(
         (
@@ -58,6 +58,9 @@ async def export_leads(
     if fmt == "json":
         return {
             "event_id": str(event_id),
+            "event_name": event.name,
+            "campaign_name": event.campaign_name,
+            "event_description": event.description,
             "count": len(leads),
             "leads": [export.lead_to_json(lead, custom.get(lead.id, {})) for lead in leads],
         }

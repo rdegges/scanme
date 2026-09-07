@@ -125,44 +125,53 @@ public struct EventOut: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let noticeVersion: String
     public let createdBy: UUID
     public let createdAt: String
+    public var description: String? = nil
+    public var campaignName: String? = nil
 }
 
 /// A partial event update (admins). Only the fields set here are sent; the server keeps the rest.
-/// `location` is the one nullable column, so clearing it sends an explicit null.
+/// Optional fields distinguish omission (keep) from explicit null (clear).
 public struct EventPatch: Encodable, Sendable, Equatable {
     public var name: String?
     public var timezone: String?
     public var startsAt: String?
-    public var endsAt: String?
+    public var endsAt: Patch<String> = .unset
     public var location: Patch<String> = .unset
+    public var description: Patch<String> = .unset
+    public var campaignName: Patch<String> = .unset
     public var status: String?
 
     public init(
-        name: String? = nil, timezone: String? = nil, startsAt: String? = nil, endsAt: String? = nil,
-        location: Patch<String> = .unset, status: String? = nil
+        name: String? = nil, timezone: String? = nil, startsAt: String? = nil, endsAt: Patch<String> = .unset,
+        location: Patch<String> = .unset, status: String? = nil,
+        description: Patch<String> = .unset, campaignName: Patch<String> = .unset
     ) {
         self.name = name
         self.timezone = timezone
         self.startsAt = startsAt
         self.endsAt = endsAt
         self.location = location
+        self.description = description
+        self.campaignName = campaignName
         self.status = status
     }
 
     public var isEmpty: Bool {
-        name == nil && timezone == nil && startsAt == nil && endsAt == nil && !location.isSet && status == nil
+        name == nil && timezone == nil && startsAt == nil && !endsAt.isSet && !location.isSet
+            && !description.isSet && !campaignName.isSet && status == nil
     }
 
-    enum CodingKeys: String, CodingKey { case name, timezone, startsAt, endsAt, location, status }
+    enum CodingKeys: String, CodingKey { case name, timezone, startsAt, endsAt, location, description, campaignName, status }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(name, forKey: .name)
         try c.encodeIfPresent(timezone, forKey: .timezone)
         try c.encodeIfPresent(startsAt, forKey: .startsAt)
-        try c.encodeIfPresent(endsAt, forKey: .endsAt)
-        if case .set(let value) = location {
-            if let value { try c.encode(value, forKey: .location) } else { try c.encodeNil(forKey: .location) }
+        for (key, patch) in [(CodingKeys.endsAt, endsAt), (.location, location), (.description, description), (.campaignName, campaignName)] {
+            if case .set(let value) = patch {
+                if let value { try c.encode(value, forKey: key) } else { try c.encodeNil(forKey: key) }
+            }
         }
         try c.encodeIfPresent(status, forKey: .status)
     }
@@ -181,6 +190,8 @@ public struct EventDetail: Codable, Sendable, Equatable, Identifiable {
     public let createdBy: UUID
     public let createdAt: String
     public let customFields: [CustomFieldOut]
+    public var description: String? = nil
+    public var campaignName: String? = nil
 }
 
 /// Any JSON value. Custom-field answers are `Any` on the server (a teammate's client may send a
@@ -514,6 +525,7 @@ public struct LeaderboardResponse: Codable, Sendable, Equatable {
 }
 
 public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
+    public var hasCaptureImage: Bool? = nil
     public let id: UUID
     public let clientUuid: UUID
     public let eventId: UUID
@@ -551,7 +563,7 @@ public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
         consentBasis: String, consentMethod: String, dedupState: String, capturedAt: String,
         createdAt: String, phoneRaw: String? = nil, linkedinUrl: String? = nil, updatedAt: String? = nil,
         updatedBy: UUID? = nil, capturedByName: String? = nil, updatedByName: String? = nil,
-        customValues: [LeadCustomValueOut]? = nil
+        customValues: [LeadCustomValueOut]? = nil, hasCaptureImage: Bool? = nil
     ) {
         self.id = id; self.clientUuid = clientUuid; self.eventId = eventId; self.capturedBy = capturedBy
         self.email = email; self.firstName = firstName; self.lastName = lastName; self.company = company
@@ -562,5 +574,6 @@ public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
         self.phoneRaw = phoneRaw; self.linkedinUrl = linkedinUrl; self.updatedAt = updatedAt
         self.updatedBy = updatedBy; self.capturedByName = capturedByName; self.updatedByName = updatedByName
         self.customValues = customValues
+        self.hasCaptureImage = hasCaptureImage
     }
 }

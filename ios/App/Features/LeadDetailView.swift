@@ -2,7 +2,6 @@ import ScanmeKit
 import SwiftData
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 /// One lead as a contact card: who they are, how to reach them right now, who captured them, and
 /// the editable details underneath. Edits are held in a local draft and applied to the on-device
@@ -16,11 +15,11 @@ struct LeadDetailView: View {
     @Environment(SyncService.self) private var sync
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     // Draft copies — committed to the record only on Save.
     @State private var firstName: String
+    @State private var photoForReview: CapturePhotoSelection?
     @State private var lastName: String
     @State private var company: String
     @State private var jobTitle: String
@@ -37,7 +36,6 @@ struct LeadDetailView: View {
     @State private var saveError: String?
     @State private var confirmingDelete = false
     @State private var deleteError: String?
-    @State private var copied = false
     @State private var didLoad = false
     @State private var confirmingDiscard = false
     @FocusState private var focusedField: LeadEntryField?
@@ -74,13 +72,8 @@ struct LeadDetailView: View {
                     .listRowBackground(Theme.Palette.warning.opacity(0.12))
             }
 
-            if let image = capturedImage {
-                Section("Captured photo") {
-                    Image(uiImage: image)
-                        .resizable().scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 220)
-                        .accessibilityLabel("Captured badge photo")
-                }
+            if lead.imageLocalPath != nil || lead.imageObjectKey != nil || lead.hasCaptureImage || lead.sourceType == "photo" {
+                LeadCapturePhoto(lead: lead) { photoForReview = CapturePhotoSelection(image: $0) }
             }
 
             Section("Lead") {
@@ -178,6 +171,7 @@ struct LeadDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(hasChanges || presentedAsSheet)
         .interactiveDismissDisabled(hasChanges)
+        .fullScreenCover(item: $photoForReview) { CapturePhotoViewer(image: $0.image) }
         .task {
             // SwiftData refreshes can rebuild the NavigationLink destination. Keep this
             // presentation's load idempotent and store value results, not a newly constructed
@@ -276,7 +270,7 @@ struct LeadDetailView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                quickActions
+                LeadContactActions(email: lead.email, phone: lead.phoneRaw, linkedIn: lead.linkedinUrl)
                 contactLayout {
                     SyncStatusChip(status: lead.status)
                     if let attribution = LeadListRules.attribution(
@@ -293,59 +287,10 @@ struct LeadDetailView: View {
         }
     }
 
-    /// The things a rep does with a lead between booth conversations: call, write, copy, look up.
-    /// They act on the saved record, not on a half-typed draft below.
-    private var quickActions: some View {
-        LazyVGrid(columns: actionColumns, alignment: .leading, spacing: Theme.Spacing.sm) {
-            if let url = telURL(lead.phoneRaw ?? "") {
-                quickAction("Call", "phone.fill", id: "lead.action.call") { openURL(url) }
-            }
-            if let savedEmail = lead.email, let url = mailtoURL(savedEmail) {
-                quickAction("Email", "envelope.fill", id: "lead.action.email") { openURL(url) }
-                quickAction(copied ? "Copied" : "Copy email", copied ? "checkmark" : "doc.on.doc", id: "lead.action.copy") {
-                    // PII on the clipboard expires on its own and stays on this device.
-                    UIPasteboard.general.setItems(
-                        [[UTType.plainText.identifier: savedEmail.trimmingCharacters(in: .whitespaces)]],
-                        options: [.expirationDate: Date().addingTimeInterval(120), .localOnly: true]
-                    )
-                    copied = true
-                    Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-                }
-            }
-            if let url = linkedInURL(lead.linkedinUrl) {
-                quickAction("LinkedIn", "link", id: "lead.action.linkedin") { openURL(url) }
-            }
-        }
-    }
-
-    private func quickAction(_ title: String, _ symbol: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(Theme.Typography.caption.weight(.semibold))
-                .labelStyle(.titleAndIcon)
-                .frame(maxWidth: .infinity, minHeight: 44)  // a full tap target at every text size
-        }
-        .buttonStyle(.bordered)
-        .tint(Theme.Palette.accent)
-        .accessibilityIdentifier(id)
-    }
-
     private var contactLayout: AnyLayout {
         dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.sm))
             : AnyLayout(HStackLayout(alignment: .top, spacing: Theme.Spacing.md))
-    }
-
-    private var actionColumns: [GridItem] {
-        [GridItem(dynamicTypeSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 110),
-                  spacing: Theme.Spacing.sm)]
-    }
-
-    /// Only a real LinkedIn profile address gets the LinkedIn label; anything else stays a plain field.
-    private func linkedInURL(_ raw: String?) -> URL? {
-        guard let raw, let url = URL(string: raw), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
-              let host = url.host?.lowercased(), host == "linkedin.com" || host.hasSuffix(".linkedin.com") else { return nil }
-        return url
     }
 
     private var initials: String {
@@ -365,30 +310,11 @@ struct LeadDetailView: View {
         return email.isEmpty ? "Lead" : email
     }
 
-    private var capturedImage: UIImage? {
-        guard let path = lead.imageLocalPath,
-              let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
-        return UIImage(data: data)
-    }
-
     private var canDelete: Bool {
         LeadPermissions.canDelete(
             role: env.session.role, capturedBy: lead.capturedBy, me: env.session.me?.id,
             synced: lead.serverLeadID != nil
         )
-    }
-
-    private func telURL(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        let digits = trimmed.filter(\.isNumber)
-        guard digits.count >= 6 else { return nil }
-        return URL(string: "tel:\(trimmed.hasPrefix("+") ? "+" : "")\(digits)")
-    }
-
-    private func mailtoURL(_ raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        guard looksLikeEmail(trimmed) else { return nil }
-        return URL(string: "mailto:\(trimmed)")
     }
 
     private func binding(for field: CustomFieldOut) -> Binding<String> {

@@ -4,7 +4,7 @@ Hosts the background jobs. `extract_vision` (M1 §15) pulls a captured badge/car
 from object storage, runs the configured `ExtractionProvider` (Claude in prod, a stub in
 tests), and writes the structured result back to the lead — filling only fields the rep
 hasn't already edited, routing low-confidence/incomplete results to needs_review, and
-purging the image afterward (PII default). `ping` remains for broker liveness checks.
+retaining the original for human review. `ping` remains for broker liveness checks.
 
 Single-tenant: the worker reads/writes with a plain session (one deployment = one company,
 no RLS), so a future GC sweep can scan all queued jobs / orphaned images freely.
@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core import storage
+from app.core.capture_images import claim_images, finish_delete
 from app.core.extraction import get_extraction_provider, review_reasons, valid_email
 from app.core.qualifiers import missing_required
 from app.core.security import now
@@ -78,16 +79,6 @@ async def ping(ctx: dict) -> str:
 def _scorable(email, first_name, last_name, full_name_raw, company) -> bool:
     has_name = bool((first_name and last_name) or full_name_raw)
     return bool(email) or (has_name and bool(company))
-
-
-async def _maybe_purge(object_key: str) -> None:
-    """Purge the capture image (PII default). Best-effort — a TTL sweep is the backstop."""
-    if settings.retain_capture_image:
-        return
-    try:
-        await asyncio.to_thread(storage.delete_object, object_key)
-    except Exception:  # noqa: BLE001
-        logger.warning("failed to purge capture image %s", object_key)
 
 
 async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
@@ -171,7 +162,7 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
     if result.error and result.retryable:
         return await _fail_or_retry(job_id, lead_id, result.error, attempts)
 
-    # 3) Write back, then purge — we got what we needed from the image.
+    # 3) Write back. The original remains attached for human review, even on success.
     try:
         try:
             state = await _apply_result(job_id, lead_id, result)
@@ -185,7 +176,6 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
         return await _fail_or_retry(
             job_id, lead_id, f"writeback_failed: {type(exc).__name__}", attempts
         )
-    await _maybe_purge(object_key)
     return state
 
 
@@ -356,9 +346,28 @@ async def sweep_stuck_jobs(ctx: dict) -> int:
     return enqueued
 
 
+async def sweep_capture_images(ctx: dict) -> int:
+    async with _session() as db:
+        keys = await claim_images(db)
+    count = 0
+    for key in keys:
+        try:
+            await asyncio.to_thread(storage.delete_object, key)
+        except Exception:  # noqa: BLE001 — the durable claim remains scheduled for retry
+            logger.warning("capture image deletion failed; will retry")
+            continue
+        async with _session() as db:
+            await finish_delete(db, key)
+        count += 1
+    return count
+
+
 class WorkerSettings:
     functions = [ping, extract_vision]
-    cron_jobs = [cron(sweep_stuck_jobs, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55})]
+    cron_jobs = [
+        cron(sweep_stuck_jobs, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}),
+        cron(sweep_capture_images, minute=set(range(60)), second=30),
+    ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_tries = settings.extraction_max_tries
     # Results are never read, and a kept result would block the sweep from re-enqueueing a

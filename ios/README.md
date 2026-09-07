@@ -83,6 +83,12 @@ on contact cards, statistics, or other content surfaces, or add imitation glass 
 to system toolbar buttons. Camera status content has a separate contrast-safe backing that
 becomes opaque with Reduce Transparency. See Apple's [materials guidance](https://developer.apple.com/design/human-interface-guidelines/materials).
 
+`LeadContactActions` measures native button labels and padding before choosing one or two
+equal-width columns. Do not replace it with a fixed-minimum adaptive grid: wider Pro Max
+screens can then create an unused third column and wrap "Copy email". Accessibility text
+uses one column, and copy confirmation reserves the original label's space. Failed external
+link launches show a copy fallback; simulator email/phone actions cannot open missing apps.
+
 After changing colors or layout, run `ThemeContrastTests`, `ScreenshotTourUITests`, and
 `LargeTextUITests`, plus `NativeAppearanceUITests` on a disposable English-language simulator.
 The latter temporarily changes real OS accessibility preferences and restores them afterward.

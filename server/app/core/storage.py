@@ -84,6 +84,6 @@ def get_object(object_key: str, *, max_bytes: int | None = None) -> bytes:
 
 
 def delete_object(object_key: str) -> None:
-    """Delete an uploaded object (used to purge the capture image post-extraction). Blocking."""
+    """Delete an unreferenced object through the durable cleanup worker. Blocking."""
     client = _client(settings.s3_internal_endpoint)
     client.delete_object(Bucket=settings.s3_bucket, Key=object_key)

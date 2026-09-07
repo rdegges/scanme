@@ -3,6 +3,7 @@ import Foundation
 public struct APIError: Error, Equatable, Sendable {
     public let status: Int
     public let message: String
+    public var isCaptureImageExpired: Bool { status == 422 && message == "capture_image_expired" }
 
     public init(status: Int, message: String) {
         self.status = status
@@ -283,6 +284,14 @@ public final class APIClient: Sendable {
         try await get("v1/leads/\(id.uuidString)", as: LeadOut.self)
     }
 
+    public func leadImage(_ id: UUID) async throws -> Data {
+        try await performAuthed(as: Data.self, authorized: true) {
+            var request = self.makeRequest(.get, "v1/leads/\(id.uuidString)/image", authorized: true)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            return request
+        }
+    }
+
     public func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
         try await send(.patch, "v1/leads/\(id.uuidString)", body: patch, as: LeadOut.self)
     }
@@ -381,8 +390,12 @@ public struct EventCreate: Codable, Sendable, Equatable {
     public var startsAt: String
     public var endsAt: String?
     public var location: String?
-    public init(name: String, timezone: String, startsAt: String, endsAt: String? = nil, location: String? = nil) {
+    public var description: String?
+    public var campaignName: String?
+    public init(name: String, timezone: String, startsAt: String, endsAt: String? = nil, location: String? = nil,
+                description: String? = nil, campaignName: String? = nil) {
         self.name = name; self.timezone = timezone; self.startsAt = startsAt; self.endsAt = endsAt; self.location = location
+        self.description = description; self.campaignName = campaignName
     }
 }
 

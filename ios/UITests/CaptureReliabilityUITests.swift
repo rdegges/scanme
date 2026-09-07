@@ -139,6 +139,10 @@ final class CaptureReliabilityUITests: XCTestCase {
         launch()
         createEvent()
         app.buttons["event.edit"].tap()
+        for _ in 0..<8 {
+            if app.buttons["editEvent.fields"].isHittable { break }
+            app.swipeUp()
+        }
         app.buttons["editEvent.fields"].tap()
         let label = app.textFields["fields.label"]
         XCTAssertTrue(label.waitForExistence(timeout: 5))

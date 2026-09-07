@@ -1,4 +1,5 @@
 import uuid
+from datetime import date, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -36,6 +37,12 @@ def _check_timezone(name: str) -> None:
         raise HTTPException(422, "invalid IANA timezone") from exc
 
 
+def _calendar_day(value: date | datetime | None, timezone: str) -> date | None:
+    if isinstance(value, datetime):
+        return value.astimezone(ZoneInfo(timezone)).date()
+    return value
+
+
 @router.get("", response_model=list[EventOut])
 async def list_events(
     status_filter: Literal["active", "archived"] | None = Query(default=None, alias="status"),
@@ -56,15 +63,19 @@ async def create_event(
     db: AsyncSession = Depends(get_db),
 ):
     _check_timezone(body.timezone)
-    if body.ends_at is not None and body.ends_at < body.starts_at:
+    starts = _calendar_day(body.starts_at, body.timezone)
+    ends = _calendar_day(body.ends_at, body.timezone)
+    if ends is not None and ends < starts:
         raise HTTPException(422, "ends_at must not be before starts_at")
 
     event = Event(
         name=body.name,
         timezone=body.timezone,
-        starts_at=body.starts_at,
-        ends_at=body.ends_at or body.starts_at,
+        starts_at=starts,
+        ends_at=ends,
         location=body.location,
+        description=body.description,
+        campaign_name=body.campaign_name,
         consent_basis=body.consent_basis or "legitimate_interest",
         notice_version=body.notice_version or "v1",
         leaderboard_enabled=body.leaderboard_enabled,
@@ -110,6 +121,9 @@ async def patch_event(
     data = body.model_dump(exclude_unset=True)
     if "timezone" in data:
         _check_timezone(data["timezone"])
+    for field in ("starts_at", "ends_at"):
+        if field in data:
+            data[field] = _calendar_day(data[field], data.get("timezone", event.timezone))
     starts = data.get("starts_at", event.starts_at)
     ends = data.get("ends_at", event.ends_at)
     if ends is not None and ends < starts:
