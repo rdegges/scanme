@@ -8,21 +8,25 @@ import XCTest
 final class ThemeContrastTests: XCTestCase {
     func testSemanticTextOnLightAndDarkSurfaces() {
         for appearance in [UIUserInterfaceStyle.light, .dark] {
-            let surface = rgba(Theme.Palette.surface, appearance)
-            for (name, color) in [
-                ("accent", Theme.Palette.accent), ("hot", Theme.Palette.hot),
-                ("success", Theme.Palette.success), ("warning", Theme.Palette.warning),
-                ("error", Theme.Palette.error)
-            ] {
-                let foreground = rgba(color, appearance)
-                XCTAssertGreaterThanOrEqual(contrast(foreground, surface), 4.5, "\(name), \(appearance)")
-                let pill = composite(foreground, alpha: 0.14, onto: surface)
-                XCTAssertGreaterThanOrEqual(contrast(foreground, pill), 4.5, "\(name) pill, \(appearance)")
+            for accessibilityContrast in [UIAccessibilityContrast.normal, .high] {
+                for token in [Theme.Palette.surface, Theme.Palette.surfaceElevated] {
+                    let surface = rgba(token, appearance, accessibilityContrast)
+                    for (name, color) in [
+                        ("accent", Theme.Palette.accent), ("hot", Theme.Palette.hot),
+                        ("success", Theme.Palette.success), ("warning", Theme.Palette.warning),
+                        ("error", Theme.Palette.error)
+                    ] {
+                        let foreground = rgba(color, appearance, accessibilityContrast)
+                        XCTAssertGreaterThanOrEqual(contrast(foreground, surface), 4.5, "\(name), \(appearance)")
+                        let pill = composite(foreground, alpha: 0.14, onto: surface)
+                        XCTAssertGreaterThanOrEqual(contrast(foreground, pill), 4.5, "\(name) pill, \(appearance)")
+                    }
+                }
             }
         }
     }
 
-    func testPrimaryAndSecondaryButtonContrast() {
+    func testPrimaryButtonAndAccentSurfaceContrast() {
         for appearance in [UIUserInterfaceStyle.light, .dark] {
             XCTAssertGreaterThanOrEqual(
                 contrast(rgba(Theme.Palette.onAccent, appearance), rgba(Theme.Palette.accentFill, appearance)), 4.5
@@ -46,8 +50,13 @@ final class ThemeContrastTests: XCTestCase {
 
     private typealias RGBA = (CGFloat, CGFloat, CGFloat, CGFloat)
 
-    private func rgba(_ color: Color, _ appearance: UIUserInterfaceStyle) -> RGBA {
-        let resolved = UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: appearance))
+    private func rgba(_ color: Color, _ appearance: UIUserInterfaceStyle,
+                      _ accessibilityContrast: UIAccessibilityContrast = .normal) -> RGBA {
+        let traits = UITraitCollection { traits in
+            traits.userInterfaceStyle = appearance
+            traits.accessibilityContrast = accessibilityContrast
+        }
+        let resolved = UIColor(color).resolvedColor(with: traits)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         XCTAssertTrue(resolved.getRed(&r, green: &g, blue: &b, alpha: &a))
         return (r, g, b, a)

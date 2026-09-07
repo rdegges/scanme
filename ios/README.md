@@ -76,8 +76,17 @@ test. See [Testing](../docs/testing.md) for hosted tests, result handling, and R
 `Components.swift` owns shared buttons, cards, status indicators, and persistent form labels.
 Keep new screens on these components so the app stays consistent when another team rebrands it.
 
+The app uses system grouped backgrounds and native button styles. Content actions use
+`.borderedProminent` / `.bordered`; the floating Save action uses `.glassProminent` and camera
+controls use `.glass` on iOS 26+. Older systems use native bordered controls. Do not put glass
+on contact cards, statistics, or other content surfaces, or add imitation glass borders/shadows
+to system toolbar buttons. Camera status content has a separate contrast-safe backing that
+becomes opaque with Reduce Transparency. See Apple's [materials guidance](https://developer.apple.com/design/human-interface-guidelines/materials).
+
 After changing colors or layout, run `ThemeContrastTests`, `ScreenshotTourUITests`, and
-`LargeTextUITests`. Inspect both appearances and a compact iPhone as well as the largest text
+`LargeTextUITests`, plus `NativeAppearanceUITests` on a disposable English-language simulator.
+The latter temporarily changes real OS accessibility preferences and restores them afterward.
+Inspect both appearances and a compact iPhone as well as the largest text
 size. Empty states must scroll, input labels must remain visible, and disabled actions must
 look disabled. A simulator pass does not replace a physical-device VoiceOver and camera check.
 

@@ -7,58 +7,58 @@ import UIKit
 
 // MARK: - Buttons
 
-/// Primary call to action. Contrast-safe: `onAccent` text on `accentFill` passes WCAG in light AND
-/// dark (fixes the old white-on-light-teal failure). Presses feel physical (scale + dim).
-struct PrimaryButtonStyle: ButtonStyle {
+/// Let the system own button geometry, disabled treatment, and interaction. Only floating
+/// actions use glass; actions within the content layer use the native bordered style.
+struct PrimaryButtonStyle: PrimitiveButtonStyle {
+    var floating = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        if floating, #available(iOS 26.0, *) {
+            button(configuration).buttonStyle(.glassProminent)
+        } else {
+            button(configuration).buttonStyle(.borderedProminent)
+        }
+    }
+
+    private func button(_ configuration: Configuration) -> some View {
+        Button(role: configuration.role, action: configuration.trigger) {
+            configuration.label
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 28)
+        }
             .font(Theme.Typography.heading)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, Theme.Spacing.sm)
-            .padding(.vertical, Theme.Spacing.sm)
-            .frame(maxWidth: .infinity, minHeight: 52)
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+            .tint(Theme.Palette.accentFill)
             .foregroundStyle(isEnabled ? Theme.Palette.onAccent : Color.secondary)
-            .background(
-                isEnabled ? Theme.Palette.accentFill : Theme.Palette.separator,
-                in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.92 : 1)
-            .animation(reduceMotion ? nil : Theme.Motion.quick, value: configuration.isPressed)
     }
 }
 
-/// Secondary action: brand-tinted, no heavy fill. For "Enter manually", "Cancel"-adjacent affordances.
-struct SecondaryButtonStyle: ButtonStyle {
+/// A quiet native secondary action. Reserve the brand-colored fill for the primary action.
+struct SecondaryButtonStyle: PrimitiveButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        Button(role: configuration.role, action: configuration.trigger) {
+            configuration.label
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 28)
+        }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
             .font(Theme.Typography.secondary.weight(.semibold))
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, Theme.Spacing.sm)
-            .padding(.vertical, Theme.Spacing.sm)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .foregroundStyle(isEnabled ? Theme.Palette.accent : Color.secondary)
-            .background(
-                isEnabled ? Theme.Palette.accentSoft : Theme.Palette.separator,
-                in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .animation(reduceMotion ? nil : Theme.Motion.quick, value: configuration.isPressed)
+            .tint(.gray)
+            .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
     }
 }
 
 // MARK: - Card
 
-/// A content surface: elevated fill, continuous corners, soft shadow. The default container for
-/// grouped content outside of `List`.
+/// A stable grouped content surface. Depth belongs to the system's floating controls, not
+/// decorative shadows on every card.
 struct Card<Content: View>: View {
     var padding: CGFloat = Theme.Spacing.md
     @ViewBuilder var content: Content
@@ -71,7 +71,6 @@ struct Card<Content: View>: View {
                 Theme.Palette.surfaceElevated,
                 in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
             )
-            .cardShadow()
     }
 }
 

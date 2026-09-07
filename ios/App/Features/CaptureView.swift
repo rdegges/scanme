@@ -205,7 +205,7 @@ struct CaptureView: View {
     private var saveBar: some View {
         VStack(spacing: Theme.Spacing.xs) {
             Button("Save lead", action: save)
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(PrimaryButtonStyle(floating: true))
                 .disabled(!model.canSave || !questions.isReady)
                 .accessibilityIdentifier("capture.save")
             // At accessibility sizes a multi-line sticky hint can cover most of the form

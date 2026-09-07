@@ -67,6 +67,7 @@ struct RootView: View {
     @Environment(SyncService.self) private var sync
     @Environment(Connectivity.self) private var connectivity
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didBootstrap = false
 
     var body: some View {
@@ -80,7 +81,7 @@ struct RootView: View {
         .safeAreaInset(edge: .bottom) { OfflineBanner() }
         .preferredColorScheme(env.forcedColorScheme)
         .tint(Theme.Palette.accent)  // brand-teal accent app-wide (links, share, disclosure, chevrons)
-        .animation(.default, value: env.session.isSignedIn)
+        .animation(reduceMotion ? nil : .default, value: env.session.isSignedIn)
         .task {
             guard !didBootstrap else { return }
             didBootstrap = true

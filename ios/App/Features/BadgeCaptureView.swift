@@ -106,9 +106,28 @@ struct BadgeCaptureView: View {
         if let cam = source as? CameraCaptureSource {
             CameraPreview(session: cam.session).ignoresSafeArea()
         } else {
-            LinearGradient(colors: [Color(white: 0.10), Color(white: 0.03)],
-                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            simulatedBackground
         }
+    }
+
+    @ViewBuilder
+    private var simulatedBackground: some View {
+        #if DEBUG
+        if env.isUITest, ProcessInfo.processInfo.environment["UITEST_CAMERA_BACKGROUND"] == "bright" {
+            // Exercise adaptive glass against the brightest possible feed, not just the dark
+            // simulator placeholder. This affects only the preview, never the captured badge.
+            Color.white.ignoresSafeArea()
+        } else {
+            defaultSimulatedBackground
+        }
+        #else
+        defaultSimulatedBackground
+        #endif
+    }
+
+    private var defaultSimulatedBackground: some View {
+        LinearGradient(colors: [Color(white: 0.10), Color(white: 0.03)],
+                       startPoint: .top, endPoint: .bottom).ignoresSafeArea()
     }
 
     private var flashOverlay: some View {
@@ -138,7 +157,7 @@ struct BadgeCaptureView: View {
                 .frame(width: w, height: h)
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
                 .opacity(phase == .ready ? 1 : 0.3)
-                .animation(Theme.Motion.standard, value: phase)
+                .animation(reduceMotion ? nil : Theme.Motion.standard, value: phase)
         }
         .accessibilityHidden(true)
     }
@@ -156,7 +175,7 @@ struct BadgeCaptureView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, Theme.Spacing.md)
                     .padding(.vertical, Theme.Spacing.sm)
-                    .cameraChrome(Capsule())
+                    .cameraContentSurface(Capsule())
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("\(captured.count) captured")
                     .accessibilityIdentifier("capture.count")
@@ -165,11 +184,7 @@ struct BadgeCaptureView: View {
             Spacer()
             Button("Done") { Haptics.tick(); dismiss() }
                 .font(Theme.Typography.heading)
-                .foregroundStyle(.white)
-                .padding(.horizontal, Theme.Spacing.md)
-                .padding(.vertical, Theme.Spacing.sm)
-                .frame(minHeight: 44)
-                .cameraChrome(Capsule())
+                .cameraControlStyle()
                 .accessibilityIdentifier("capture.done")
         }
     }
@@ -202,7 +217,7 @@ struct BadgeCaptureView: View {
             .padding(.horizontal, Theme.Spacing.md)
             .padding(.vertical, Theme.Spacing.sm)
             .frame(maxWidth: .infinity)
-            .cameraChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            .cameraContentSurface(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
     }
 
     /// The confirmation strip — the answer to "who did I just scan." Each chip shows the captured
@@ -215,12 +230,9 @@ struct BadgeCaptureView: View {
                     .font(Theme.Typography.heading)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(Theme.Spacing.sm)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(.white)
-                    .cameraChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                    .frame(maxWidth: .infinity, minHeight: 28)
             }
-            .buttonStyle(.plain)
+            .cameraControlStyle()
             .accessibilityIdentifier("capture.recent.review")
         } else if !captured.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -244,6 +256,8 @@ struct BadgeCaptureView: View {
             PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
                 ControlIcon(systemName: "photo.on.rectangle")
             }
+            .cameraControlStyle()
+            .buttonBorderShape(.circle)
             .accessibilityIdentifier("capture.library")
             .accessibilityLabel("Import a badge photo from the library")
             .disabled(capturing)
@@ -254,6 +268,8 @@ struct BadgeCaptureView: View {
             NavigationLink { CaptureView(eventID: eventID) } label: {
                 ControlIcon(systemName: "keyboard")
             }
+            .cameraControlStyle()
+            .buttonBorderShape(.circle)
             .accessibilityIdentifier("capture.manual")
             .accessibilityLabel("Enter a lead manually")
         }
@@ -262,6 +278,9 @@ struct BadgeCaptureView: View {
     private var shutter: some View {
         Button(action: { Task { await captureFromCamera() } }) {
             ZStack {
+                // The photographic shutter remains a familiar solid target. Its dark rim
+                // keeps the white rings visible even when the camera is filled by white paper.
+                Circle().fill(.black.opacity(0.65)).frame(width: 96, height: 96)
                 Circle().fill(.white).frame(width: 74, height: 74)
                 Circle().stroke(.white.opacity(0.7), lineWidth: 4).frame(width: 88, height: 88)
                 Image(systemName: hasCamera ? "camera.fill" : "sparkles.rectangle.stack")
@@ -446,15 +465,13 @@ struct BadgeCaptureView: View {
     }
 }
 
-/// A contrast-safe circular camera control (library / manual entry).
+/// The system supplies this icon's glass surface, padding, and interactive feedback.
 private struct ControlIcon: View {
     let systemName: String
     var body: some View {
         Image(systemName: systemName)
             .font(Theme.Typography.cameraIcon)
-            .foregroundStyle(.white)
-            .frame(width: 56, height: 56)
-            .cameraChrome(Circle())
+            .frame(width: 32, height: 32)
     }
 }
 
@@ -495,7 +512,7 @@ private struct RecentCaptureChip: View {
         .padding(Theme.Spacing.sm)
         .frame(width: 270, alignment: .leading)
         .foregroundStyle(.white)
-        .cameraChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+        .cameraContentSurface(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
     }
 
     private var thumbnail: some View {
