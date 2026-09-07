@@ -6,10 +6,11 @@ import UniformTypeIdentifiers
 
 /// One lead as a contact card: who they are, how to reach them right now, who captured them, and
 /// the editable details underneath. Edits are held in a local draft and applied to the on-device
-/// `LeadRecord` on Save (Back discards). Save clears `needsReview` and queues a PATCH of exactly
+/// `LeadRecord` on Save (leaving a changed draft asks first). Save clears `needsReview` and queues a PATCH of exactly
 /// the changed fields, so edits survive offline and never clobber a teammate's.
 struct LeadDetailView: View {
     let lead: LeadRecord
+    let presentedAsSheet: Bool
 
     @Environment(AppEnvironment.self) private var env
     @Environment(SyncService.self) private var sync
@@ -38,9 +39,12 @@ struct LeadDetailView: View {
     @State private var deleteError: String?
     @State private var copied = false
     @State private var didLoad = false
+    @State private var confirmingDiscard = false
+    @FocusState private var focusedField: LeadEntryField?
 
-    init(lead: LeadRecord) {
+    init(lead: LeadRecord, presentedAsSheet: Bool = false) {
         self.lead = lead
+        self.presentedAsSheet = presentedAsSheet
         _firstName = State(initialValue: lead.firstName ?? "")
         _lastName = State(initialValue: lead.lastName ?? "")
         _company = State(initialValue: lead.company ?? "")
@@ -80,29 +84,48 @@ struct LeadDetailView: View {
             }
 
             Section("Lead") {
-                TextField("First name", text: $firstName).textContentType(.givenName)
+                TextField("First name", text: $firstName, prompt: Text("Add first name")).textContentType(.givenName)
+                    .focused($focusedField, equals: .firstName)
+                    .submitLabel(.next).onSubmit { focusedField = .lastName }
                     .accessibilityIdentifier("lead.firstName")
-                TextField("Last name", text: $lastName).textContentType(.familyName)
+                    .formFieldLabel("First name")
+                TextField("Last name", text: $lastName, prompt: Text("Add last name")).textContentType(.familyName)
+                    .focused($focusedField, equals: .lastName)
+                    .submitLabel(.next).onSubmit { focusedField = .company }
                     .accessibilityIdentifier("lead.lastName")
-                TextField("Company", text: $company).textContentType(.organizationName)
+                    .formFieldLabel("Last name")
+                TextField("Company", text: $company, prompt: Text("Add company")).textContentType(.organizationName)
+                    .focused($focusedField, equals: .company)
+                    .submitLabel(.next).onSubmit { focusedField = .jobTitle }
                     .accessibilityIdentifier("lead.company")
-                TextField("Job title", text: $jobTitle).textContentType(.jobTitle)
+                    .formFieldLabel("Company")
+                TextField("Job title", text: $jobTitle, prompt: Text("Add job title")).textContentType(.jobTitle)
+                    .focused($focusedField, equals: .jobTitle)
+                    .submitLabel(.next).onSubmit { focusedField = .email }
                     .accessibilityIdentifier("lead.jobTitle")
+                    .formFieldLabel("Job title")
             }
 
             Section("Contact") {
-                TextField("Email", text: $email)
+                TextField("Email", text: $email, prompt: Text("Add email address"))
+                    .textContentType(.emailAddress)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($focusedField, equals: .email)
+                    .submitLabel(.next).onSubmit { focusedField = .phone }
                     .accessibilityIdentifier("lead.email")
+                    .formFieldLabel("Email")
                 if emailInvalid {
                     Text("Enter a valid email, or clear it.")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(Theme.Palette.error)
                 }
-                TextField("Phone", text: $phone).keyboardType(.phonePad)
+                TextField("Phone", text: $phone, prompt: Text("Add phone number")).keyboardType(.phonePad)
+                    .textContentType(.telephoneNumber)
+                    .focused($focusedField, equals: .phone)
                     .accessibilityIdentifier("lead.phone")
+                    .formFieldLabel("Phone")
                 CountryField(label: "Country", value: $country).accessibilityIdentifier("lead.country")
             }
 
@@ -122,7 +145,9 @@ struct LeadDetailView: View {
             }
 
             Section("Notes") {
-                TextField("Notes", text: $notes, axis: .vertical).lineLimit(3...6)
+                TextField("What did you talk about? What's the next step?", text: $notes, axis: .vertical).lineLimit(3...6)
+                    .focused($focusedField, equals: .notes)
+                    .accessibilityLabel("Notes")
                     .accessibilityIdentifier("lead.notes")
             }
 
@@ -146,8 +171,13 @@ struct LeadDetailView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.Palette.background)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(hasChanges || presentedAsSheet)
+        .interactiveDismissDisabled(hasChanges)
         .task {
             // SwiftData refreshes can rebuild the NavigationLink destination. Keep this
             // presentation's load idempotent and store value results, not a newly constructed
@@ -174,9 +204,30 @@ struct LeadDetailView: View {
             fieldsUnavailable = !questions.isReady
         }
         .toolbar {
+            if hasChanges || presentedAsSheet {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(hasChanges ? "Cancel" : "Done") {
+                        if hasChanges { confirmingDiscard = true }
+                        else { dismiss() }
+                    }
+                    .accessibilityIdentifier("lead.close")
+                }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save", action: save).accessibilityIdentifier("lead.save")
             }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { focusedField = nil; FormKeyboard.dismiss() }
+                    .accessibilityIdentifier("lead.keyboardDone")
+            }
+        }
+        .alert("Discard your changes?", isPresented: $confirmingDiscard) {
+            Button("Discard changes", role: .destructive) { dismiss() }
+                .accessibilityIdentifier("lead.discard")
+            Button("Keep editing", role: .cancel) { }
+        } message: {
+            Text("The saved lead will stay unchanged.")
         }
         .confirmationDialog("Delete this lead?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { await deleteLead() } }
@@ -197,7 +248,7 @@ struct LeadDetailView: View {
 
     private var contactCard: some View {
         Card {
-            VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                 contactLayout {
                     if !dynamicTypeSize.isAccessibilitySize {
                         ZStack {
@@ -210,7 +261,7 @@ struct LeadDetailView: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: Theme.Spacing.xs) {
-                            Text(displayName).font(Theme.Typography.heading)
+                            Text(displayName).font(Theme.Typography.title)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                             if hotFlag {
                                 Image(systemName: "flame.fill")
@@ -222,20 +273,22 @@ struct LeadDetailView: View {
                             Text(roleLine).font(Theme.Typography.secondary).foregroundStyle(.secondary)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         }
-                        if let attribution = LeadListRules.attribution(
-                            capturedBy: lead.capturedBy, capturedByName: lead.capturedByName,
-                            updatedBy: lead.updatedBy, updatedByName: lead.updatedByName, me: env.session.me?.id
-                        ) {
-                            Text(attribution)
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("lead.attribution")
-                        }
                     }
                     Spacer(minLength: 0)
-                    SyncStatusChip(status: lead.status)
                 }
                 quickActions
+                contactLayout {
+                    SyncStatusChip(status: lead.status)
+                    if let attribution = LeadListRules.attribution(
+                        capturedBy: lead.capturedBy, capturedByName: lead.capturedByName,
+                        updatedBy: lead.updatedBy, updatedByName: lead.updatedByName, me: env.session.me?.id
+                    ) {
+                        Text(attribution)
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("lead.attribution")
+                    }
+                }
             }
         }
     }
@@ -342,6 +395,20 @@ struct LeadDetailView: View {
         Binding(get: { customValues[field.id] ?? "" }, set: { customValues[field.id] = $0 })
     }
 
+    private var hasChanges: Bool {
+        func clean(_ value: String?) -> String {
+            (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let draft = [firstName, lastName, company, jobTitle, email, phone, country, notes].map { clean($0) }
+        let saved = [lead.firstName, lead.lastName, lead.company, lead.jobTitle,
+                     lead.email, lead.phoneRaw, lead.country, lead.notes].map { clean($0) }
+        let savedAnswers = Dictionary(uniqueKeysWithValues: lead.customValues.map {
+            ($0.fieldId, $0.value?.displayString ?? "")
+        }).filter { !$0.value.isEmpty }
+        return draft != saved || hotFlag != lead.hotFlag
+            || customValues.filter { !$0.value.isEmpty } != savedAnswers
+    }
+
     /// Catch obvious bad emails client-side so we don't queue a PATCH the server will 422 forever.
     private func looksLikeEmail(_ s: String) -> Bool {
         let parts = s.split(separator: "@", omittingEmptySubsequences: false)
@@ -366,6 +433,7 @@ struct LeadDetailView: View {
         let trimmedEmail = email.trimmingCharacters(in: .whitespaces)
         if !trimmedEmail.isEmpty, !looksLikeEmail(trimmedEmail) {
             emailInvalid = true
+            focusedField = .email
             return
         }
         func clean(_ s: String) -> String? {
@@ -413,6 +481,7 @@ struct LeadDetailView: View {
             saveError = CapturePersistence.failureMessage
             return
         }
+        Haptics.capture()
         dismiss()
         Task { await sync.syncEdit(lead) }
     }

@@ -51,6 +51,8 @@ struct CustomFieldsView: View {
             Section("Add a field") {
                 TextField("Label", text: $label)
                     .textInputAutocapitalization(.words)
+                    .submitLabel(.done)
+                    .onSubmit { FormKeyboard.dismiss() }
                     .accessibilityIdentifier("fields.label")
                 Picker("Type", selection: $type) {
                     ForEach(CustomFieldType.allCases) { Text($0.title).tag($0) }
@@ -58,6 +60,8 @@ struct CustomFieldsView: View {
                 .accessibilityIdentifier("fields.type")
                 if type.hasOptions {
                     TextField("Options, comma separated", text: $options)
+                        .submitLabel(.done)
+                        .onSubmit { FormKeyboard.dismiss() }
                         .accessibilityIdentifier("fields.options")
                 }
                 Toggle("Required", isOn: $required)

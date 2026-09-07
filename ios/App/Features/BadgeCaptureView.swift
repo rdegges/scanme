@@ -22,6 +22,8 @@ struct BadgeCaptureView: View {
     @Environment(SyncService.self) private var sync
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var source: (any CaptureSource)?
     @State private var phase: Phase = .preparing
@@ -33,6 +35,7 @@ struct BadgeCaptureView: View {
     @State private var captured: [LeadRecord] = []
     @State private var reviewing: LeadRecord?
     @State private var captureError: String?
+    @State private var hotError: String?
     @State private var pendingCapture: PendingCapture?
 
     private enum PendingCapture {
@@ -61,6 +64,7 @@ struct BadgeCaptureView: View {
             .padding(.bottom, Theme.Spacing.xl)
             .padding(.top, Theme.Spacing.sm)
         }
+        .environment(\.colorScheme, .dark)  // camera controls use a consistent dark palette in either app appearance
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .task { await prepare() }
@@ -70,7 +74,12 @@ struct BadgeCaptureView: View {
             Task { await importFromLibrary(item) }
         }
         .sheet(item: $reviewing) { lead in
-            NavigationStack { LeadDetailView(lead: lead) }
+            NavigationStack { LeadDetailView(lead: lead, presentedAsSheet: true) }
+        }
+        .alert("Changes not saved", isPresented: Binding(get: { hotError != nil }, set: { if !$0 { hotError = nil } })) {
+            Button("OK") { hotError = nil }
+        } message: {
+            Text(hotError ?? "")
         }
         .alert("Badge not saved", isPresented: Binding(get: { captureError != nil }, set: { if !$0 { captureError = nil } })) {
             if pendingCapture != nil {
@@ -113,8 +122,8 @@ struct BadgeCaptureView: View {
     /// framing on a live feed is a device-QA follow-up (Wave 2).
     private var reticle: some View {
         GeometryReader { geo in
-            let w = geo.size.width * 0.82
-            let h = w * 0.64
+            let h = min(geo.size.width * 0.82 * 0.64, max(0, geo.size.height))
+            let w = h / 0.64
             ZStack {
                 // JPEG bundle resources require the extension. Show exactly the fictional
                 // badge the simulator shutter captures, aligned with its framing guide.
@@ -123,8 +132,8 @@ struct BadgeCaptureView: View {
                         .padding(Theme.Spacing.sm)
                 }
                 ReticleShape()
-                    .stroke(Theme.Palette.accent.opacity(0.9), style: .init(lineWidth: 3, lineCap: .round))
-                    .shadow(color: Theme.Palette.accent.opacity(0.5), radius: 8)
+                    .stroke(Theme.Palette.cameraAccent.opacity(0.9), style: .init(lineWidth: 3, lineCap: .round))
+                    .shadow(color: Theme.Palette.cameraAccent.opacity(0.5), radius: 8)
             }
                 .frame(width: w, height: h)
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
@@ -139,12 +148,17 @@ struct BadgeCaptureView: View {
     private var topBar: some View {
         HStack {
             if !captured.isEmpty {
-                Label("\(captured.count) captured", systemImage: "checkmark.circle.fill")
+                HStack(spacing: Theme.Spacing.sm) {
+                    Image(systemName: "checkmark.circle.fill").font(Theme.Typography.cameraIcon)
+                    Text(dynamicTypeSize.isAccessibilitySize ? "\(captured.count)" : "\(captured.count) captured")
+                }
                     .font(Theme.Typography.secondary.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, Theme.Spacing.md)
                     .padding(.vertical, Theme.Spacing.sm)
-                    .glassChrome(Capsule())
+                    .cameraChrome(Capsule())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(captured.count) captured")
                     .accessibilityIdentifier("capture.count")
                     .transition(.scale.combined(with: .opacity))
             }
@@ -154,7 +168,8 @@ struct BadgeCaptureView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, Theme.Spacing.md)
                 .padding(.vertical, Theme.Spacing.sm)
-                .glassChrome(Capsule())
+                .frame(minHeight: 44)
+                .cameraChrome(Capsule())
                 .accessibilityIdentifier("capture.done")
         }
     }
@@ -169,7 +184,9 @@ struct BadgeCaptureView: View {
         case .preparing:
             banner("Preparing camera…")
         case .ready:
-            if hasCamera {
+            if dynamicTypeSize.isAccessibilitySize {
+                if captured.isEmpty { banner(hasCamera ? "Frame the badge" : "Sample badge preview") }
+            } else if hasCamera {
                 banner("Frame the badge, then tap to capture. Keep scanning — tap Done when you're finished.")
             } else {
                 banner("Simulator preview — capture the sample, or import a badge photo.")
@@ -185,14 +202,27 @@ struct BadgeCaptureView: View {
             .padding(.horizontal, Theme.Spacing.md)
             .padding(.vertical, Theme.Spacing.sm)
             .frame(maxWidth: .infinity)
-            .glassChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            .cameraChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
     }
 
     /// The confirmation strip — the answer to "who did I just scan." Each chip shows the captured
     /// photo and resolves from "Extracting…" to the extracted name as the merge lands.
     @ViewBuilder
     private var recentStrip: some View {
-        if !captured.isEmpty {
+        if dynamicTypeSize.isAccessibilitySize, let latest = captured.first {
+            Button { reviewing = latest } label: {
+                Text("Review last capture")
+                    .font(Theme.Typography.heading)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(Theme.Spacing.sm)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(.white)
+                    .cameraChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("capture.recent.review")
+        } else if !captured.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Theme.Spacing.sm) {
                     ForEach(captured) { lead in
@@ -235,15 +265,15 @@ struct BadgeCaptureView: View {
                 Circle().fill(.white).frame(width: 74, height: 74)
                 Circle().stroke(.white.opacity(0.7), lineWidth: 4).frame(width: 88, height: 88)
                 Image(systemName: hasCamera ? "camera.fill" : "sparkles.rectangle.stack")
-                    .font(.title3).foregroundStyle(.black)
+                    .font(Theme.Typography.cameraIcon).foregroundStyle(.black)
             }
         }
         .accessibilityIdentifier("capture.shutter")
         .accessibilityLabel(hasCamera ? "Capture badge photo" : "Capture the sample badge")
         .disabled(phase != .ready || capturing)
         .opacity(phase == .ready ? 1 : 0.4)
-        .scaleEffect(capturing ? 0.9 : 1)
-        .animation(Theme.Motion.pop, value: capturing)
+        .scaleEffect(capturing && !reduceMotion ? 0.9 : 1)
+        .animation(reduceMotion ? nil : Theme.Motion.pop, value: capturing)
     }
 
     // MARK: - Actions
@@ -390,34 +420,41 @@ struct BadgeCaptureView: View {
         }
         pendingCapture = nil
         Haptics.capture()
-        withAnimation(Theme.Motion.pop) {
+        withAnimation(reduceMotion ? nil : Theme.Motion.pop) {
             captured.insert(record, at: 0)
             flash = true
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-            withAnimation(Theme.Motion.quick) { flash = false }
+            withAnimation(reduceMotion ? nil : Theme.Motion.quick) { flash = false }
         }
         Task { await sync.sync(record) }
     }
 
     private func toggleHot(_ lead: LeadRecord) {
-        lead.hotFlag.toggle()
-        lead.markDirty(.hotFlag)
-        try? context.save()
+        guard !sync.sealed, !lead.isDeleted else { return }
+        do {
+            try CapturePersistence.update(lead, in: context) {
+                lead.hotFlag.toggle()
+                lead.markDirty(.hotFlag)
+            }
+        } catch {
+            hotError = "The hot-lead flag couldn't be saved on this iPhone. It hasn't changed. Check available storage and try again."
+            return
+        }
         Haptics.tick()
         if lead.pendingEditSync { Task { await sync.syncEdit(lead) } }
     }
 }
 
-/// A circular glass control button icon (library / manual entry).
+/// A contrast-safe circular camera control (library / manual entry).
 private struct ControlIcon: View {
     let systemName: String
     var body: some View {
         Image(systemName: systemName)
-            .font(.title2)
+            .font(Theme.Typography.cameraIcon)
             .foregroundStyle(.white)
             .frame(width: 56, height: 56)
-            .glassChrome(Circle())
+            .cameraChrome(Circle())
     }
 }
 
@@ -431,26 +468,34 @@ private struct RecentCaptureChip: View {
     let onHot: () -> Void
 
     var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: Theme.Spacing.sm) {
-                thumbnail
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(Theme.Typography.caption.weight(.semibold)).lineLimit(1)
-                    subtitle
+        HStack(spacing: 0) {
+            Button(action: onTap) {
+                HStack(spacing: Theme.Spacing.sm) {
+                    thumbnail
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(Theme.Typography.caption.weight(.semibold)).lineLimit(1)
+                        subtitle
+                    }
+                    Spacer(minLength: 0)
                 }
-                Button(action: onHot) {
-                    Image(systemName: lead.hotFlag ? "flame.fill" : "flame")
-                        .foregroundStyle(lead.hotFlag ? Theme.Palette.hot : .white.opacity(0.7))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(lead.hotFlag ? "Unmark hot" : "Mark hot")
+                .contentShape(Rectangle())
             }
-            .padding(Theme.Spacing.sm)
-            .frame(width: 210, alignment: .leading)
-            .foregroundStyle(.white)
-            .glassChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            .accessibilityIdentifier("capture.recent.review")
+            Button(action: onHot) {
+                Image(systemName: lead.hotFlag ? "flame.fill" : "flame")
+                    .font(Theme.Typography.cameraIcon)
+                    .foregroundStyle(lead.hotFlag ? Theme.Palette.cameraHot : .white.opacity(0.7))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(lead.hotFlag ? "Unmark hot" : "Mark hot")
+            .accessibilityIdentifier("capture.recent.hot")
         }
         .buttonStyle(.plain)
+        .padding(Theme.Spacing.sm)
+        .frame(width: 270, alignment: .leading)
+        .foregroundStyle(.white)
+        .cameraChrome(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
     }
 
     private var thumbnail: some View {
@@ -458,7 +503,7 @@ private struct RecentCaptureChip: View {
             if let path = lead.imageLocalPath, let img = UIImage(contentsOfFile: path) {
                 Image(uiImage: img).resizable().scaledToFill()
             } else {
-                Image(systemName: "person.crop.rectangle").font(.title3).foregroundStyle(.white.opacity(0.6))
+                Image(systemName: "person.crop.rectangle").font(Theme.Typography.cameraIcon).foregroundStyle(.white.opacity(0.6))
             }
         }
         .frame(width: 44, height: 44)
@@ -480,11 +525,11 @@ private struct RecentCaptureChip: View {
                 Text("Extracting…").font(Theme.Typography.caption).foregroundStyle(.white.opacity(0.8))
             }
         } else if lead.needsReview {
-            Text("Tap to review").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.warning)
+            Text("Tap to review").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.cameraWarning)
         } else if let company = lead.company, !company.isEmpty {
             Text(company).font(Theme.Typography.caption).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
         } else {
-            Text("Saved").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.success)
+            Text("Saved").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.cameraSuccess)
         }
     }
 }

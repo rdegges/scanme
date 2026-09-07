@@ -42,6 +42,21 @@ final class ScreenshotTourUITests: XCTestCase {
         shutter.tap()
         Thread.sleep(forTimeInterval: 2.5)  // let the recent-capture chips resolve
         shot("04-capture-with-recent")
+        let hot = app.buttons["capture.recent.hot"].firstMatch
+        XCTAssertTrue(hot.waitForExistence(timeout: 5))
+        hot.tap()
+        XCTAssertEqual(hot.label, "Unmark hot")
+        XCTAssertFalse(app.buttons["lead.close"].exists, "flagging hot must not also open review")
+        hot.tap()
+        // Recent captures open a sheet: it needs an explicit exit even when no edits are made.
+        let recent = app.buttons["capture.recent.review"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        recent.tap()
+        let close = app.buttons["lead.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertEqual(close.label, "Done")
+        close.tap()
+        XCTAssertTrue(app.buttons["capture.shutter"].waitForExistence(timeout: 5))
         app.buttons["capture.done"].tap()
 
         _ = app.navigationBars["KubeCon 2026"].waitForExistence(timeout: 5)

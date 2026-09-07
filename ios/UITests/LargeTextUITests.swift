@@ -33,6 +33,11 @@ final class LargeTextUITests: XCTestCase {
         app.buttons["event.viewLeads"].tap()
         XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 5))
         shot(app, "large-text-leads")
+        let filter = app.buttons["leads.filter"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 5), "large text uses a readable filter menu")
+        filter.tap()
+        app.buttons["Mine"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 5))
         app.staticTexts["Ada Lovelace"].tap()
         XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5))
         shot(app, "large-text-lead-detail")
@@ -45,6 +50,18 @@ final class LargeTextUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["stats.myLeads"].waitForExistence(timeout: 5))
         shot(app, "large-text-stats")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["event.scan"].tap()
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+        XCTAssertTrue(shutter.isHittable)
+        shutter.tap()
+        let recent = app.buttons["capture.recent.review"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        XCTAssertTrue(recent.isHittable)
+        XCTAssertTrue(app.buttons["capture.done"].isHittable)
+        shot(app, "large-text-scanner")
+        app.buttons["capture.done"].tap()
     }
 
     private func shot(_ app: XCUIApplication, _ name: String) {

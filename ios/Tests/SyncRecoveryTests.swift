@@ -5,6 +5,31 @@ import XCTest
 
 @MainActor
 final class SyncRecoveryTests: XCTestCase {
+    func testFakePhotoDetailsSurviveHotFlagEditsAndAllowExplicitClears() async throws {
+        let api = FakeAPI()
+        let event = try await api.createEvent(EventCreate(name: "Photo edits", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z"))
+        let record = LeadRecord(eventID: event.id, sourceType: "photo")
+        record.imageObjectKey = "synthetic/badge.jpg"
+        let accepted = try await api.ingestLead(eventId: event.id, lead: record.toLeadCreate())
+        let extracted = try await api.lead(accepted.id)
+        XCTAssertEqual(extracted.firstName, "Ada")
+
+        var hot = LeadPatch()
+        hot.hotFlag = .set(true)
+        let updated = try await api.patchLead(accepted.id, hot)
+        XCTAssertTrue(updated.hotFlag)
+        XCTAssertEqual(updated.firstName, extracted.firstName)
+        XCTAssertEqual(updated.email, extracted.email)
+        XCTAssertEqual(updated.company, extracted.company)
+
+        var clear = LeadPatch()
+        clear.email = .set(nil)
+        _ = try await api.patchLead(accepted.id, clear)
+        let reread = try await api.lead(accepted.id)
+        XCTAssertNil(reread.email, "a subsequent read must not refill an explicit clear")
+        XCTAssertEqual(reread.firstName, "Ada")
+    }
+
     func testFailedEditRestoresOnlyItsRecordAndPendingChanges() throws {
         let container = try ModelContainer(for: LeadRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let context = container.mainContext
@@ -21,12 +46,14 @@ final class SyncRecoveryTests: XCTestCase {
             throw CocoaError(.fileWriteOutOfSpace)
         }) {
             lead.firstName = "Changed"
+            lead.hotFlag = true
             lead.notes = nil
             lead.needsReview = false
             lead.markDirty(.firstName, .needsReview)
         })
 
         XCTAssertEqual(lead.firstName, "Ada")
+        XCTAssertFalse(lead.hotFlag)
         XCTAssertEqual(lead.notes, "Earlier unsynced note")
         XCTAssertTrue(lead.needsReview)
         XCTAssertEqual(lead.dirtyFields, [.notes])

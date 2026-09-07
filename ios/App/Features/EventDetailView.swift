@@ -83,7 +83,14 @@ struct EventDetailView: View {
 
     private var captureCard: some View {
         Card {
-            VStack(spacing: Theme.Spacing.sm) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.md) {
+                VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                    Text("Capture a connection")
+                        .font(Theme.Typography.title)
+                    Text("Scan a badge, then add your conversation notes.")
+                        .font(Theme.Typography.secondary)
+                        .foregroundStyle(.secondary)
+                }
                 NavigationLink {
                     BadgeCaptureView(eventID: event.id)
                 } label: {
@@ -92,23 +99,13 @@ struct EventDetailView: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .accessibilityIdentifier("event.scan")
 
-                actionLayout {
-                    NavigationLink {
-                        CaptureView(eventID: event.id)
-                    } label: {
-                        Label("Enter manually", systemImage: "square.and.pencil")
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .accessibilityIdentifier("event.capture")
-
-                    NavigationLink {
-                        LeadListView(eventID: event.id)
-                    } label: {
-                        Label("View leads", systemImage: "list.bullet.rectangle")
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .accessibilityIdentifier("event.viewLeads")
+                NavigationLink {
+                    CaptureView(eventID: event.id)
+                } label: {
+                    Label("Enter manually", systemImage: "square.and.pencil")
                 }
+                .buttonStyle(SecondaryButtonStyle())
+                .accessibilityIdentifier("event.capture")
             }
         }
     }
@@ -117,22 +114,42 @@ struct EventDetailView: View {
 
     private var statStrip: some View {
         Card {
-            VStack(spacing: Theme.Spacing.sm) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                Text("At a glance")
+                    .font(Theme.Typography.heading)
+                    .accessibilityAddTraits(.isHeader)
                 actionLayout {
                     StatTile(value: "\(leads.count)", label: "Captured", systemImage: "person.2.fill",
-                             id: "event.count")
+                             id: "event.count", understated: true)
                     StatTile(value: "\(leads.filter(\.hotFlag).count)", label: "Hot",
-                             systemImage: "flame.fill", tint: Theme.Palette.hot)
+                             systemImage: "flame.fill", tint: Theme.Palette.hot, understated: true)
                     StatTile(value: "\(leads.filter(\.needsReview).count)", label: "To review",
-                             systemImage: "exclamationmark.triangle.fill", tint: Theme.Palette.warning)
+                             systemImage: "exclamationmark.triangle.fill", tint: Theme.Palette.warning, understated: true)
                 }
+                NavigationLink {
+                    LeadListView(eventID: event.id)
+                } label: {
+                    Label("View leads", systemImage: "person.crop.rectangle.stack")
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .accessibilityIdentifier("event.viewLeads")
+
                 NavigationLink {
                     EventStatsView(eventID: event.id)
                 } label: {
-                    Label("Leaderboard & stats", systemImage: "trophy.fill")
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: Theme.Spacing.sm) {
+                        Label("Leaderboard & stats", systemImage: "trophy")
+                            .font(Theme.Typography.secondary.weight(.medium))
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(Theme.Typography.caption.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(Theme.Palette.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(SecondaryButtonStyle())
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("event.stats")
             }
         }

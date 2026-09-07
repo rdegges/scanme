@@ -72,19 +72,23 @@ final class CaptureFlowUITests: XCTestCase {
         // recycles the Form's cells and makes typing flaky in XCUITest, and email is not asserted
         // below. Email/normalization stay covered by the ScanmeKit unit checks + backend pytest.
         type(into: "capture.firstName", "Ada")
-        type(into: "capture.lastName", "Lovelace")
-        type(into: "capture.company", "Analytical Engines")
+        // Exercise the form's Next-key focus chain. A field's accessibility frame can extend
+        // behind the sticky Save bar, so do not tap an occluded row using its stale coordinates.
+        app.keyboards.buttons["next"].tap()
+        app.textFields["capture.lastName"].typeText("Lovelace")
+        app.keyboards.buttons["next"].tap()
+        app.textFields["capture.company"].typeText("Analytical Engines")
 
-        // Tapping the hot toggle both flags the lead and resigns the keyboard so the
-        // bottom save bar is unobstructed. It sits below the fold with the keyboard up, so
-        // scroll it into view first — `waitForExistence` proves it exists, not that it's hittable.
+        // Hide the keyboard before scrolling: a whole-screen swipe can otherwise land on
+        // the keyboard instead of the form. Then flag the lead in the follow-up section.
+        app.buttons["capture.keyboardDone"].tap()
         let hotToggle = app.buttons["capture.hot"]
-        XCTAssertTrue(hotToggle.waitForExistence(timeout: 5), "Hot-lead toggle missing.")
         var scrolls = 0
-        while !hotToggle.isHittable, scrolls < 4 {
+        while !hotToggle.isHittable, scrolls < 8 {
             app.swipeUp()
             scrolls += 1
         }
+        XCTAssertTrue(hotToggle.waitForExistence(timeout: 5), "Hot-lead toggle missing.")
         hotToggle.tap()
 
         let saveButton = app.buttons["capture.save"]

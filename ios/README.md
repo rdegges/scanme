@@ -70,6 +70,17 @@ CI runs both on every pull request that touches `ios/`.
 The app also has native SwiftData recovery unit tests and an opt-in real-backend OIDC acceptance
 test. See [Testing](../docs/testing.md) for hosted tests, result handling, and Release archives.
 
+## Visual design
+
+`App/DesignSystem/Theme.swift` owns the light/dark color, spacing, and typography tokens;
+`Components.swift` owns shared buttons, cards, status indicators, and persistent form labels.
+Keep new screens on these components so the app stays consistent when another team rebrands it.
+
+After changing colors or layout, run `ThemeContrastTests`, `ScreenshotTourUITests`, and
+`LargeTextUITests`. Inspect both appearances and a compact iPhone as well as the largest text
+size. Empty states must scroll, input labels must remain visible, and disabled actions must
+look disabled. A simulator pass does not replace a physical-device VoiceOver and camera check.
+
 ## Releasing
 
 TestFlight and App Store builds go through fastlane. See [docs/ios-release.md](../docs/ios-release.md)

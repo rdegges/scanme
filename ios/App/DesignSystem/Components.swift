@@ -1,5 +1,6 @@
 import ScanmeKit
 import SwiftUI
+import UIKit
 
 // Reusable, brand-consistent building blocks. Screens compose these instead
 // of restyling ad hoc, so the app reads as one system in both light and dark.
@@ -9,36 +10,48 @@ import SwiftUI
 /// Primary call to action. Contrast-safe: `onAccent` text on `accentFill` passes WCAG in light AND
 /// dark (fixes the old white-on-light-teal failure). Presses feel physical (scale + dim).
 struct PrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Theme.Typography.heading)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Theme.Spacing.sm)
+            .padding(.vertical, Theme.Spacing.sm)
             .frame(maxWidth: .infinity, minHeight: 52)
-            .foregroundStyle(Theme.Palette.onAccent)
+            .foregroundStyle(isEnabled ? Theme.Palette.onAccent : Color.secondary)
             .background(
-                Theme.Palette.accentFill,
+                isEnabled ? Theme.Palette.accentFill : Theme.Palette.separator,
                 in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.92 : 1)
-            .animation(Theme.Motion.quick, value: configuration.isPressed)
+            .animation(reduceMotion ? nil : Theme.Motion.quick, value: configuration.isPressed)
     }
 }
 
 /// Secondary action: brand-tinted, no heavy fill. For "Enter manually", "Cancel"-adjacent affordances.
 struct SecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Theme.Typography.heading)
+            .font(Theme.Typography.secondary.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Theme.Spacing.sm)
+            .padding(.vertical, Theme.Spacing.sm)
             .frame(maxWidth: .infinity, minHeight: 52)
-            .foregroundStyle(Theme.Palette.accent)
+            .foregroundStyle(isEnabled ? Theme.Palette.accent : Color.secondary)
             .background(
-                Theme.Palette.accentSoft,
+                isEnabled ? Theme.Palette.accentSoft : Theme.Palette.separator,
                 in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(Theme.Motion.quick, value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(reduceMotion ? nil : Theme.Motion.quick, value: configuration.isPressed)
     }
 }
 
@@ -103,6 +116,7 @@ struct StatTile: View {
     var tint: Color = Theme.Palette.accent
     /// Optional accessibility identifier (UITests key personal-stat tiles by these, e.g. "stats.myLeads").
     var id: String?
+    var understated = false
 
     var body: some View {
         VStack(spacing: Theme.Spacing.xs) {
@@ -113,7 +127,7 @@ struct StatTile: View {
             }
             Text(value)
                 .font(Theme.Typography.metric)
-                .foregroundStyle(tint)
+                .foregroundStyle(understated ? Color.primary : tint)
                 .contentTransition(.numericText())
             Text(label)
                 .font(Theme.Typography.caption)
@@ -121,10 +135,49 @@ struct StatTile: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, Theme.Spacing.md)
-        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+        .background(understated ? Color.clear : tint.opacity(0.10), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(label): \(value)")
         .accessibilityIdentifier(id ?? "")
+    }
+}
+
+// MARK: - Forms
+
+/// Keep a field's purpose visible after typing or badge extraction replaces its placeholder.
+/// The text field retains its own VoiceOver label; the small visual label is not read twice.
+extension View {
+    func formFieldLabel(_ title: String) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            Text(title)
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            self
+                .accessibilityLabel(title)
+        }
+        .padding(.vertical, Theme.Spacing.xs)
+    }
+
+    /// Center a short empty state, but let it scroll instead of truncating at large text sizes.
+    func scrollableState() -> some View {
+        GeometryReader { geometry in
+            ScrollView {
+                self.frame(minHeight: geometry.size.height)
+            }
+        }
+    }
+}
+
+enum LeadEntryField: Hashable {
+    case firstName, lastName, company, jobTitle, email, phone, notes
+}
+
+enum FormKeyboard {
+    /// Event-question inputs own their focus independently of the contact fields. Resigning
+    /// the current responder makes the same Done button work for both sets of inputs.
+    static func dismiss() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }
 
@@ -160,25 +213,32 @@ struct ScanmeEmptyState<Actions: View>: View {
     let title: String
     let message: String
     @ViewBuilder var actions: Actions
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: Theme.Spacing.md) {
-            ZStack {
-                Circle().fill(Theme.Palette.accentSoft).frame(width: 96, height: 96)
-                Image(systemName: icon)
-                    .font(.system(size: 40, weight: .semibold))
-                    .foregroundStyle(Theme.Palette.accent)
+            if !dynamicTypeSize.isAccessibilitySize {
+                ZStack {
+                    Circle().fill(Theme.Palette.accentSoft).frame(width: 96, height: 96)
+                    Image(systemName: icon)
+                        .font(.system(size: 40, weight: .semibold))
+                        .foregroundStyle(Theme.Palette.accent)
+                }
+                .accessibilityHidden(true)
             }
-            .accessibilityHidden(true)  // decorative; the title and message carry the meaning
             VStack(spacing: Theme.Spacing.xs) {
                 Text(title).font(Theme.Typography.title)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(message)
                     .font(Theme.Typography.secondary)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             actions
                 .padding(.top, Theme.Spacing.xs)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: 360)
         .padding(Theme.Spacing.xl)

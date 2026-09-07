@@ -42,14 +42,81 @@ final class CaptureReliabilityUITests: XCTestCase {
         alert.buttons["OK"].tap()
         XCTAssertEqual(name.value as? String, "Ada")
         app.buttons["Cancel"].tap()
+        app.buttons["capture.discard"].firstMatch.tap()
         app.buttons["event.viewLeads"].tap()
         XCTAssertFalse(app.staticTexts["Ada"].exists)
+    }
+
+    func testDraftCancelKeepsDetailsUntilDiscardIsConfirmed() {
+        launch()
+        createEvent()
+        app.buttons["event.capture"].tap()
+        let name = app.textFields["capture.firstName"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["capture.save"].isEnabled, "an empty form is visibly inactive")
+        let empty = XCTAttachment(screenshot: app.screenshot())
+        empty.name = "manual-draft-empty-disabled-save"
+        empty.lifetime = .keepAlways
+        add(empty)
+        name.tap()
+        name.typeText("Ada")
+        XCTAssertEqual(name.label, "First name", "the field keeps its accessible label after typing")
+        let done = app.buttons["capture.keyboardDone"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let draft = XCTAttachment(screenshot: app.screenshot())
+        draft.name = "manual-draft-with-labels"
+        draft.lifetime = .keepAlways
+        add(draft)
+        app.navigationBars.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["capture.discard"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Keep editing"].firstMatch.tap()
+        XCTAssertEqual(name.value as? String, "Ada")
+        XCTAssertTrue(app.buttons["capture.save"].isEnabled)
+        app.navigationBars.buttons["Cancel"].tap()
+        app.buttons["capture.discard"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+        app.buttons["event.viewLeads"].tap()
+        XCTAssertTrue(app.staticTexts["No leads yet"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["leads.empty.scan"].exists)
+        app.buttons["leads.empty.manual"].tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["capture.save"].isEnabled)
+        app.navigationBars.buttons["Cancel"].tap()
+        XCTAssertTrue(app.navigationBars["Leads"].waitForExistence(timeout: 5), "empty drafts need no discard prompt")
     }
 
     func testUnavailableStorageShowsRecoveryInstructionsWithoutCrashing() {
         launch(["UITEST_STORAGE_UNAVAILABLE": "1"])
         XCTAssertTrue(app.staticTexts["Local storage unavailable"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["events.empty.create"].exists)
+    }
+
+    func testEmptyLeadListCanCreateItsFirstLeadByEitherRoute() {
+        for manual in [true, false] {
+            launch()
+            createEvent()
+            app.buttons["event.viewLeads"].tap()
+            XCTAssertTrue(app.staticTexts["No leads yet"].waitForExistence(timeout: 5))
+            app.buttons[manual ? "leads.empty.manual" : "leads.empty.scan"].tap()
+            if manual {
+                let name = app.textFields["capture.firstName"]
+                XCTAssertTrue(name.waitForExistence(timeout: 5))
+                name.tap()
+                name.typeText("Ada Lovelace")
+                app.buttons["capture.save"].tap()
+            } else {
+                let shutter = app.buttons["capture.shutter"]
+                XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+                shutter.tap()
+                XCTAssertTrue(app.descendants(matching: .any)["capture.count"].firstMatch.waitForExistence(timeout: 5))
+                app.buttons["capture.done"].tap()
+            }
+            XCTAssertTrue(app.navigationBars["Leads"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 10))
+            XCTAssertFalse(app.staticTexts["No leads yet"].exists)
+        }
     }
 
     func testFailedBadgeSaveDoesNotReportSuccessAndCanRetry() {
@@ -76,14 +143,16 @@ final class CaptureReliabilityUITests: XCTestCase {
         let label = app.textFields["fields.label"]
         XCTAssertTrue(label.waitForExistence(timeout: 5))
         label.tap()
-        label.typeText("Product interest")
+        label.typeText("Product interest\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         let required = app.switches["fields.required"]
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertEqual(required.value as? String, "1", "the field is required before it is created")
         app.buttons["fields.add"].tap()
         XCTAssertTrue(app.staticTexts["Product interest"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
-        app.buttons["Cancel"].tap()
+        app.navigationBars["Custom fields"].buttons["Edit Event"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
+        app.navigationBars["Edit Event"].buttons["Cancel"].tap()
         app.staticTexts["Event details"].tap()
         XCTAssertTrue(app.staticTexts["Product interest"].waitForExistence(timeout: 5))
         app.terminate()
@@ -99,12 +168,15 @@ final class CaptureReliabilityUITests: XCTestCase {
         name.typeText("Ada")
         let save = app.buttons["capture.save"]
         XCTAssertFalse(save.isEnabled, "required questions must not disappear offline")
+        app.buttons["capture.keyboardDone"].tap()
         let answer = app.textFields["custom.product_interest"]
         var scrolls = 0
         while !answer.isHittable, scrolls < 5 { app.swipeUp(); scrolls += 1 }
         XCTAssertTrue(answer.waitForExistence(timeout: 5))
         answer.tap()
         answer.typeText("Platform")
+        app.buttons["capture.keyboardDone"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Done also dismisses event-question keyboards")
         XCTAssertTrue(save.isEnabled)
         save.tap()
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))

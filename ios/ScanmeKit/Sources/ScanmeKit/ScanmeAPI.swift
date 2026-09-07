@@ -439,7 +439,10 @@ public actor FakeAPI: ScanmeAPI {
 
     public func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
         // The teammate's lead is stored like any other, so it is editable too (shared list).
-        guard let base = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
+        guard let stored = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
+        // Materialize the extraction before applying edits. Otherwise a hot-only PATCH used
+        // the original empty photo row, losing the fields that GET had already shown the rep.
+        let base = withSimulatedExtraction(stored)
         // Field-level merge, mirroring the server: only `.set` fields change, `.set(nil)` clears.
         func apply<T>(_ p: Patch<T>, _ current: T?) -> T? {
             if case .set(let v) = p { return v }

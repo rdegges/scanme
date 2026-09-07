@@ -13,7 +13,7 @@ final class LeadDetailUITests: XCTestCase {
         app.launch()
     }
 
-    func testCardActionsAttributionAndDelete() {
+    private func openTeammate() {
         let create = app.buttons["events.empty.create"]
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
@@ -32,6 +32,32 @@ final class LeadDetailUITests: XCTestCase {
         let grace = app.staticTexts["Grace Hopper"]
         XCTAssertTrue(grace.waitForExistence(timeout: 10))
         grace.tap()
+        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5))
+    }
+
+    func testUnsavedEditsAskBeforeLeaving() {
+        openTeammate()
+        let company = app.textFields["lead.company"]
+        XCTAssertTrue(company.waitForExistence(timeout: 5))
+        company.tap()
+        let previous = company.value as? String ?? ""
+        company.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + "Changed company")
+        XCTAssertEqual(company.label, "Company")
+        app.buttons["lead.close"].tap()
+        XCTAssertTrue(app.buttons["lead.discard"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Keep editing"].firstMatch.tap()
+        XCTAssertEqual(company.value as? String, "Changed company")
+        app.buttons["lead.close"].tap()
+        app.buttons["lead.discard"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Leads"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Changed company"].exists)
+        app.staticTexts["Grace Hopper"].tap()
+        XCTAssertTrue(company.waitForExistence(timeout: 5))
+        XCTAssertEqual(company.value as? String, previous)
+    }
+
+    func testCardActionsAttributionAndDelete() {
+        openTeammate()
 
         // The card: who, how to reach them, who captured them. Grace has an email and no phone.
         XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: 5), "email action")
@@ -50,6 +76,6 @@ final class LeadDetailUITests: XCTestCase {
         delete.tap()
         app.buttons["lead.delete.confirm"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Leads"].waitForExistence(timeout: 5), "back on the list")
-        XCTAssertTrue(grace.waitForNonExistence(timeout: 5), "the lead is gone for the team")
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForNonExistence(timeout: 5), "the lead is gone for the team")
     }
 }

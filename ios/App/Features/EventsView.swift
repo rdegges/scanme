@@ -48,6 +48,7 @@ struct EventsView: View {
                 // Nothing at all and the load failed: the error, with a retry, not an empty state
                 // that tells an admin to create an event or a member to ask for one.
                 ScanmeErrorState(message: message) { Task { await model.load(api: env.api) } }
+                    .scrollableState()
             } else if model.visible.isEmpty {
                 if let message = model.errorMessage {
                     Text(message)  // a refresh failed; the scope is empty for its own reason
@@ -93,13 +94,14 @@ struct EventsView: View {
         ScanmeEmptyState(
             icon: "calendar.badge.plus",
             title: "No events yet",
-            message: "Create your first event, then start capturing booth leads in seconds."
+            message: "Create an event to start capturing leads."
         ) {
-            Button("Create your first event") { showingCreate = true }
+            Button("Create event") { showingCreate = true }
                 .buttonStyle(PrimaryButtonStyle())
                 .frame(maxWidth: 280)
                 .accessibilityIdentifier("events.empty.create")
         }
+        .scrollableState()
     }
 
     /// A rep whose admin has not created the event yet. Members cannot create one.
@@ -109,6 +111,7 @@ struct EventsView: View {
             title: "No active events",
             message: "Ask an admin to create one. It appears here as soon as they do."
         ) { EmptyView() }
+            .scrollableState()
             .accessibilityIdentifier("events.memberEmpty")
     }
 
@@ -118,6 +121,7 @@ struct EventsView: View {
             title: "No past events",
             message: "Events an admin archives move here."
         ) { EmptyView() }
+            .scrollableState()
             .accessibilityIdentifier("events.pastEmpty")
     }
 

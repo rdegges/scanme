@@ -25,26 +25,32 @@ enum Theme {
         static let pill: CGFloat = 999
     }
 
-    /// Semantic color tokens. `accent` is the vivid brand color for graphics/selection; `accentFill`
+    /// Semantic color tokens. `accent` is the readable brand color for text/selection; `accentFill`
     /// is the CTA fill (contrast-safe with `onAccent` text in BOTH light and dark — fixes the old
     /// white-on-light-teal WCAG failure). Surfaces layer background → surface → surfaceElevated.
     enum Palette {
-        // Brand — teal. Vivid for graphics; a deeper shade for fills so text stays legible.
-        static let accent = dynamic(light: 0x0E9E8E, dark: 0x2BE3CF)          // graphics, selection, tints
+        // Brand — deep teal in light mode, bright mint in dark mode. Both stay readable on soft fills.
+        static let accent = dynamic(light: 0x086F65, dark: 0x2BE3CF)          // readable text, graphics, selection
         static let accentFill = dynamic(light: 0x0B7D70, dark: 0x2BE3CF)      // primary CTA fill
         static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x04302B)        // text/icon ON accentFill (WCAG-safe)
         static let accentSoft = dynamicA(light: 0x0E9E8E, lightA: 0.12,
                                          dark: 0x2BE3CF, darkA: 0.18)         // subtle brand-tinted background
 
         // Hot lead — deliberately distinct from the brand accent.
-        static let hot = dynamic(light: 0xE8552B, dark: 0xFF6B45)
+        static let hot = dynamic(light: 0xB63C1B, dark: 0xFF6B45)
         static let hotSoft = dynamicA(light: 0xE8552B, lightA: 0.12, dark: 0xFF6B45, darkA: 0.20)
 
         // Status.
-        static let success = dynamic(light: 0x1E8E57, dark: 0x35D08A)
-        static let warning = dynamic(light: 0xB8791A, dark: 0xE9A93A)
-        static let error = dynamic(light: 0xC7362E, dark: 0xFF6B60)
+        static let success = dynamic(light: 0x167044, dark: 0x35D08A)
+        static let warning = dynamic(light: 0x89570D, dark: 0xE9A93A)
+        static let error = dynamic(light: 0xB52E28, dark: 0xFF6B60)
         static let info = dynamic(light: 0x2563C9, dark: 0x5C9BFF)
+
+        // Camera chrome always sits on a dark surface, even when the rest of the app is light.
+        static let cameraAccent = Color(uiColor: UIColor(rgb: 0x2BE3CF))
+        static let cameraHot = Color(uiColor: UIColor(rgb: 0xFF6B45))
+        static let cameraWarning = Color(uiColor: UIColor(rgb: 0xE9A93A))
+        static let cameraSuccess = Color(uiColor: UIColor(rgb: 0x35D08A))
 
         // Surfaces + text. Content colors use the system semantic colors elsewhere (.primary/.secondary);
         // these are for custom cards/backgrounds that need to layer correctly.
@@ -87,6 +93,8 @@ enum Theme {
         static let caption = Font.footnote
         static let metric = Font.system(.title, design: .rounded).weight(.bold).monospacedDigit()
         static let metricLarge = Font.system(size: 44, weight: .bold, design: .rounded).monospacedDigit()
+        // Fixed-size graphics inside fixed-size camera controls; spoken labels carry the text.
+        static let cameraIcon = Font.system(size: 24, weight: .medium)
     }
 
     /// Motion tokens — one vocabulary so transitions feel consistent across the app.
@@ -128,6 +136,13 @@ extension View {
 /// Liquid Glass on iOS 26, with a `.regularMaterial` fallback on the iOS 18–25 floor (BUILD_PLAN §17).
 /// Reserve for floating chrome (capture controls, bars, banners) — never content.
 extension View {
+    /// Camera controls must stay readable over a bright badge or a dark venue. A dark scrim
+    /// gives a predictable minimum contrast instead of letting adaptive glass choose the fill.
+    func cameraChrome(_ shape: some Shape = Capsule()) -> some View {
+        background(.black.opacity(0.85), in: shape)
+            .overlay(shape.stroke(.white.opacity(0.16), lineWidth: 1))
+    }
+
     @ViewBuilder
     func glassChrome(_ shape: some Shape = Capsule()) -> some View {
         if #available(iOS 26.0, *) {
