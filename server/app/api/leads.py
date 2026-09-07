@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.extraction import review_reasons
 from app.core.lead_views import lead_out, lead_outs
+from app.core.qualifiers import missing_required
 from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
@@ -140,6 +141,9 @@ async def _create_lead_with_dedup(
     # violate UNIQUE(lead_id, event_custom_field_id) and 500 the whole capture (B4).
     deduped_values = {cv.field_id: cv for cv in body.custom_values}
     field_keys = await _custom_field_keys(db, event.id, set(deduped_values), include_deleted=True)
+    missing_answers = await missing_required(
+        db, event.id, values={fid: cv.value for fid, cv in deduped_values.items()}
+    )
 
     # Transport/idempotent dedup backstop: same capture replayed.
     existing = (
@@ -193,9 +197,9 @@ async def _create_lead_with_dedup(
         # A photo lead's needs_review is decided by the worker once extraction finishes; a
         # manual/QR lead gets no extraction job at all, so it must be judged now or never.
         "needs_review": (
-            False
+            missing_answers
             if body.image_object_key
-            else _needs_review_no_extraction(email, body.last_name, body.company)
+            else missing_answers or _needs_review_no_extraction(email, body.last_name, body.company)
         ),
         "consent_basis": consent_basis,
         "consent_method": consent_method,
@@ -427,6 +431,15 @@ async def patch_lead(
     lead = await _load_lead(db, lead_id, for_update=True)
     data = body.model_dump(exclude_unset=True)
     custom_values = data.pop("custom_values", None)
+    missing_answers = await missing_required(
+        db, lead.event_id, lead_id=lead.id,
+        values=(
+            {cv["field_id"]: cv["value"] for cv in custom_values}
+            if custom_values is not None else None
+        ),
+    )
+    if data.get("needs_review") is False and missing_answers:
+        raise HTTPException(422, "answer the required event questions before completing review")
     lead.edited_fields = sorted(set(lead.edited_fields or []) | data.keys())
     if data.get("email"):
         data["email"] = str(data["email"]).lower()
@@ -446,6 +459,8 @@ async def patch_lead(
         and data.keys() & _REVIEW_POLICY_FIELDS
     ):
         lead.needs_review = _needs_review_no_extraction(lead.email, lead.last_name, lead.company)
+    if missing_answers:
+        lead.needs_review = True
     if custom_values is not None:
         # Last-wins de-dupe by field_id so a repeated field_id can't violate the unique
         # constraint and 500 (B4); the key is looked up server-side, not taken from client (B9).

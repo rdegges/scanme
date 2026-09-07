@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core import storage
 from app.core.extraction import get_extraction_provider, review_reasons, valid_email
+from app.core.qualifiers import missing_required
 from app.core.security import now
 from app.database import SessionLocal
 from app.models import ExtractionJob, Lead
@@ -236,7 +237,10 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
             overall_confidence=result.overall_confidence,
             threshold=settings.extraction_confidence_threshold,
         )
-        if lead.updated_by is not None and not lead.needs_review:
+        missing_answers = await missing_required(db, lead.event_id, lead_id=lead.id)
+        if missing_answers:
+            reasons.append("missing_required_event_answers")
+        if lead.updated_by is not None and not lead.needs_review and not missing_answers:
             # A teammate already finished this lead by hand (and cleared review). A late
             # extraction, for example a sweep re-run after an API key was added, fills gaps
             # above but must not reopen their review.

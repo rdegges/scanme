@@ -47,6 +47,24 @@ async def test_complete_manual_lead_is_not_flagged(client):
     assert lead["needs_review"] is False
 
 
+async def test_required_answers_keep_offline_capture_but_block_completing_review(client):
+    token, event_id = await _setup(client)
+    field = (await client.post(f"/v1/events/{event_id}/custom-fields", headers=auth(token),
+        json={"key": "follow_up", "label": "Follow up?", "field_type": "boolean",
+              "required": True})).json()
+    lead = await _ingest(client, token, event_id, _lead_body())
+    assert lead["needs_review"] is True
+    rejected = await client.patch(f"/v1/leads/{lead['id']}", headers=auth(token),
+                                  json={"needs_review": False})
+    assert rejected.status_code == 422
+    # Explicit No is a complete answer (both the API boolean and the iOS string work).
+    for value in (False, "false"):
+        out = await _patch(client, token, lead["id"], needs_review=False,
+                           custom_values=[{"field_id": field["id"], "key": "follow_up",
+                                           "value": value}])
+        assert out["needs_review"] is False
+
+
 async def test_manual_lead_missing_email_is_flagged(client):
     token, event_id = await _setup(client)
     lead = await _ingest(client, token, event_id, _lead_body(email=None))

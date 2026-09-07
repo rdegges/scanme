@@ -181,6 +181,21 @@ async def test_incomplete_extraction_routes_needs_review(client, monkeypatch):
     assert deleted == [key]
 
 
+async def test_clean_badge_still_needs_required_event_answers(client, monkeypatch):
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned")
+    token, event_id = await _setup(client)
+    response = await client.post(f"/v1/events/{event_id}/custom-fields", headers=auth(token),
+        json={"key": "interest", "label": "Product interest", "field_type": "text",
+              "required": True})
+    assert response.status_code == 201
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    poll = await _run_worker(client, token, lead_id, key)
+    assert poll["job_state"] == "done"
+    assert poll["needs_review"] is True
+    assert poll["extraction_state"] == "needs_review"
+
+
 async def test_refusal_routes_needs_review(client, monkeypatch):
     _use_stub(monkeypatch)
     deleted = _patch_storage(monkeypatch, json.dumps({"refused": True}).encode())
