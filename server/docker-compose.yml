@@ -141,6 +141,26 @@ services:
       createbuckets:
         condition: service_completed_successfully
 
+  # `make test-web` only (profile: test): Chromium + Playwright against the same Postgres,
+  # using the disposable scanme_test database like the backend suite. Screenshots land in
+  # the repo's ignored output/playwright/ through the second mount.
+  browser-tests:
+    profiles: ["test"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.browser
+    environment:
+      DATABASE_URL: postgresql+asyncpg://scanme_app:scanme_app@db:5432/scanme
+      ADMIN_DATABASE_URL: postgresql+asyncpg://scanme:scanme@db:5432/scanme
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: dev-secret-change-me
+    volumes:
+      - .:/app
+      - ../output:/output
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   db_data:
   minio_data:

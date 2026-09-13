@@ -12,8 +12,10 @@ so the deployment configures one URL and one client id.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import time
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import httpx
 import jwt
@@ -45,6 +47,21 @@ class Discovery:
     token_endpoint: str
     jwks_uri: str
     userinfo_endpoint: str
+
+
+@dataclass(frozen=True)
+class ClientConfig:
+    client_id: str
+    redirect_uri: str
+    audience: str
+    client_secret: str = ""
+    token_auth_method: str = "none"
+
+
+def native_client() -> ClientConfig:
+    return ClientConfig(
+        settings.oidc_client_id, settings.oidc_redirect_uri, settings.oidc_client_id
+    )
 
 
 @dataclass(frozen=True)
@@ -164,16 +181,27 @@ async def _key_for(token: str, disc: Discovery) -> jwt.PyJWK:
         raise OIDCAuthError("id_token signing key is unusable") from exc
 
 
-async def _exchange_code(disc: Discovery, code: str, code_verifier: str) -> dict:
+async def _exchange_code(
+    disc: Discovery, code: str, code_verifier: str, client: ClientConfig
+) -> dict:
     form = {
         "grant_type": "authorization_code",
         "code": code,
         "code_verifier": code_verifier,
-        "redirect_uri": settings.oidc_redirect_uri,
-        "client_id": settings.oidc_client_id,  # public client: PKCE, no secret
+        "redirect_uri": client.redirect_uri,
+        "client_id": client.client_id,
     }
+    auth = None
+    if client.token_auth_method == "client_secret_basic":
+        auth = httpx.BasicAuth(
+            quote(client.client_id, safe=""), quote(client.client_secret, safe="")
+        )
+    elif client.token_auth_method == "client_secret_post":
+        form["client_secret"] = client.client_secret
+    elif client.token_auth_method != "none":
+        raise OIDCConfigError("unsupported token endpoint authentication method")
     try:
-        r = await _http().post(disc.token_endpoint, data=form)
+        r = await _http().post(disc.token_endpoint, data=form, auth=auth)
     except httpx.HTTPError as exc:
         raise OIDCConfigError(f"OIDC token endpoint unreachable: {exc}") from exc
     if r.status_code >= 500:
@@ -190,14 +218,16 @@ async def _exchange_code(disc: Discovery, code: str, code_verifier: str) -> dict
     return body
 
 
-async def _verify_id_token(disc: Discovery, id_token: str) -> dict:
+async def _verify_id_token(
+    disc: Discovery, id_token: str, client: ClientConfig, nonce: str | None
+) -> dict:
     key = await _key_for(id_token, disc)
     try:
         claims = jwt.decode(
             id_token,
             key.key,
             algorithms=["RS256"],
-            audience=settings.oidc_client_id,
+            audience=client.audience,
             issuer=disc.issuer,
             leeway=_CLOCK_SKEW_SECONDS,
             options={"require": ["exp", "iat", "sub"]},
@@ -207,12 +237,16 @@ async def _verify_id_token(disc: Discovery, id_token: str) -> dict:
     # Core §3.1.3.7: with several audiences the authorized party must be this client.
     aud = claims.get("aud")
     azp = claims.get("azp")
-    if isinstance(aud, list) and len(aud) > 1 and azp != settings.oidc_client_id:
+    if isinstance(aud, list) and len(aud) > 1 and azp != client.client_id:
         raise OIDCAuthError("id_token authorized party is not this client")
-    if azp is not None and azp != settings.oidc_client_id:
+    if azp is not None and azp != client.client_id:
         raise OIDCAuthError("id_token authorized party is not this client")
     if not isinstance(claims.get("sub"), str):
         raise OIDCAuthError("id_token sub is not a string")
+    if nonce is not None:
+        actual = claims.get("nonce")
+        if not isinstance(actual, str) or not hmac.compare_digest(actual.encode(), nonce.encode()):
+            raise OIDCAuthError("id_token nonce does not match this sign-in")
     return claims
 
 
@@ -234,11 +268,14 @@ async def _userinfo(disc: Discovery, access_token: str) -> dict:
     return info
 
 
-async def sign_in(code: str, code_verifier: str) -> Identity:
+async def sign_in(
+    code: str, code_verifier: str, *, client: ClientConfig | None = None, nonce: str | None = None
+) -> Identity:
     """Complete the code flow and return a verified identity, or raise."""
+    client = client or native_client()
     disc = await get_discovery()
-    tokens = await _exchange_code(disc, code, code_verifier)
-    claims = await _verify_id_token(disc, tokens["id_token"])
+    tokens = await _exchange_code(disc, code, code_verifier, client)
+    claims = await _verify_id_token(disc, tokens["id_token"], client, nonce)
     # The code-flow id_token is thin on some IdPs (Okta omits email unless the org enables
     # it), so the profile comes from /userinfo. Its `sub` must be the token's `sub` (Core §5.3.2).
     info = await _userinfo(disc, tokens["access_token"])

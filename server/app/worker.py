@@ -362,11 +362,19 @@ async def sweep_capture_images(ctx: dict) -> int:
     return count
 
 
+async def sweep_browser_credentials(ctx: dict) -> int:
+    from app.core.web_sessions import expire_browser_credentials
+
+    async with _session() as db:
+        return await expire_browser_credentials(db)
+
+
 class WorkerSettings:
     functions = [ping, extract_vision]
     cron_jobs = [
         cron(sweep_stuck_jobs, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}),
         cron(sweep_capture_images, minute=set(range(60)), second=30),
+        cron(sweep_browser_credentials, minute=set(range(0, 60, 5)), second=45),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_tries = settings.extraction_max_tries

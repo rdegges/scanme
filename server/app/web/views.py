@@ -1,0 +1,81 @@
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import Request
+from fastapi.templating import Jinja2Templates
+
+from app.config import settings
+from app.core.web_sessions import SESSION_COOKIE, TRANSACTION_COOKIE
+
+ASSET_ROOT = Path(__file__).resolve().parents[1]
+templates = Jinja2Templates(directory=ASSET_ROOT / "templates" / "admin")
+
+
+def page(request: Request, name: str, *, status_code: int = 200, **context):
+    privacy = settings.privacy_policy_url
+    # An environment fallback is still an untrusted link; do not emit javascript: URLs.
+    try:
+        valid_privacy = urlsplit(privacy).scheme == "https"
+    except ValueError:
+        valid_privacy = False
+    if not valid_privacy:
+        privacy = None
+    return templates.TemplateResponse(
+        request=request,
+        name=name,
+        status_code=status_code,
+        context={"company_name": settings.organization_name, "privacy_url": privacy, **context},
+    )
+
+
+def set_cookie(response, name: str, value: str, max_age: int) -> None:
+    response.set_cookie(
+        name,
+        value,
+        max_age=max_age,
+        path="/admin",
+        secure=settings.admin_base_url.startswith("https:"),
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def clear_cookie(response, name: str) -> None:
+    response.delete_cookie(
+        name,
+        path="/admin",
+        secure=settings.admin_base_url.startswith("https:"),
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def error_page(request: Request, status_code: int, message: str | None = None):
+    messages = {
+        400: "This sign-in has expired or was already used. Start again.",
+        401: "Your session ended. Sign in again to continue.",
+        403: (
+            "Contact your company owner for management access. "
+            "Members can still use the iPhone app."
+        ),
+        404: "This page is unavailable.",
+        405: "Use the page's form to continue.",
+        409: "This email is already linked to another SSO identity. Contact your company owner.",
+        413: "The submitted form is too large. Start again.",
+        422: "Check the form and try again.",
+        429: "Too many sign-in attempts. Wait before requesting a new code.",
+        500: "The portal could not complete this request. Try again.",
+        503: "Sign-in is temporarily unavailable. Try again or contact your company owner.",
+    }
+    response = page(
+        request,
+        "error.html",
+        status_code=status_code,
+        title="Access denied" if status_code == 403 else "Unable to continue",
+        message=message or messages.get(status_code, messages[500]),
+    )
+    if status_code == 401:
+        clear_cookie(response, SESSION_COOKIE)
+    if status_code == 400:
+        clear_cookie(response, TRANSACTION_COOKIE)
+    return response

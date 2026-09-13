@@ -105,6 +105,31 @@ class RefreshToken(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class WebSession(Base):
+    __tablename__ = "web_session"
+
+    id: Mapped[uuid.UUID] = _pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    created_at: Mapped[datetime] = _created()
+    idle_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    absolute_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WebAuthTransaction(Base):
+    __tablename__ = "web_auth_transaction"
+
+    id: Mapped[uuid.UUID] = _pk()
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Authenticated encryption protects the short-lived PKCE verifier at rest.
+    # Provider tokens are never persisted, even in this encrypted payload.
+    encrypted_payload: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 # --------------------------------------------------------------------------- #
 # Domain (global to the deployment — one company)
 # --------------------------------------------------------------------------- #

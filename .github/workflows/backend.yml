@@ -80,3 +80,20 @@ jobs:
 
       - name: Test (pytest)
         run: uv run pytest
+
+      - name: Install browser test dependencies
+        run: |
+          uv sync --locked --group browser
+          uv run --group browser playwright install --with-deps chromium
+
+      - name: Browser acceptance (synthetic identity)
+        run: uv run --group browser pytest tests/browser -q
+
+      - name: Browser screenshots (fictional accounts only)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: portal-browser-screenshots
+          path: output/playwright/*.png
+          if-no-files-found: error
+          retention-days: 7

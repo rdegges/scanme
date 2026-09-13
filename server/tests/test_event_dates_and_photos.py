@@ -268,8 +268,10 @@ async def test_migrations_preserve_event_local_days_and_existing_image_reference
 
     token, event = await setup(client)
     _, key = await photo(client, token, event)
+    from tests.conftest import _TEST_DB
+
     url = os.environ["ADMIN_DATABASE_URL"]
-    assert url.endswith("/scanme_test")  # DDL only against the suite's disposable database
+    assert url.endswith("/" + _TEST_DB)  # DDL only against the suite's disposable database
     engine = create_async_engine(url, poolclass=NullPool)
     dates = importlib.import_module("migrations.versions.0009_event_calendar_dates")
     images = importlib.import_module("migrations.versions.0010_capture_image_lifecycle")

@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Company sign-in{% endblock %}
+{% block content %}
+<h1>Continue to company sign-in.</h1>
+<div class="card">
+  <p>Your company’s sign-in page will open now.</p>
+  <a id="sso-continue" class="button primary" href="{{ authorization_url }}" rel="noreferrer">Continue with SSO</a>
+</div>
+<script src="/admin/static/sign-in.js" defer></script>
+{% endblock %}

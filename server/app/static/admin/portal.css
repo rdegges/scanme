@@ -1,0 +1,82 @@
+:root {
+  color-scheme: light dark;
+  --background: #f5f5f2;
+  --surface: #ffffff;
+  --ink: #182421;
+  --muted: #53605b;
+  --border: #cbd3cd;
+  --accent: #116449;
+  --accent-ink: #ffffff;
+  --focus: #1763be;
+  --error: #ad2424;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #121a17;
+    --surface: #1c2722;
+    --ink: #eef4ef;
+    --muted: #b5c4bb;
+    --border: #53675a;
+    --accent: #a9e2b8;
+    --accent-ink: #12291c;
+    --focus: #a7caff;
+    --error: #ffb8b2;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--ink);
+  font: 1rem/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+a { color: var(--accent); text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+.skip-link { position: absolute; top: -100px; left: 1rem; padding: .6rem; background: var(--surface); }
+.skip-link:focus { top: 1rem; z-index: 1; }
+.masthead {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 1rem;
+  padding: 1.5rem clamp(1.25rem, 5vw, 5rem);
+  border-bottom: 1px solid var(--border);
+}
+.brand { color: var(--ink); font-size: 1.75rem; font-weight: 800; letter-spacing: -.08em; text-decoration: none; }
+.brand-dot { color: var(--accent); }
+.product-label { color: var(--muted); font-size: .875rem; }
+/* The dividing rule only when the label fits beside the wordmark; at 200% text size on a
+   phone it wraps under it, where a floating bar would be noise. */
+@media (min-width: 20rem) {
+  .product-label { padding-left: 1rem; border-left: 1px solid var(--border); }
+}
+main { max-width: 38rem; margin: clamp(2.25rem, 7vh, 5rem) auto; padding: 0 clamp(16px, 4vw, 20px); overflow-wrap: anywhere; }
+.company-label { font-size: .875rem; font-weight: 650; color: var(--muted); margin-bottom: 1rem; }
+h1 { font-size: clamp(2rem, 6vw, 2.9rem); line-height: 1.14; letter-spacing: -.04em; margin: 0 0 1.25rem; }
+.intro { margin-bottom: 1.75rem; color: var(--muted); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; padding: clamp(16px, 4vw, 32px); }
+.card p:first-child { margin-top: 0; }
+label { display: block; font-size: .9375rem; font-weight: 650; margin-bottom: .5rem; }
+input:not([type="hidden"]) {
+  width: 100%; min-width: 0; min-height: 3rem; padding: .7rem .85rem;
+  font: inherit; background: var(--background); color: var(--ink);
+  border: 1px solid var(--border); border-radius: .5rem;
+}
+button, .button {
+  display: flex; width: 100%; align-items: center; justify-content: center; gap: .75rem;
+  min-height: 3rem; padding: .75rem 1rem; font: inherit; font-weight: 650;
+  border-radius: .5rem; cursor: pointer; text-decoration: none; text-align: center;
+  border: 1px solid var(--accent); overflow-wrap: anywhere;
+}
+.primary { background: var(--accent); color: var(--accent-ink); }
+.secondary { background: var(--surface); color: var(--accent); }
+button:hover, .button:hover { filter: brightness(.93); }
+input + button { margin-top: 1.25rem; }
+.field-help, .caption { color: var(--muted); font-size: .875rem; }
+.field-help { margin: .5rem 0 1.25rem; }
+.caption { text-align: center; margin: 1.25rem 0; }
+.divider { text-align: center; color: var(--muted); font-size: .875rem; margin: 1.5rem 0; }
+.error { color: var(--error); border-left: 3px solid currentColor; padding-left: .8rem; }
+.badge { display: inline-block; color: var(--accent); font-size: .875rem; font-weight: 650; }
+footer {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem 1.5rem;
+  margin: 2rem auto; padding: 0 1.25rem; color: var(--muted); font-size: .8125rem;
+}

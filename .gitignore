@@ -46,6 +46,8 @@ RESUME.md
 .vscode/
 *.log
 .gstack/
+output/playwright/
+.playwright-cli/
 
 # Local-only real badge eval images (licensing + PII — never committed)
 server/eval/real/

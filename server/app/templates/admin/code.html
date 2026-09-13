@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Check your email{% endblock %}
+{% block content %}
+<h1>Check your email.</h1>
+<p class="intro">Enter the six-digit code we sent to your work email. Sign-in expires after 10 minutes.</p>
+<section class="card" aria-label="Verify email code">
+  {% if error %}<p id="code-error" class="error" role="alert">{{ error }}</p>{% endif %}
+  <form action="/admin/auth/email/verify" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="code">Sign-in code</label>
+    <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+           pattern="[0-9]{6}" minlength="6" maxlength="6" required
+           {% if error %}aria-invalid="true" aria-describedby="code-error"{% endif %}>
+    <button class="primary" type="submit">Sign in</button>
+  </form>
+</section>
+<p class="caption"><a href="/admin/auth/sign-in">Start again with another email</a></p>
+{% endblock %}

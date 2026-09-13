@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{% block title %}Management{% endblock %} · scanme</title>
+  <link rel="stylesheet" href="/admin/static/portal.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="masthead">
+    <a class="brand" href="/admin/" aria-label="scanme management home">scanme<span class="brand-dot">.</span></a>
+    <span class="product-label">Management</span>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="company-label">{{ company_name }}</div>
+    {% block content %}{% endblock %}
+  </main>
+  <footer>
+    <span>Event lead capture, together.</span>
+    {% if privacy_url %}<a href="{{ privacy_url }}" rel="noreferrer">Privacy policy</a>{% endif %}
+  </footer>
+</body>
+</html>

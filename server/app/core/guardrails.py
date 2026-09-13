@@ -43,8 +43,12 @@ def production_violations(s: Settings) -> list[str]:
 def check_production_runtime(s: Settings) -> None:
     """Raise if this process must not serve production traffic with its current settings."""
     # A hosted deployment that forgot ENVIRONMENT must not quietly use local defaults.
-    if not (s.is_production or s.environment == "staging" or os.environ.get("RENDER")):
-        return
-    problems = production_violations(s)
+    from app.core.web_sessions import configuration_problems
+
+    problems = configuration_problems(s)
+    if s.is_production or s.environment == "staging" or os.environ.get("RENDER"):
+        problems += production_violations(s)
+        if s.admin_portal_enabled and not s.admin_base_url.startswith("https://"):
+            problems.append("hosted ADMIN_BASE_URL must use HTTPS")
     if problems:
         raise RuntimeError("refusing to start in production:\n  - " + "\n  - ".join(problems))

@@ -14,8 +14,10 @@ os.environ["EMAIL_PROVIDER"] = "memory"
 # The dev compose stack turns the no-code sign-in on; tests must start with it off.
 os.environ["AUTH_DEV_BYPASS"] = "false"
 os.environ["JWT_SECRET"] = "test-secret-test-secret-test-secret-0123"
+os.environ["ADMIN_PORTAL_ENABLED"] = "false"
 
-_TEST_DB = "scanme_test"
+# Override to run two suites side by side against one Postgres (each recreates its database).
+_TEST_DB = os.environ.get("SCANME_TEST_DB", "scanme_test")
 
 
 def _swap_db(url: str, name: str) -> str:
@@ -78,13 +80,23 @@ def setup_database():
 
 _TABLES = (
     "lead_custom_value, lead, event_custom_field, event, "
-    "idempotency_key, extraction_job, capture_image, refresh_token, auth_request, app_user"
+    "idempotency_key, extraction_job, capture_image, refresh_token, auth_request, "
+    "web_session, web_auth_transaction, app_user"
 )
 
 
 @pytest.fixture(autouse=True)
 async def clean_tables():
     yield
+    # The memory email provider is a process-wide singleton. Without this, a code sent in one
+    # test stays readable in the next, so any "no code was sent to this address" assertion
+    # passes or fails on test order rather than on behavior.
+    from app.core.email import get_email_provider
+
+    provider = get_email_provider()
+    if hasattr(provider, "sent"):
+        provider.sent.clear()
+
     # Truncate as the owner/superuser (TRUNCATE isn't a grantable DML the app role holds).
     from sqlalchemy.ext.asyncio import create_async_engine
     from sqlalchemy.pool import NullPool

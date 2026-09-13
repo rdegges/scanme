@@ -38,6 +38,14 @@ class Settings(BaseSettings):
     oidc_client_id: str = ""
     oidc_redirect_uri: str = "scanme://oidc/callback"
 
+    # Browser registration is explicit and never replaces the native client/callback.
+    admin_portal_enabled: bool = False
+    admin_base_url: str = "http://localhost:8000"
+    web_oidc_client_id: str = ""
+    web_oidc_redirect_uri: str = ""
+    web_oidc_client_secret: str = ""
+    web_oidc_token_auth_method: str = "none"  # none | client_secret_basic | client_secret_post
+
     # Local development only: POST /v1/auth/dev signs in any (allowlisted) email with no code
     # and no identity provider. Ignored unless ENVIRONMENT is development or test, and refused
     # outright by the production boot check.
@@ -152,6 +160,10 @@ class Settings(BaseSettings):
     @property
     def oidc_enabled(self) -> bool:
         return bool(self.oidc_issuer.strip() and self.oidc_client_id.strip())
+
+    @property
+    def web_oidc_enabled(self) -> bool:
+        return bool(self.oidc_issuer.strip() and self.web_oidc_client_id.strip())
 
     @property
     def dev_bypass_enabled(self) -> bool:

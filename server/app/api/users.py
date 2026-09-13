@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, require_role
-from app.models import RefreshToken, User
+from app.models import RefreshToken, User, WebSession
 from app.schemas import UserOut, UserPatch
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -88,6 +88,11 @@ async def patch_user(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "the owner cannot be deactivated")
         if body.disabled and target.disabled_at is None:
             target.disabled_at = now()
+            await db.execute(
+                update(WebSession)
+                .where(WebSession.user_id == target.id, WebSession.revoked_at.is_(None))
+                .values(revoked_at=now())
+            )
             # Every device signs out: refresh tokens die with the account.
             await db.execute(
                 update(RefreshToken)

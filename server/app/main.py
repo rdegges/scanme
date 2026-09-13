@@ -4,11 +4,12 @@ from contextlib import asynccontextmanager
 from arq import create_pool
 from arq.connections import RedisSettings
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import auth, events, export, health, leads, me, stats, uploads, users
 from app.config import settings
 from app.core.guardrails import check_production_runtime
+from app.web.app import web
+from app.web.security import ApiOnlyCORS, browser_boundary
 
 # INFO everywhere: locally that includes the console-email OTP; in production the console
 # provider is refused at boot, so no code is ever logged there. Render captures stdout.
@@ -42,6 +43,7 @@ app = FastAPI(
     description="Open-source, single-tenant event lead-capture API.",
     lifespan=lifespan,
 )
+app.middleware("http")(browser_boundary)
 
 
 @app.middleware("http")
@@ -60,10 +62,11 @@ async def prevent_private_response_caching(request: Request, call_next):
 
 # Only mount CORS when origins are explicitly configured. A native bearer-token API needs no
 # browser origins, and shipping allow_origins=["*"] with allow_credentials=True is invalid /
-# unsafe — credentials are enabled solely for the configured origins (B8).
+# unsafe — credentials are enabled solely for the configured origins (B8). It never applies
+# to the cookie-authenticated /admin surface.
 if settings.cors_origins:
     app.add_middleware(
-        CORSMiddleware,
+        ApiOnlyCORS,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
@@ -75,3 +78,5 @@ app.include_router(health.router)
 for r in (auth.router, me.router, users.router, events.router, leads.router, stats.router,
           export.router, uploads.router):
     app.include_router(r, prefix="/v1")
+
+app.mount("/admin", web)
