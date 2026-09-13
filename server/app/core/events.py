@@ -376,15 +376,52 @@ async def duplicate(
 # --- questions (spec FORM-1) --------------------------------------------------------------- #
 
 MAX_LABEL = 120
+MAX_KEY = 80
+MAX_OPTIONS = 50
+MAX_OPTION = 120
+
+# The same table the ScanmeKit checks assert (ios/ScanmeKit/Sources/ScanmeKitChecks/main.swift), so
+# a drift between the two slug rules fails on whichever side changed.
+SLUG_EXAMPLES = (
+    ("Budget (USD)", "budget_usd"),
+    ("Café  Größe?", "cafe_grosse"),
+    ("  Interest --- level  ", "interest_level"),
+    ("東京 booth #2", "booth_2"),
+    ("ﬁne print", "fine_print"),  # case folding expands the ligature on both sides
+    ("x" * 90, "x" * 80),
+)
+
+
+def slug(label: str) -> str:
+    """The iOS `CustomFieldKey.slug` convention: fold diacritics and case (ß -> ss), keep ASCII
+    letters and digits, join words with single underscores, at most 80 characters
+    ("Budget (USD)" -> "budget_usd"). Exports and the leaderboard read this key, so the phone
+    and the portal must derive the same one from the same label."""
+    # NFD, not NFKD: the phone's diacritic folding leaves full-width forms alone (case folding,
+    # on both sides, is what expands ligatures such as "ﬁ").
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFD", label) if not unicodedata.combining(ch)
+    ).casefold()
+    out: list[str] = []
+    pending = False
+    for ch in folded:
+        if ch.isascii() and (ch.isalpha() or ch.isdigit()):
+            if pending and out:
+                out.append("_")
+            pending = False
+            out.append(ch)
+        else:
+            pending = True
+    return "".join(out)[:MAX_KEY]
 
 
 def _clean_label(label: str) -> str:
     """Trim, bound, and refuse control characters (a NUL byte would 500 in Postgres)."""
     text_label = (label or "").strip()
     if any(ch < " " or ch == "\x7f" for ch in text_label):
-        raise EventInvalid("label contains unsupported control characters")
+        raise EventInvalid("The question text cannot contain control characters.")
     if not 1 <= len(text_label) <= MAX_LABEL:
-        raise EventInvalid(f"label must be 1-{MAX_LABEL} characters")
+        raise EventInvalid(f"Enter a question of 1 to {MAX_LABEL} characters.")
     return text_label
 
 
@@ -393,14 +430,20 @@ def _clean_options(options: list[str] | None, *, field_type: str) -> list[str] |
         return None
     cleaned = [str(o).strip() for o in options]
     if any(not o for o in cleaned):
-        raise EventInvalid("options must be non-empty text")
+        raise EventInvalid("Every option needs some text.")
     if any(unicodedata.category(ch) in ("Cc", "Cf") for o in cleaned for ch in o):
-        raise EventInvalid("options cannot contain control characters")
+        raise EventInvalid("Options cannot contain control characters.")
+    if len(cleaned) > MAX_OPTIONS:
+        raise EventInvalid(f"A question can have at most {MAX_OPTIONS} options.")
+    if any(len(o) > MAX_OPTION for o in cleaned):
+        raise EventInvalid(f"Each option must be at most {MAX_OPTION} characters.")
     if len(set(cleaned)) != len(cleaned):
-        raise EventInvalid("options must be distinct")
+        raise EventInvalid("Options must be distinct.")
     if field_type == "multi_select" and any("," in o for o in cleaned):
         # The current iOS multi-select encoding joins selections with commas.
-        raise EventInvalid("multi-select options cannot contain commas")
+        raise EventInvalid(
+            "Multiple-choice options cannot contain commas; the phone joins selections with commas."
+        )
     return cleaned
 
 
@@ -428,12 +471,12 @@ async def add_field(
     their meaning. Returns (field, restored)."""
     event = await lock_event(db, event_id, expected_revision=expected_revision)
     if field_type not in FIELD_TYPES:
-        raise EventInvalid("invalid field_type")
+        raise EventInvalid("Choose a valid answer type.")
     if scope not in FIELD_SCOPES:
-        raise EventInvalid("invalid scope")
+        raise EventInvalid("Choose a valid scope.")
     is_select = field_type in ("single_select", "multi_select")
     if is_select and not options:
-        raise EventInvalid("select fields require options")
+        raise EventInvalid("Choice questions need at least one option.")
     options = _clean_options(options or None, field_type=field_type) if is_select else options
     label = _clean_label(label)
     field = (
@@ -444,21 +487,21 @@ async def add_field(
         )
     ).scalar_one_or_none()
     if field is not None and field.deleted_at is None:
-        raise FieldConflict("a custom field with this key already exists")
+        raise FieldConflict(f"A question with the key {key} already exists.")
     if field is not None and (
         field.field_type != field_type
         or field.scope != scope
         or not {o.strip() for o in field.options or []}.issubset(options or [])
     ):
         raise FieldConflict(
-            "restoring a custom field must keep its type, scope, and existing options; "
-            "use a new key for a different definition"
+            "This wording matches a retired question with a different type, scope, or options; "
+            "use different wording, or restore it from the Retired list."
         )
     if not is_select and options:
         # Options on a text, number, or boolean question would be stored but never shown, and
         # the editor could never change them ("only select questions have options"). Checked
         # after the restore rules so a type change on a retired key reports the real conflict.
-        raise EventInvalid("only select questions have options")
+        raise EventInvalid("Only choice questions have options.")
     if not is_select:
         options = None
     restored = field is not None
@@ -488,6 +531,53 @@ async def add_field(
         + (["options"] if options is not None else []),
     )
     return field, restored
+
+
+def next_sort_order(fields) -> int:
+    """Append after the last question even when phones left gaps in the sort orders."""
+    return max((f.sort_order for f in fields), default=-1) + 1
+
+
+async def restore_field(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    event_id: uuid.UUID,
+    field_id: uuid.UUID,
+    expected_revision: int | None,
+) -> EventCustomField:
+    """Bring a retired question back onto the form, last in the order, with the definition it
+    had (spec FORM-1 "Restore": same UUID, key, type, scope, and options). An active or unknown
+    id is not found."""
+    await lock_event(db, event_id, expected_revision=expected_revision)
+    retired = (
+        await db.execute(
+            select(EventCustomField).where(
+                EventCustomField.id == field_id,
+                EventCustomField.event_id == event_id,
+                EventCustomField.deleted_at.is_not(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if retired is None:
+        raise EventNotFound()
+    field, _ = await add_field(
+        db,
+        actor=actor,
+        request_id=request_id,
+        event_id=event_id,
+        expected_revision=expected_revision,
+        key=retired.key,
+        label=retired.label,
+        field_type=retired.field_type,
+        options=retired.options,
+        required=retired.required,
+        scope=retired.scope,
+        sort_order=next_sort_order(await active_fields(db, event_id)),
+        changed_fields=["deleted_at"],
+    )
+    return field
 
 
 async def retire_field(
@@ -562,18 +652,18 @@ async def update_field(
     new_options: list[str] | None = None
     if options is not None:
         if field.field_type not in ("single_select", "multi_select"):
-            raise EventInvalid("only select questions have options")
+            raise EventInvalid("Only choice questions have options.")
         new_options = _clean_options(options, field_type=field.field_type) or []
         if not new_options:
-            raise EventInvalid("select questions need at least one option")
+            raise EventInvalid("Choice questions need at least one option.")
         old = list(field.options or [])
         # Compare trimmed: a legacy option stored with stray spaces is the same option.
         missing = [o for o in old if o.strip() not in new_options]
         if missing:
             raise EventInvalid(
-                "existing options cannot be removed or renamed (missing: "
+                "Existing options cannot be removed or renamed (missing: "
                 + ", ".join(repr(o) for o in missing)
-                + "); append or reorder only"
+                + "). Add or reorder options only."
             )
     changed: list[str] = []
     if text_label is not None and text_label != field.label:
@@ -615,7 +705,7 @@ async def reorder_fields(
     fields = await active_fields(db, event_id)
     current = {f.id for f in fields}
     if len(field_ids) != len(set(field_ids)) or set(field_ids) != current:
-        raise EventInvalid("field_ids must list every active question exactly once")
+        raise EventInvalid("The new order must list every active question exactly once.")
     by_id = {f.id: f for f in fields}
     changed = False
     for position, fid in enumerate(field_ids):

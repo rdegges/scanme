@@ -42,7 +42,7 @@
     {% for f in fields %}<li><strong>{{ f.label }}</strong> <span class="field-help inline">{{ f.field_type | replace("_", " ") }}{% if f.required %} · required{% endif %}</span></li>{% endfor %}
   </ol>
   {% else %}<p class="field-help">No custom questions. Reps capture the core contact fields, notes, and the hot-lead flag.</p>{% endif %}
-  <p class="field-help">Editing questions in the browser arrives in a later slice; the iPhone app manages them today.</p>
+  <p><a href="/admin/events/{{ event.id }}/questions">Edit questions</a></p>
 </section>
 <section class="card" aria-labelledby="consent-title">
   <h2 id="consent-title" class="card-title">Consent</h2>

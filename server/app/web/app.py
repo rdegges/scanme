@@ -25,7 +25,7 @@ from app.core import web_sessions as sessions
 from app.core.request_id import get_request_id
 from app.database import get_db
 from app.deps import CurrentUser
-from app.models import Event, User
+from app.models import Event, EventCustomField, User
 from app.schemas import EmailStartRequest
 from app.web.views import ASSET_ROOT, clear_cookie, error_page, page, set_cookie
 
@@ -57,6 +57,20 @@ async def http_error(request: Request, exc: StarletteHTTPException):
 @web.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
     return error_page(request, 422)
+
+
+class Refused(Exception):
+    """A rendered refusal (422/409 page) raised out of the request so the transaction rolls
+    back: a handler that *returned* the page would commit whatever the refused operation had
+    already assigned."""
+
+    def __init__(self, response):
+        self.response = response
+
+
+@web.exception_handler(Refused)
+async def refused(request: Request, exc: Refused):
+    return exc.response
 
 
 async def checked_form(request: Request, secret: str) -> dict[str, str]:
@@ -884,6 +898,252 @@ async def event_duplicate(
         )
     await idempotency.finish(db, claimed.receipt_id, 303, {"event_id": str(event.id)})
     return RedirectResponse(f"/admin/events/{event.id}?saved=1", status_code=303)
+
+
+# --- Questions (spec FORM-1/FORM-2) --------------------------------------------------------- #
+
+_FIELD_TYPES = (
+    ("text", "Text"),
+    ("number", "Number"),
+    ("single_select", "Single choice"),
+    ("multi_select", "Multiple choice"),
+    ("boolean", "Yes / no"),
+)
+
+
+def _options_from_form(raw: str) -> list[str]:
+    return [line.strip() for line in raw.replace("\r", "").split("\n") if line.strip()]
+
+
+
+async def _questions_page(
+    request: Request,
+    db: AsyncSession,
+    user: User,
+    event: Event,
+    *,
+    status_code: int = 200,
+    error: str | None = None,
+    conflict: bool = False,
+    saved: bool = False,
+    draft: dict | None = None,
+    row_draft: dict | None = None,
+    restored: EventCustomField | None = None,
+):
+    everything = (
+        await db.execute(
+            select(EventCustomField)
+            .where(EventCustomField.event_id == event.id)
+            .order_by(EventCustomField.sort_order.asc(), EventCustomField.key.asc())
+        )
+    ).scalars().all()
+    active = [f for f in everything if f.deleted_at is None and f.scope == "lead"]
+    retired = [f for f in everything if f.deleted_at is not None and f.scope == "lead"]
+    return page(
+        request,
+        "event_questions.html",
+        status_code=status_code,
+        user=user,
+        event=event,
+        active=active,
+        retired=retired,
+        field_types=_FIELD_TYPES,
+        csrf_token=sessions.csrf_token(session_secret(request)),
+        error=error,
+        conflict=conflict,
+        saved=saved,
+        draft=draft or {"label": "", "field_type": "text", "options": "", "required": False},
+        row_draft=row_draft,
+        restored=restored,
+        # Only the form holding the refused entries is armed: the Add form after a refused add,
+        # the edited row after a refused edit (the template checks row_draft per row).
+        add_dirty=draft is not None,
+    )
+
+
+@web.get("/events/{event_id}/questions")
+async def event_questions(
+    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    restored = None
+    try:
+        restored_id = uuid.UUID(request.query_params.get("restored", ""))
+    except ValueError:
+        restored_id = None
+    if restored_id is not None:
+        restored = (
+            await db.execute(
+                select(EventCustomField).where(
+                    EventCustomField.id == restored_id, EventCustomField.event_id == event.id
+                )
+            )
+        ).scalar_one_or_none()
+    return await _questions_page(
+        request,
+        db,
+        user,
+        event,
+        saved=request.query_params.get("saved") == str(event.configuration_revision),
+        restored=restored,
+    )
+
+
+@web.post("/events/{event_id}/questions")
+async def event_questions_save(
+    event_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    try:
+        expected = int(data.get("expected_revision", ""))
+    except ValueError as exc:
+        raise HTTPException(400) from exc
+    action = data.get("action", "")
+    actor = CurrentUser(id=user.id, role=user.role)
+    field_id: uuid.UUID | None = None
+    if data.get("field_id"):
+        try:
+            field_id = uuid.UUID(data["field_id"])
+        except ValueError as exc:
+            raise HTTPException(422) from exc
+    typed = {
+        "label": data.get("label", ""),
+        "field_type": data.get("field_type", "text"),
+        "options": data.get("options", ""),
+        "required": data.get("required") == "on",
+    }
+    # A refused add re-fills the Add form; a refused edit re-fills its own row, never the other.
+    draft = typed if action == "add" else None
+    row_draft = {**typed, "field_id": str(field_id)} if action == "edit" and field_id else None
+    restored_id: uuid.UUID | None = None
+    try:
+        # Staleness first, for every action: a stale form's "Move up" on a question a colleague
+        # retired, or on one that is now first, is a conflict to show, not a 404 or a "Saved".
+        await configuration.lock_event(db, event.id, expected_revision=expected)
+        if action == "add":
+            label = typed["label"].strip()
+            key = configuration.slug(label)
+            if not key:
+                # The phone applies the same rule (CustomFieldKey.slug) before it lets a rep add
+                # a question, so the two sides agree on what can be a column name.
+                raise configuration.EventInvalid(
+                    "Enter a question with at least one Latin letter or digit; the export "
+                    "column name is derived from it."
+                )
+            fields = await configuration.active_fields(db, event.id)
+            is_select = typed["field_type"] in ("single_select", "multi_select")
+            field, was_restored = await configuration.add_field(
+                db,
+                actor=actor,
+                request_id=request_id,
+                event_id=event.id,
+                expected_revision=expected,
+                key=key,
+                label=label,
+                field_type=typed["field_type"],
+                # The textarea is always on the form; only choice questions have options.
+                options=(_options_from_form(typed["options"]) or None) if is_select else None,
+                required=typed["required"],
+                scope="lead",
+                sort_order=configuration.next_sort_order(fields),
+            )
+            if was_restored:
+                restored_id = field.id
+        elif action == "edit" and field_id is not None:
+            await configuration.update_field(
+                db,
+                actor=actor,
+                request_id=request_id,
+                event_id=event.id,
+                field_id=field_id,
+                expected_revision=expected,
+                label=data.get("label"),
+                required=data.get("required") == "on",
+                options=_options_from_form(data["options"]) if "options" in data else None,
+            )
+        elif action in ("move_up", "move_down") and field_id is not None:
+            order = [f.id for f in await configuration.active_fields(db, event.id)]
+            i = order.index(field_id) if field_id in order else -1
+            j = i - 1 if action == "move_up" else i + 1
+            if i < 0:
+                raise HTTPException(404)
+            if 0 <= j < len(order):
+                order[i], order[j] = order[j], order[i]
+                await configuration.reorder_fields(
+                    db,
+                    actor=actor,
+                    request_id=request_id,
+                    event_id=event.id,
+                    expected_revision=expected,
+                    field_ids=order,
+                )
+            else:
+                # Already first or last (the button is disabled, but a form can be replayed):
+                # nothing changed, so no "Saved" flash either.
+                return RedirectResponse(f"/admin/events/{event.id}/questions", status_code=303)
+        elif action == "retire" and field_id is not None:
+            await configuration.retire_field(
+                db,
+                actor=actor,
+                request_id=request_id,
+                event_id=event.id,
+                field_id=field_id,
+                expected_revision=expected,
+            )
+        elif action == "restore" and field_id is not None:
+            await configuration.restore_field(
+                db,
+                actor=actor,
+                request_id=request_id,
+                event_id=event.id,
+                field_id=field_id,
+                expected_revision=expected,
+            )
+        else:
+            raise HTTPException(422)
+    except configuration.EventChanged:
+        current = await _event_or_404(db, event_id)
+        raise Refused(
+            await _questions_page(
+                request,
+                db,
+                user,
+                current,
+                status_code=409,
+                conflict=True,
+                draft=draft,
+                row_draft=row_draft,
+            )
+        ) from None
+    except configuration.EventNotFound as exc:
+        raise HTTPException(404) from exc
+    except (configuration.EventInvalid, configuration.FieldConflict) as exc:
+        raise Refused(
+            await _questions_page(
+                request,
+                db,
+                user,
+                event,
+                status_code=422 if isinstance(exc, configuration.EventInvalid) else 409,
+                error=str(exc),
+                draft=draft,
+                row_draft=row_draft,
+            )
+        ) from None
+    updated = await _event_or_404(db, event_id)
+    saved_query = f"?saved={updated.configuration_revision}"
+    if restored_id is not None:
+        saved_query += f"&restored={restored_id}"
+    return RedirectResponse(f"/admin/events/{event.id}/questions{saved_query}", status_code=303)
 
 
 # --- Team (spec USER-1/USER-2) ------------------------------------------------------------- #

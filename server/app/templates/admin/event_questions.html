@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}Questions{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › Questions</nav>
+<h1>Questions</h1>
+<p class="intro">The booth questions reps answer for each lead, in the order the phone shows them. Core contact fields, notes, and the hot-lead flag are always there. Phones pick up changes on their next refresh; a form already open on a phone keeps the questions it started with.</p>
+{% if saved %}<p class="status" role="status">Saved. Revision {{ event.configuration_revision }}.{% if restored %} “{{ restored.label }}” had been retired under the same key <code>{{ restored.key }}</code>, so it was restored with its earlier answers instead of created again.{% endif %}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if conflict %}
+<section class="conflict" role="alert" aria-labelledby="conflict-title">
+  <h2 id="conflict-title">Someone else changed this event first.</h2>
+  <p>Nothing was saved. The list below shows the current questions (revision {{ event.configuration_revision }}); apply your change again if it still makes sense.</p>
+</section>
+{% endif %}
+<div class="two-col">
+<div>
+<section class="card" aria-labelledby="active-title">
+  <h2 id="active-title" class="card-title">Active questions</h2>
+  {% if active %}
+  <ol class="question-editor">
+  {% for f in active %}
+    {% set d = row_draft if row_draft and row_draft.field_id == (f.id | string) else none %}
+    <li class="question-row">
+      <form action="/admin/events/{{ event.id }}/questions" method="post" class="question-edit" data-warn-unsaved="{{ 'dirty' if d else '' }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="expected_revision" value="{{ event.configuration_revision }}">
+        <input type="hidden" name="field_id" value="{{ f.id }}">
+        <input type="hidden" name="action" value="edit">
+        <div class="field">
+          <label for="label-{{ f.id }}">Label <span class="field-help inline">{{ f.key }} · {{ f.field_type | replace("_", " ") }}</span></label>
+          <input id="label-{{ f.id }}" name="label" type="text" maxlength="120" required value="{{ d.label if d else f.label }}">
+        </div>
+        {% if f.field_type in ("single_select", "multi_select") %}
+        <div class="field">
+          <label for="options-{{ f.id }}">Options <span class="field-help inline">one per line; add or reorder, never remove</span></label>
+          <textarea id="options-{{ f.id }}" name="options" rows="{{ ((f.options or []) | length) + 1 }}">{{ d.options if d else (f.options or []) | join("\n") }}</textarea>
+        </div>
+        {% endif %}
+        <div class="field checkbox">
+          <input id="required-{{ f.id }}" name="required" type="checkbox" {% if (d.required if d else f.required) %}checked{% endif %}>
+          <label for="required-{{ f.id }}">Required</label>
+        </div>
+        <div class="actions">
+          <button class="secondary small" type="submit">Save</button>
+          <a class="secondary small button-link" href="/admin/events/{{ event.id }}/questions">Cancel</a>
+        </div>
+      </form>
+      <div class="question-controls">
+        <form action="/admin/events/{{ event.id }}/questions" method="post" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ event.configuration_revision }}"><input type="hidden" name="field_id" value="{{ f.id }}">
+          <button class="secondary small" type="submit" name="action" value="move_up" {% if loop.first %}disabled{% endif %} aria-label="Move {{ f.label }} up">Move up</button>
+          <button class="secondary small" type="submit" name="action" value="move_down" {% if loop.last %}disabled{% endif %} aria-label="Move {{ f.label }} down">Move down</button>
+          <button class="danger small" type="submit" name="action" value="retire" aria-label="Retire {{ f.label }}">Retire</button>
+        </form>
+      </div>
+    </li>
+  {% endfor %}
+  </ol>
+  {% else %}<p class="field-help">No custom questions yet.</p>{% endif %}
+</section>
+
+<form class="card" action="/admin/events/{{ event.id }}/questions" method="post" aria-labelledby="add-title" data-warn-unsaved="{{ 'dirty' if add_dirty else '' }}">
+  <h2 id="add-title" class="card-title">Add a question</h2>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_revision" value="{{ event.configuration_revision }}">
+  <input type="hidden" name="action" value="add">
+  <div class="field">
+    <label for="new-label">Question</label>
+    <input id="new-label" name="label" type="text" maxlength="120" required value="{{ draft.label }}" aria-describedby="key-help">
+    <p id="key-help" class="field-help">The export column is derived from the question, e.g. “Budget (USD)” → <code>budget_usd</code>, and never changes afterwards.</p>
+  </div>
+  <div class="field">
+    <label for="new-type">Answer type</label>
+    <select id="new-type" name="field_type">
+      {% for value, name in field_types %}<option value="{{ value }}" {% if draft.field_type == value %}selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="new-options">Options <span class="field-help inline">for choice questions, one per line; ignored for other types</span></label>
+    <textarea id="new-options" name="options" rows="3">{{ draft.options }}</textarea>
+  </div>
+  <div class="field checkbox">
+    <input id="new-required" name="required" type="checkbox" {% if draft.required %}checked{% endif %}>
+    <label for="new-required">Required</label>
+  </div>
+  <div class="actions">
+    <button class="primary" type="submit">Add question</button>
+    <a class="secondary button-link" href="/admin/events/{{ event.id }}">Cancel</a>
+  </div>
+</form>
+
+{% if retired %}
+<section class="card" aria-labelledby="retired-title">
+  <h2 id="retired-title" class="card-title">Retired</h2>
+  <p class="field-help">Retired questions stay out of the form; their existing answers remain in lead details and exports under the same column. Restoring keeps the same key, type, and options.</p>
+  <ul class="question-editor">
+  {% for f in retired %}
+    <li class="question-row retired">
+      <span class="person-name">{{ f.label }}</span> <span class="field-help inline">{{ f.key }} · {{ f.field_type | replace("_", " ") }}</span>
+      <form action="/admin/events/{{ event.id }}/questions" method="post" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expected_revision" value="{{ event.configuration_revision }}"><input type="hidden" name="field_id" value="{{ f.id }}">
+        <button class="secondary small" type="submit" name="action" value="restore">Restore</button>
+      </form>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+</div>
+
+<aside class="card preview" aria-labelledby="preview-title">
+  <h2 id="preview-title" class="card-title">Preview <span class="badge">Not a live iPhone</span></h2>
+  <p class="field-help">How the questions appear on the capture form, after the contact fields.</p>
+  <ol class="preview-form">
+  {% for f in active %}
+    <li>
+      <span class="preview-label">{{ f.label }}{% if f.required %} <span class="required-mark" aria-label="required">*</span>{% endif %}</span>
+      {% if f.field_type == "text" %}<span class="preview-control">Text</span>
+      {% elif f.field_type == "number" %}<span class="preview-control">Number</span>
+      {% elif f.field_type == "boolean" %}<span class="preview-control">Yes / No</span>
+      {% else %}<span class="preview-control">{{ "Pick one" if f.field_type == "single_select" else "Pick any" }}: {{ (f.options or []) | join(", ") }}</span>{% endif %}
+    </li>
+  {% else %}
+    <li class="field-help">No custom questions.</li>
+  {% endfor %}
+  </ol>
+</aside>
+</div>
+<script src="/admin/static/forms.js" defer></script>
+{% endblock %}

@@ -739,4 +739,35 @@ do {
     }
 } catch { c.ok(false, "CompanyOut compatibility threw: \(error)") }
 
+// MARK: - Event questions from a newer server (PR 8/9): retired marker and cache round trip
+do {
+    let dec = JSONDecoder(); dec.keyDecodingStrategy = .convertFromSnakeCase
+    // The admin listing adds `deleted_at`; the capture form's payload carries it as null. Old
+    // and new builds must decode both, and the cached copy must round-trip unchanged.
+    let json = #"{"id":"00000000-0000-0000-0000-00000000000a","name":"E","timezone":"UTC","starts_at":"2027-05-03","ends_at":null,"# +
+        #""location":null,"status":"active","consent_basis":"legitimate_interest","notice_version":"v1","# +
+        #""created_by":"00000000-0000-0000-0000-0000000000aa","created_at":"2026-09-11T10:00:00+00:00","# +
+        #""leaderboard_enabled":true,"configuration_revision":7,"custom_fields":["# +
+        #"{"id":"00000000-0000-0000-0000-000000000001","key":"budget_usd","label":"Budget (USD)","field_type":"number","options":null,"required":true,"scope":"lead","sort_order":0,"deleted_at":null},"# +
+        #"{"id":"00000000-0000-0000-0000-000000000002","key":"interest","label":"Interest","field_type":"single_select","options":["Pricing","Platform"],"required":false,"scope":"lead","sort_order":1}]}"#
+    let detail = try dec.decode(EventDetail.self, from: Data(json.utf8))
+    c.eq(detail.customFields.map { $0.key }, ["budget_usd", "interest"], "questions decode in server order with or without deleted_at")
+    c.eq(detail.customFields[1].options, ["Pricing", "Platform"], "option order is preserved exactly")
+    let copy = try JSONDecoder().decode(EventDetail.self, from: try JSONEncoder().encode(detail))
+    c.eq(copy.customFields, detail.customFields, "the offline event cache keeps the question definitions byte-exact")
+    // The same table as `SLUG_EXAMPLES` in server/app/core/events.py: both sides assert it, so a
+    // drift in either slug rule fails on the side that changed.
+    let slugExamples: [(String, String)] = [
+        ("Budget (USD)", "budget_usd"),
+        ("Café  Größe?", "cafe_grosse"),
+        ("  Interest --- level  ", "interest_level"),
+        ("東京 booth #2", "booth_2"),
+        ("\u{FB01}ne print", "fine_print"),
+        (String(repeating: "x", count: 90), String(repeating: "x", count: 80)),
+    ]
+    for (label, expected) in slugExamples {
+        c.eq(CustomFieldKey.slug(label), expected, "the phone and the portal derive the same key for \(label.prefix(20))")
+    }
+} catch { c.ok(false, "EventDetail questions threw: \(error)") }
+
 c.summary()

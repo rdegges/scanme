@@ -367,7 +367,7 @@ async def test_creation_enforces_the_same_option_rules_as_the_editor(client):
     r = await client.patch(
         f"/v1/events/{ev}/custom-fields/{text_field['id']}", json={"options": ["x"]}, headers=o
     )
-    assert r.status_code == 422 and "only select questions" in r.json()["detail"]
+    assert r.status_code == 422 and "Only choice questions" in r.json()["detail"]
 
 
 async def test_a_retired_question_is_restored_before_it_is_edited(client):
@@ -924,7 +924,7 @@ async def test_options_belong_to_select_questions_only(client):
             },
             headers=o,
         )
-        assert r.status_code == 422 and "only select questions" in r.json()["detail"], r.text
+        assert r.status_code == 422 and "Only choice questions" in r.json()["detail"], r.text
     # An empty list is the same as no options for a non-select question.
     r = await client.post(
         f"/v1/events/{ev}/custom-fields",
@@ -932,3 +932,44 @@ async def test_options_belong_to_select_questions_only(client):
         headers=o,
     )
     assert r.status_code == 201 and r.json()["options"] is None, r.text
+
+
+async def test_restore_field_needs_a_retired_id(client):
+    """`restore_field` is the one restore operation both transports use: an active id or an
+    unknown id is not found, and a restore lands after the highest sort order."""
+    from app.core import events as configuration
+    from app.database import SessionLocal
+    from app.deps import CurrentUser
+
+    o, _, ev = await _setup(client)
+    a = await _field(client, o, ev, "a", sort_order=10)
+    b = await _field(client, o, ev, "b", sort_order=20)
+    owner_id = next(
+        u["id"] for u in (await client.get("/v1/users", headers=o)).json() if u["role"] == "owner"
+    )
+    actor = CurrentUser(id=uuid.UUID(owner_id), role="owner")
+    gone = await client.delete(f"/v1/events/{ev}/custom-fields/{a['id']}", headers=o)
+    assert gone.status_code == 204
+    async with SessionLocal() as db, db.begin():
+        for bad in (uuid.UUID(b["id"]), uuid.uuid4()):
+            with pytest.raises(configuration.EventNotFound):
+                await configuration.restore_field(
+                    db,
+                    actor=actor,
+                    request_id="t",
+                    event_id=uuid.UUID(ev),
+                    field_id=bad,
+                    expected_revision=None,
+                )
+        restored = await configuration.restore_field(
+            db,
+            actor=actor,
+            request_id="t",
+            event_id=uuid.UUID(ev),
+            field_id=uuid.UUID(a["id"]),
+            expected_revision=None,
+        )
+        assert restored.id == uuid.UUID(a["id"]) and restored.deleted_at is None
+        assert restored.sort_order == 21
+    detail = (await client.get(f"/v1/events/{ev}", headers=o)).json()
+    assert [f["key"] for f in detail["custom_fields"]] == ["b", "a"]

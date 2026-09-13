@@ -343,3 +343,16 @@ async def test_create_and_restore_obey_the_same_option_and_label_rules(client):
         f"/v1/events/{ev}/custom-fields/{f['id']}", json={"options": ["B", "C"]}, headers=o
     )
     assert r.status_code == 422 and "'A'" in r.json()["detail"]
+
+
+def test_slug_matches_the_phone_rule():
+    """`SLUG_EXAMPLES` is the same table the ScanmeKit checks assert against `CustomFieldKey.slug`,
+    so the portal and the phone derive one key from one label (spec FORM-1 "mobile-compatible
+    slug convention"). Export columns and the leaderboard read this key."""
+    from app.core.events import MAX_KEY, SLUG_EXAMPLES, slug
+
+    for label, expected in SLUG_EXAMPLES:
+        assert slug(label) == expected, label
+    assert slug("２ wide ① one") == "wide_one"  # full-width and circled forms are separators
+    assert slug("---") == "" and slug("") == ""
+    assert len(slug("word " * 40)) == MAX_KEY

@@ -69,6 +69,7 @@ button, .button {
 .primary { background: var(--accent); color: var(--accent-ink); }
 .secondary { background: var(--surface); color: var(--accent); }
 button:hover, .button:hover { filter: brightness(.93); }
+button:disabled, .button:disabled { opacity: .45; cursor: not-allowed; filter: none; }
 input + button { margin-top: 1.25rem; }
 .field-help, .caption { color: var(--muted); font-size: .875rem; }
 .field-help { margin: .5rem 0 1.25rem; }
@@ -169,3 +170,20 @@ textarea { width: 100%; box-sizing: border-box; font: inherit; padding: .7rem .8
 .stat-grid dd { margin: 0; font-size: 1.6rem; font-weight: 700; }
 .question-list { padding-left: 1.25rem; }
 .question-list li { margin: .35rem 0; }
+
+/* --- Questions page --- */
+.two-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+@media (min-width: 60rem) { .two-col { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); } }
+.question-editor { list-style: none; padding: 0; margin: 0; }
+.question-row { padding: 1rem 0; border-bottom: 1px solid var(--border); }
+.question-row:last-child { border-bottom: 0; }
+.question-row.retired { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+.question-edit .field { margin-bottom: .75rem; }
+.question-controls { margin-top: .5rem; }
+.preview { position: sticky; top: 1rem; }
+.preview-form { list-style: none; padding: 0; margin: 0; }
+.preview-form li { padding: .6rem .75rem; margin-bottom: .5rem; border: 1px dashed var(--border); border-radius: .5rem; }
+.preview-label { display: block; font-weight: 650; }
+.preview-control { display: block; color: var(--muted); font-size: .9rem; }
+.required-mark { color: var(--error); }
+code { font-size: .9em; }
