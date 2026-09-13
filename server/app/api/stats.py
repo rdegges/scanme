@@ -24,7 +24,7 @@ async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
 async def event_stats(
     event_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     event = await _get_event(db, event_id)
     return await stats.event_stats(db, event, stats.weights_from_settings())
@@ -34,7 +34,7 @@ async def event_stats(
 async def my_stats(
     event_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     event = await _get_event(db, event_id)
     return await stats.personal_stats(db, event, user.id)
@@ -44,7 +44,7 @@ async def my_stats(
 async def leaderboard(
     event_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     event = await _get_event(db, event_id)
     return await stats.leaderboard(db, event, stats.weights_from_settings(), caller_id=user.id)

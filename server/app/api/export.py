@@ -26,7 +26,7 @@ async def export_leads(
     event_id: uuid.UUID,
     fmt: str = Query(default="csv", alias="format"),
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Export an event's leads (BUILD_PLAN §19/§20). `format=csv` → Marketo-template CSV

@@ -49,7 +49,7 @@ def _calendar_day(value: date | datetime | None, timezone: str) -> date | None:
 async def list_events(
     status_filter: Literal["active", "archived"] | None = Query(default=None, alias="status"),
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """All events, newest first. `?status=active` (the booth list) or `?status=archived` (Past)."""
     q = select(Event).order_by(Event.starts_at.desc())
@@ -62,7 +62,7 @@ async def list_events(
 async def create_event(
     body: EventCreate,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     _check_timezone(body.timezone)
@@ -103,7 +103,7 @@ async def create_event(
 async def get_event(
     event_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     event = await _get_event(db, event_id)
     fields = (
@@ -127,7 +127,7 @@ async def patch_event(
     event_id: uuid.UUID,
     body: EventPatch,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     event = await _get_event(db, event_id)
@@ -163,7 +163,7 @@ async def delete_custom_field(
     event_id: uuid.UUID,
     field_id: uuid.UUID,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Soft delete: existing lead values keep their history and the export keeps its column;
@@ -196,7 +196,7 @@ async def delete_custom_field(
 async def list_custom_fields(
     event_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await _get_event(db, event_id)
     rows = (
@@ -210,7 +210,9 @@ async def list_custom_fields(
         .scalars()
         .all()
     )
-    return list(rows)
+    # Build the response inside the handler like every other route: with function-scoped
+    # sessions the rows are detached by the time FastAPI would serialize them itself.
+    return [CustomFieldOut.model_validate(r) for r in rows]
 
 
 @router.post(
@@ -220,7 +222,7 @@ async def add_custom_field(
     event_id: uuid.UUID,
     body: CustomFieldCreate,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     await _get_event(db, event_id)

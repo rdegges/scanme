@@ -13,7 +13,7 @@ router = APIRouter(prefix="/uploads", tags=["uploads"])
 async def create_upload(
     body: UploadRequest,
     user: CurrentUser = Depends(get_current_user),
-    _db=Depends(get_db),
+    _db=Depends(get_db, scope="function"),
 ):
     """Return a presigned PUT URL; the client uploads bytes directly, then references
     `object_key` on the lead. The key is minted

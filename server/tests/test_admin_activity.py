@@ -317,8 +317,8 @@ async def test_activity_insert_failure_rolls_back_the_mutation(quiet_client):
 
 async def test_commit_failure_after_recording_drops_both(quiet_client):
     """A commit that fails after the activity row was flushed loses the row *and* the change
-    together. (The status code is not the signal here: the native transport's request
-    transaction commits after the response is sent, unlike the browser transport.)"""
+    together, and the client is told so: the request transaction commits before the response
+    is sent, so a commit-time failure is a 500, never a 200 for a change that did not happen."""
     owner, ev = await _owner_and_event(quiet_client)
     tok = auth(owner["access_token"])
 
@@ -330,7 +330,8 @@ async def test_commit_failure_after_recording_drops_both(quiet_client):
         r = await quiet_client.patch(f"/v1/events/{ev['id']}", json={"name": "lost"}, headers=tok)
     finally:
         event.remove(Session, "before_commit", fail_commit)
-    assert "PRIVATE" not in r.text
+    assert r.status_code == 500 and "PRIVATE" not in r.text
+    assert r.headers["cache-control"] == "no-store" and len(r.headers["x-request-id"]) == 32
     async with SessionLocal() as db:
         assert await _event_name(db, ev["id"]) == ev["name"]
     assert [r.action for r in await _rows()] == ["event.created"]

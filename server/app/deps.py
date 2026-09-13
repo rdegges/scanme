@@ -25,7 +25,7 @@ class CurrentUser:
 
 async def get_current_user(
     creds: HTTPAuthorizationCredentials = Depends(bearer),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> CurrentUser:
     """Identity from the token, authority from the database: one primary-key lookup per
     request so a role change or a deactivation applies to the very next call."""

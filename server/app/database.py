@@ -1,4 +1,5 @@
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -19,13 +20,34 @@ engine = create_async_engine(settings.sqlalchemy_url, **_engine_kwargs)
 
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
+logger = logging.getLogger(__name__)
+
+
+def after_commit(session: AsyncSession, hook: Callable[[], Awaitable[None]]) -> None:
+    """Run `hook` only after this request's transaction has committed (see get_db).
+
+    For work that must not observe or advertise uncommitted state — enqueueing a job whose
+    row this transaction creates. Hooks never fail the request: the row is the durable record
+    and a worker sweep picks up anything a hook could not hand off."""
+    session.info.setdefault("after_commit", []).append(hook)
+
 
 async def get_db() -> AsyncIterator[AsyncSession]:
     """The single request session factory.
 
     One request = one transaction: committed on success, rolled back on error.
     Handlers never commit/rollback themselves.
+
+    Always depend on it with ``scope="function"`` so the commit runs after the handler returns
+    and BEFORE the response is sent. With FastAPI's default dependency scope the commit would run
+    after the response, and a commit-time failure would answer 200 for a change that was rolled
+    back — a phone would then believe a queued edit had synced.
     """
     async with SessionLocal() as session:
         async with session.begin():
             yield session
+        for hook in session.info.pop("after_commit", []):
+            try:
+                await hook()
+            except Exception:  # noqa: BLE001 — logged; the committed row is the durable record
+                logger.warning("post-commit hook %s failed", getattr(hook, "__name__", hook))

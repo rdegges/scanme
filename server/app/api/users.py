@@ -27,7 +27,7 @@ _ADMINS = ("admin", "owner")
 @router.get("", response_model=list[UserOut])
 async def list_users(
     user: CurrentUser = Depends(require_role(*_ADMINS)),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     rows = (await db.execute(select(User).order_by(User.created_at))).scalars().all()
     return [UserOut.model_validate(u) for u in rows]
@@ -38,7 +38,7 @@ async def patch_user(
     user_id: uuid.UUID,
     body: UserPatch,
     actor: CurrentUser = Depends(require_role(*_ADMINS)),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     # One activity row per effect (a single PATCH may both promote and deactivate); written

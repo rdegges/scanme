@@ -12,7 +12,10 @@ router = APIRouter(tags=["me"])
 
 
 @router.get("/me", response_model=MeResponse)
-async def me(user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def me(
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
     """The current user + their role + the company name (single-tenant: one org per deploy)."""
     u = (await db.execute(select(User).where(User.id == user.id))).scalar_one_or_none()
     if u is None:

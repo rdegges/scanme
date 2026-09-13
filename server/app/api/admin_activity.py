@@ -16,7 +16,7 @@ async def list_admin_activity(
     limit: int = Query(default=50, ge=1, le=100),
     cursor: str | None = Query(default=None, max_length=256),
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     try:
         rows, next_cursor = await activity.list_activity(db, limit=limit, cursor=cursor)

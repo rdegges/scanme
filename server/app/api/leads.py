@@ -19,7 +19,7 @@ from app.core.lead_views import lead_out, lead_outs
 from app.core.qualifiers import missing_required
 from app.core.request_id import get_request_id
 from app.core.security import now
-from app.database import get_db
+from app.database import after_commit, get_db
 from app.deps import CurrentUser, get_current_user
 from app.models import Event, EventCustomField, ExtractionJob, Lead, LeadCustomValue, SyncReceipt
 from app.schemas import (
@@ -38,25 +38,31 @@ router = APIRouter(tags=["leads"])
 _ADMINS = ("admin", "owner")
 
 
-async def _enqueue_extraction(request: Request, enqueue: dict | None) -> None:
-    """Best-effort enqueue of the vision-extraction job. The ExtractionJob row is the durable
-    record; if the ARQ pool is absent (tests) or Redis is down, the row stays 'queued' and the
-    worker's periodic sweep (app.worker.sweep_stuck_jobs) enqueues it later."""
+def _enqueue_extraction(db: AsyncSession, request: Request, enqueue: dict | None) -> None:
+    """Best-effort enqueue of the vision-extraction job, after the request commits: a worker
+    must never be told about a job row that is still uncommitted (it would spin on Retry) or
+    that a failed commit is about to discard. The ExtractionJob row is the durable record; if
+    the ARQ pool is absent (tests) or Redis is down, the row stays 'queued' and the worker's
+    periodic sweep (app.worker.sweep_stuck_jobs) enqueues it later."""
     if enqueue is None:
         return
     pool = getattr(request.app.state, "arq_pool", None)
     if pool is None:
         return
-    try:
-        await pool.enqueue_job(
-            "extract_vision",
-            job_id=enqueue["job_id"],
-            lead_id=enqueue["lead_id"],
-            object_key=enqueue["object_key"],
-            _job_id=arq_job_id(enqueue["job_id"]),
-        )
-    except Exception:  # noqa: BLE001 — the job row remains for the worker sweep
-        logger.warning("failed to enqueue extraction job %s", enqueue.get("job_id"))
+
+    async def send() -> None:
+        try:
+            await pool.enqueue_job(
+                "extract_vision",
+                job_id=enqueue["job_id"],
+                lead_id=enqueue["lead_id"],
+                object_key=enqueue["object_key"],
+                _job_id=arq_job_id(enqueue["job_id"]),
+            )
+        except Exception:  # noqa: BLE001 — the job row remains for the worker sweep
+            logger.warning("failed to enqueue extraction job %s", enqueue.get("job_id"))
+
+    after_commit(db, send)
 
 
 def _scorable(email, first_name, last_name, full_name_raw, company) -> bool:
@@ -334,7 +340,7 @@ async def ingest(
     request: Request,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     if not idempotency_key:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Idempotency-Key header required")
@@ -344,7 +350,7 @@ async def ingest(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Idempotency-Key must be a UUID") from exc
     event = await _get_event(db, event_id)
     status_code, out, enqueue = await ingest_lead(db, event, user, body, key)
-    await _enqueue_extraction(request, enqueue)
+    _enqueue_extraction(db, request, enqueue)
     return JSONResponse(status_code=status_code, content=out)
 
 
@@ -354,14 +360,14 @@ async def ingest_batch(
     items: list[LeadCreate],
     request: Request,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     event = await _get_event(db, event_id)
     results = []
     for item in items:
         # client_uuid is the per-item idempotency key for an offline flush (§18).
         status_code, out, enqueue = await ingest_lead(db, event, user, item, item.client_uuid)
-        await _enqueue_extraction(request, enqueue)
+        _enqueue_extraction(db, request, enqueue)
         results.append({"status": status_code, "lead": out})
     return {"results": results}
 
@@ -371,7 +377,7 @@ async def list_leads(
     event_id: uuid.UUID,
     needs_review: bool | None = None,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await _get_event(db, event_id)
     q = select(Lead).where(Lead.event_id == event_id)
@@ -409,7 +415,7 @@ async def _load_lead_for_delete(db: AsyncSession, lead_id: uuid.UUID, user: Curr
 async def get_lead(
     lead_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     return await lead_out(db, await _load_lead(db, lead_id))
 
@@ -418,7 +424,7 @@ async def get_lead(
 async def get_lead_image(
     lead_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """The original, behind the same active-account checks as the shared lead record.
 
@@ -449,7 +455,7 @@ async def get_lead_image(
 async def get_extraction_status(
     lead_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Poll the lead's extraction status — the lead's own state/confidence plus the latest
     ExtractionJob's progress (clients poll this after capture until it leaves 'pending')."""
@@ -486,7 +492,7 @@ async def patch_lead(
     lead_id: uuid.UUID,
     body: LeadPatch,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     lead = await _load_lead(db, lead_id, for_update=True)
@@ -582,7 +588,7 @@ async def patch_lead(
 async def delete_lead(
     lead_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     lead = await _load_lead_for_delete(db, lead_id, user)
