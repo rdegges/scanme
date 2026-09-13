@@ -72,7 +72,7 @@ async def seed() -> None:
             print(f"seed: an active event already exists ({existing.name!r}); leaving it.")
             return
 
-        starts = datetime.now(UTC) + timedelta(days=1)
+        starts = datetime.now(UTC).date() + timedelta(days=1)
         event = Event(
             name=SEED_EVENT_NAME,
             timezone="America/Los_Angeles",

@@ -28,6 +28,7 @@ final class LeadRecord {
     // uploaded out-of-band; `extractionStateRaw` tracks the async Claude extraction.
     var imageLocalPath: String?
     var imageObjectKey: String?
+    var hasCaptureImage: Bool = false
     var extractionStateRaw: String?
     // QR/barcode fast-path (Wave 2): the raw scanned payload + detected symbology, preserved even
     // when it's an opaque attendee id (for later reconciliation). Default nil for migration safety.
@@ -222,6 +223,7 @@ final class LeadRecord {
     /// server clears it here. A response older than what is already applied is ignored.
     func apply(_ lead: LeadOut, preserving dirty: Set<LeadField>) {
         guard isCurrent(lead.updatedAt) else { return }
+        hasCaptureImage = lead.hasCaptureImage ?? (lead.sourceType == "photo" || lead.extractionState != nil)
         func put<T>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
             if !dirty.contains(field) { self[keyPath: keyPath] = value }
         }

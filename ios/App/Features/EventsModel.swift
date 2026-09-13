@@ -47,16 +47,14 @@ final class EventsModel {
     /// Create an event, then reload so the new row appears with server-assigned fields.
     /// Returns `true` on success so the View can dismiss its create sheet.
     func create(
-        name: String,
-        timezone: String,
-        startsAt: String,
+        event: EventCreate,
         api: any ScanmeAPI
     ) async -> Bool {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
         do {
-            _ = try await api.createEvent(EventCreate(name: name, timezone: timezone, startsAt: startsAt))
+            _ = try await api.createEvent(event)
             events = try await api.listEvents()
             showingCached = false
             EventsCache.save(events)

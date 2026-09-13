@@ -25,33 +25,39 @@ enum Theme {
         static let pill: CGFloat = 999
     }
 
-    /// Semantic color tokens. `accent` is the vivid brand color for graphics/selection; `accentFill`
+    /// Semantic color tokens. `accent` is the readable brand color for text/selection; `accentFill`
     /// is the CTA fill (contrast-safe with `onAccent` text in BOTH light and dark — fixes the old
     /// white-on-light-teal WCAG failure). Surfaces layer background → surface → surfaceElevated.
     enum Palette {
-        // Brand — teal. Vivid for graphics; a deeper shade for fills so text stays legible.
-        static let accent = dynamic(light: 0x0E9E8E, dark: 0x2BE3CF)          // graphics, selection, tints
+        // Brand — deep teal in light mode, bright mint in dark mode. Both stay readable on soft fills.
+        static let accent = dynamic(light: 0x086F65, dark: 0x2BE3CF)          // readable text, graphics, selection
         static let accentFill = dynamic(light: 0x0B7D70, dark: 0x2BE3CF)      // primary CTA fill
         static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x04302B)        // text/icon ON accentFill (WCAG-safe)
         static let accentSoft = dynamicA(light: 0x0E9E8E, lightA: 0.12,
                                          dark: 0x2BE3CF, darkA: 0.18)         // subtle brand-tinted background
 
         // Hot lead — deliberately distinct from the brand accent.
-        static let hot = dynamic(light: 0xE8552B, dark: 0xFF6B45)
+        static let hot = dynamic(light: 0xB63C1B, dark: 0xFF7854)
         static let hotSoft = dynamicA(light: 0xE8552B, lightA: 0.12, dark: 0xFF6B45, darkA: 0.20)
 
         // Status.
-        static let success = dynamic(light: 0x1E8E57, dark: 0x35D08A)
-        static let warning = dynamic(light: 0xB8791A, dark: 0xE9A93A)
-        static let error = dynamic(light: 0xC7362E, dark: 0xFF6B60)
+        static let success = dynamic(light: 0x167044, dark: 0x35D08A)
+        static let warning = dynamic(light: 0x89570D, dark: 0xE9A93A)
+        static let error = dynamic(light: 0xB52E28, dark: 0xFF6B60)
         static let info = dynamic(light: 0x2563C9, dark: 0x5C9BFF)
+
+        // Camera status content has a dark backing, even when the rest of the app is light.
+        static let cameraAccent = Color(uiColor: UIColor(rgb: 0x2BE3CF))
+        static let cameraHot = Color(uiColor: UIColor(rgb: 0xFF6B45))
+        static let cameraWarning = Color(uiColor: UIColor(rgb: 0xE9A93A))
+        static let cameraSuccess = Color(uiColor: UIColor(rgb: 0x35D08A))
 
         // Surfaces + text. Content colors use the system semantic colors elsewhere (.primary/.secondary);
         // these are for custom cards/backgrounds that need to layer correctly.
-        static let background = dynamic(light: 0xF6F7F9, dark: 0x0B0D0F)
-        static let surface = dynamic(light: 0xFFFFFF, dark: 0x16191D)
-        static let surfaceElevated = dynamic(light: 0xFFFFFF, dark: 0x1E2228)
-        static let separator = dynamicA(light: 0x0B0D0F, lightA: 0.08, dark: 0xFFFFFF, darkA: 0.10)
+        static let background = Color(uiColor: .systemGroupedBackground)
+        static let surface = Color(uiColor: .systemBackground)
+        static let surfaceElevated = Color(uiColor: .secondarySystemGroupedBackground)
+        static let separator = Color(uiColor: .separator)
 
         // Podium (leaderboard medals).
         static let gold = dynamic(light: 0xD9A400, dark: 0xF5C542)
@@ -87,6 +93,8 @@ enum Theme {
         static let caption = Font.footnote
         static let metric = Font.system(.title, design: .rounded).weight(.bold).monospacedDigit()
         static let metricLarge = Font.system(size: 44, weight: .bold, design: .rounded).monospacedDigit()
+        // Fixed-size graphics inside fixed-size camera controls; spoken labels carry the text.
+        static let cameraIcon = Font.system(size: 24, weight: .medium)
     }
 
     /// Motion tokens — one vocabulary so transitions feel consistent across the app.
@@ -113,37 +121,32 @@ extension UIColor {
     }
 }
 
-// MARK: - Elevation
+// MARK: - Liquid Glass
 
+/// Use real system glass for floating controls, never for contact content or every card.
+/// Native styles adapt to the user's contrast, transparency, and motion preferences.
 extension View {
-    /// Soft, layered card shadow. Subtle in light mode; nearly invisible in dark (where elevation
-    /// reads via surface color instead), so cards don't look like they're floating on black.
-    func cardShadow() -> some View {
-        shadow(color: .black.opacity(0.06), radius: 10, x: 0, y: 4)
+    /// Informational text/photos on the camera are content, not glass controls. Their dark
+    /// backing preserves readable status colors even over a completely white badge frame.
+    func cameraContentSurface(_ shape: some Shape = Capsule()) -> some View {
+        modifier(CameraContentSurface(shape: shape))
+    }
+
+    @ViewBuilder
+    func cameraControlStyle() -> some View {
+        if #available(iOS 26.0, *) {
+            self.buttonStyle(.glass).controlSize(.large).tint(nil)
+        } else {
+            self.buttonStyle(.bordered).controlSize(.large).tint(.primary)
+        }
     }
 }
 
-// MARK: - Liquid Glass
+private struct CameraContentSurface<S: Shape>: ViewModifier {
+    let shape: S
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-/// Liquid Glass on iOS 26, with a `.regularMaterial` fallback on the iOS 18–25 floor (BUILD_PLAN §17).
-/// Reserve for floating chrome (capture controls, bars, banners) — never content.
-extension View {
-    @ViewBuilder
-    func glassChrome(_ shape: some Shape = Capsule()) -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
-        } else {
-            self.background(.regularMaterial, in: shape)
-        }
-    }
-
-    /// A more prominent glass surface for primary floating controls.
-    @ViewBuilder
-    func glassProminent(_ shape: some Shape = Capsule()) -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(.regular.tint(Theme.Palette.accent.opacity(0.18)).interactive(), in: shape)
-        } else {
-            self.background(.ultraThinMaterial, in: shape)
-        }
+    func body(content: Content) -> some View {
+        content.background(.black.opacity(reduceTransparency ? 1 : 0.85), in: shape)
     }
 }

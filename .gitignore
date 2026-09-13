@@ -12,10 +12,6 @@ xcuserdata/
 *.moved-aside
 .swiftpm/
 Package.resolved
-fastlane/report.xml
-fastlane/Preview.html
-fastlane/screenshots/**/*.png
-fastlane/test_output/
 
 # ---- Python (FastAPI backend) ----
 __pycache__/
@@ -42,6 +38,9 @@ secrets/
 server/docker/certs/*
 !server/docker/certs/.gitkeep
 
+# ---- Local session notes (never committed: internal/operational detail) ----
+RESUME.md
+
 # ---- Editors / tooling ----
 .idea/
 .vscode/
@@ -55,6 +54,7 @@ server/eval/real/
 ios/vendor/
 ios/.bundle/
 ios/fastlane/report.xml
+ios/fastlane/Preview.html
 ios/fastlane/test_output/
 ios/fastlane/screenshots/
 ios/fastlane/build/

@@ -1,7 +1,7 @@
 # scanme — local dev shortcuts. Run from server/.
 # Quickstart:  make dev   (bring the whole stack up)  ->  make seed  ->  make ios
 .DEFAULT_GOAL := help
-.PHONY: help dev up down reset seed otp logs test eval validate ios ps
+.PHONY: help dev up down reset seed otp logs test audit eval validate ios ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -40,7 +40,10 @@ logs: ## Tail the api + worker logs
 
 test: ## Run ruff + pytest the way CI does (needs db+redis up)
 	docker compose up -d --wait db redis
-	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests && uv run pytest -q"
+	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests eval/live_smoke.py && uv run pytest -q"
+
+audit: ## Audit the frozen production dependency graph (no Snyk credentials required)
+	docker compose run --rm --no-deps api sh -c "uv export --frozen --no-hashes --no-emit-project --no-dev -o /tmp/scanme-requirements.txt > /dev/null && uv tool run pip-audit==2.10.1 --disable-pip --no-deps -r /tmp/scanme-requirements.txt"
 
 eval: ## Run the extraction eval against the labeled corpus (uses ANTHROPIC_API_KEY from the stack)
 	docker compose run --rm --no-deps api uv run python eval/run_eval.py

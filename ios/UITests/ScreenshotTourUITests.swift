@@ -1,6 +1,6 @@
 import XCTest
 
-/// Not a pass/fail test — a design-QA screenshot tour. Navigates the elevated screens in UITEST mode
+/// A design-QA screenshot tour. Navigates the screens in UITEST mode
 /// and attaches a screenshot of each so a human (or the maintainer) can eyeball the redesign. Run with
 /// `-only-testing:ScanmeUITests/ScreenshotTourUITests` and export attachments from the .xcresult.
 @MainActor
@@ -28,6 +28,8 @@ final class ScreenshotTourUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         _ = name.waitForExistence(timeout: 5)
         name.tap(); name.typeText("KubeCon 2026")
+        app.buttons["createEvent.keyboardDone"].tap()
+        shot("01b-new-event")
         app.buttons["createEvent.submit"].tap()
 
         app.staticTexts["KubeCon 2026"].tap()
@@ -40,9 +42,23 @@ final class ScreenshotTourUITests: XCTestCase {
         wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
         shot("03-capture")
         shutter.tap()
-        shutter.tap()
         Thread.sleep(forTimeInterval: 2.5)  // let the recent-capture chips resolve
         shot("04-capture-with-recent")
+        let hot = app.buttons["capture.recent.hot"].firstMatch
+        XCTAssertTrue(hot.waitForExistence(timeout: 5))
+        hot.tap()
+        XCTAssertEqual(hot.label, "Unmark hot")
+        XCTAssertFalse(app.buttons["lead.close"].exists, "flagging hot must not also open review")
+        hot.tap()
+        // Recent captures open a sheet: it needs an explicit exit even when no edits are made.
+        let recent = app.buttons["capture.recent.review"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        recent.tap()
+        let close = app.buttons["lead.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertEqual(close.label, "Done")
+        close.tap()
+        XCTAssertTrue(app.buttons["capture.shutter"].waitForExistence(timeout: 5))
         app.buttons["capture.done"].tap()
 
         _ = app.navigationBars["KubeCon 2026"].waitForExistence(timeout: 5)
@@ -61,27 +77,28 @@ final class ScreenshotTourUITests: XCTestCase {
         shot("07-leads")
 
         // A lead as a contact card.
-        let firstLead = app.cells.firstMatch
-        if firstLead.waitForExistence(timeout: 5) {
-            firstLead.tap()
-            _ = app.buttons["lead.save"].waitForExistence(timeout: 5)
-            shot("08-lead")
-            app.navigationBars.buttons.firstMatch.tap()
-        }
+        let firstLead = app.staticTexts["Ada Lovelace"].firstMatch
+        XCTAssertTrue(firstLead.waitForExistence(timeout: 5))
+        firstLead.tap()
+        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5))
+        shot("08-lead")
+        let original = app.buttons["lead.photo.open"]
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        original.tap()
+        XCTAssertTrue(app.buttons["lead.photo.done"].waitForExistence(timeout: 5))
+        shot("08b-captured-photo")
+        app.buttons["lead.photo.done"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
 
-        // Settings (best-effort — toolbar Menu identifiers don't always surface in XCUITest;
-        // this is a screenshot tour, so a miss here shouldn't fail the run).
-        app.navigationBars.buttons.firstMatch.tap()  // back
+        // Back through the event to the events home, where the account menu lives.
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
         let menu = app.buttons["events.accountMenu"]
-        if menu.waitForExistence(timeout: 3), menu.isHittable {
-            menu.tap()
-            let settings = app.buttons["Settings"]
-            if settings.waitForExistence(timeout: 3) {
-                settings.tap()
-                _ = app.navigationBars["Settings"].waitForExistence(timeout: 5)
-                shot("09-settings")
-            }
-        }
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        shot("09-settings")
     }
 
     private func shot(_ name: String) {

@@ -48,7 +48,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         let row = app.staticTexts["Grace Hopper"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
-        let notes = app.textViews["lead.notes"].exists ? app.textViews["lead.notes"] : app.textFields["lead.notes"]
+        let notes = visibleNotesField()
         XCTAssertTrue(notes.waitForExistence(timeout: 5), "lead detail opened for the teammate's lead")
         notes.tap()
         notes.typeText(" Follow up Tuesday.")
@@ -60,10 +60,21 @@ final class SharedLeadSyncUITests: XCTestCase {
         pullToRefresh()
         XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10))
         app.staticTexts["Grace Hopper"].tap()
-        let reopened = app.textViews["lead.notes"].exists ? app.textViews["lead.notes"] : app.textFields["lead.notes"]
+        let reopened = visibleNotesField()
         XCTAssertTrue(reopened.waitForExistence(timeout: 5))
         XCTAssertTrue((reopened.value as? String)?.contains("Follow up Tuesday.") == true,
                       "the edit survives a pull after its PATCH landed")
+    }
+
+    private func visibleNotesField() -> XCUIElement {
+        // Form virtualizes rows outside the viewport. Find the actual input after scrolling;
+        // do not assume a below-the-fold Notes field already exists in the accessibility tree.
+        for _ in 0..<8 {
+            let field = app.textViews["lead.notes"].exists ? app.textViews["lead.notes"] : app.textFields["lead.notes"]
+            if field.exists, field.isHittable { return field }
+            app.swipeUp()
+        }
+        return app.textViews["lead.notes"].exists ? app.textViews["lead.notes"] : app.textFields["lead.notes"]
     }
 
     private func pullToRefresh() {

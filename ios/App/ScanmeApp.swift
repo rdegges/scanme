@@ -5,25 +5,33 @@ import SwiftUI
 @main
 struct ScanmeApp: App {
     @State private var env: AppEnvironment
-    @State private var sync: SyncService
+    @State private var sync: SyncService?
     @State private var connectivity: Connectivity
-    private let container: ModelContainer
+    private let container: ModelContainer?
 
     init() {
         ExportFiles.removeAll()  // an export left by a kill mid-share must not outlive the app
         let env = AppEnvironment()
-        let container: ModelContainer
+        let container: ModelContainer?
         do {
+            #if DEBUG
+            if env.isUITest && ProcessInfo.processInfo.environment["UITEST_STORAGE_UNAVAILABLE"] == "1" {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            #endif
+            try LocalFiles.prepare()
             // UI-test runs use an ephemeral store so each launch starts with an empty
             // capture queue and nothing leaks between runs or onto the developer's disk.
             let config = ModelConfiguration(isStoredInMemoryOnly: env.isUITest)
             container = try ModelContainer(for: LeadRecord.self, configurations: config)
         } catch {
-            fatalError("Failed to create SwiftData container: \(error)")
+            // Never discard/recreate a broken store: it may contain the only copy of a lead.
+            // A recoverable, readable screen is preferable to a launch-time crash loop.
+            container = nil
         }
         self.container = container
         _env = State(initialValue: env)
-        _sync = State(initialValue: SyncService(api: env.api, context: container.mainContext))
+        _sync = State(initialValue: container.map { SyncService(api: env.api, context: $0.mainContext) })
         // UITEST_OFFLINE pins the offline state for the banner test; the live NWPathMonitor is
         // only started outside UI tests so CI stays deterministic.
         let forceOffline = ProcessInfo.processInfo.environment["UITEST_OFFLINE"] == "1"
@@ -34,11 +42,20 @@ struct ScanmeApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(env)
-                .environment(sync)
-                .environment(connectivity)
-                .modelContainer(container)
+            if let container, let sync {
+                RootView()
+                    .environment(env)
+                    .environment(sync)
+                    .environment(connectivity)
+                    .modelContainer(container)
+            } else {
+                ContentUnavailableView {
+                    Label("Local storage unavailable", systemImage: "externaldrive.badge.exclamationmark")
+                } description: {
+                    Text("scanme could not open this device’s saved leads. If storage is full, free some space and reopen the app. Otherwise, contact your administrator.\n\nDo not uninstall scanme while you have unsynced leads. The app will not erase them to recover automatically.")
+                }
+                .accessibilityIdentifier("storage.unavailable")
+            }
         }
     }
 }
@@ -48,7 +65,9 @@ struct ScanmeApp: App {
 struct RootView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(SyncService.self) private var sync
+    @Environment(Connectivity.self) private var connectivity
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didBootstrap = false
 
     var body: some View {
@@ -62,7 +81,7 @@ struct RootView: View {
         .safeAreaInset(edge: .bottom) { OfflineBanner() }
         .preferredColorScheme(env.forcedColorScheme)
         .tint(Theme.Palette.accent)  // brand-teal accent app-wide (links, share, disclosure, chevrons)
-        .animation(.default, value: env.session.isSignedIn)
+        .animation(reduceMotion ? nil : .default, value: env.session.isSignedIn)
         .task {
             guard !didBootstrap else { return }
             didBootstrap = true
@@ -88,6 +107,15 @@ struct RootView: View {
                     if env.session.isSignedIn { try? await env.loadMe() }
                     await sync.syncPending()
                 }
+            }
+        }
+        // Retry while the app stays open at the booth, including after Wi-Fi returns or a
+        // server outage. SwiftUI cancels this loop on background, sign-out, or disconnection.
+        .task(id: "\(env.session.isSignedIn)-\(connectivity.isOnline)-\(scenePhase == .active)") {
+            guard env.session.isSignedIn, connectivity.isOnline, scenePhase == .active, !env.isUITest else { return }
+            while !Task.isCancelled {
+                await sync.syncPending()
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
             }
         }
     }

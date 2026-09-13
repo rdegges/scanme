@@ -13,6 +13,9 @@ on:
       - "ios/**"
       - ".github/workflows/ios.yml"
 
+permissions:
+  contents: read
+
 concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
@@ -41,18 +44,15 @@ jobs:
 
   ui-tests:
     name: Scanme XCUITest
-    # Pinned to macos-26: it's the only hosted image shipping Xcode 26.x + the iOS 26 SDK the
-    # app builds against (project.yml builds against the latest installed SDK, deploys back to
-    # iOS 18). macos-15 tops out at Xcode 26.3 / iOS 26.2 SDK; macos-14 and older are deprecated
-    # and carry no Xcode 26. Note: macos-26 has no iOS 18 simulator runtime, so the UI tests run
-    # on an iOS 26.x simulator booted at the iOS 18 deployment target.
+    # Build with an Xcode 26-capable runner. The app deploys back to iOS 18, but testing an
+    # installed iOS 26 simulator does not replace the minimum-version physical-device gate.
     runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # Pin Xcode explicitly so a weekly image refresh can't silently change the compiler under
-      # us. latest-stable resolves to the newest GA Xcode on the image (26.5 today).
+      # Select a stable Xcode from the runner; log its exact version below. This follows image
+      # updates and is not an exact compiler-version pin.
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
@@ -125,7 +125,8 @@ jobs:
       # The app reads launch-env UITEST=1 to bypass auth; XCUIApplication sets it from inside
       # the test, so nothing extra is needed here. CODE_SIGNING_ALLOWED=NO: CI has no signing
       # team, and a simulator build does not need one. NSUnbufferedIO streams
-      # logs; -retry-tests-on-failure absorbs single-shot XCUITest flakes.
+      # logs. One simulator runs tests serially; failures remain visible rather than being
+      # hidden behind automatic retries. Re-run a failed job only after inspecting its result.
       - name: Run XCUITests
         run: |
           set -o pipefail
@@ -134,7 +135,7 @@ jobs:
             -scheme Scanme \
             -destination "id=$DEST_ID" \
             -resultBundlePath "TestResults-${GITHUB_RUN_ATTEMPT}.xcresult" \
-            -retry-tests-on-failure -test-iterations 3 \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
 
       # Upload the .xcresult only on failure so broken/flaky runs are diagnosable (logs,

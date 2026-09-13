@@ -13,23 +13,13 @@ struct EditEventSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model = EditEventModel()
 
-    @State private var name: String
-    @State private var location: String
-    @State private var timezone: String
-    @State private var startsAt: Date
-    @State private var endsAt: Date
+    @State private var draft: EventFormDraft
     @State private var confirmingArchive = false
 
     init(event: EventOut, onChange: @escaping (EventOut) -> Void) {
         self.event = event
         self.onChange = onChange
-        _name = State(initialValue: event.name)
-        _location = State(initialValue: event.location ?? "")
-        _timezone = State(initialValue: event.timezone)
-        let start = Self.parse(event.startsAt) ?? .now
-        _startsAt = State(initialValue: start)
-        // The server always stores an end (create defaults it to the start), so there is no "no end".
-        _endsAt = State(initialValue: event.endsAt.flatMap(Self.parse) ?? start)
+        _draft = State(initialValue: EventFormDraft(event))
     }
 
     private var isArchived: Bool { event.status == "archived" }
@@ -37,24 +27,7 @@ struct EditEventSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Event") {
-                    TextField("Name", text: $name)
-                        .textInputAutocapitalization(.words)
-                        .accessibilityIdentifier("editEvent.name")
-                    TextField("Location", text: $location)
-                        .textInputAutocapitalization(.words)
-                        .accessibilityIdentifier("editEvent.location")
-                    TimeZonePicker(selection: $timezone)
-                }
-                Section("Dates") {
-                    DatePicker("Starts", selection: $startsAt, displayedComponents: [.date, .hourAndMinute])
-                    DatePicker("Ends", selection: $endsAt, in: startsAt..., displayedComponents: [.date, .hourAndMinute])
-                }
-                // Wall time in the event's zone, not the phone's: 9:00 in New York is 9:00.
-                .environment(\.timeZone, TimeZone(identifier: timezone) ?? .current)
-                .onChange(of: startsAt) { _, start in
-                    if endsAt < start { endsAt = start }
-                }
+                EventFormFields(draft: $draft, prefix: "editEvent")
                 Section {
                     NavigationLink {
                         CustomFieldsView(eventID: event.id)
@@ -70,6 +43,7 @@ struct EditEventSheet: View {
                         if isArchived { archive(false) } else { confirmingArchive = true }
                     }
                     .accessibilityIdentifier("editEvent.archive")
+                    .disabled(!canSave)
                 }
                 if let message = model.errorMessage {
                     Section {
@@ -80,6 +54,7 @@ struct EditEventSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Edit Event")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -90,6 +65,11 @@ struct EditEventSheet: View {
                     Button("Save") { save() }
                         .disabled(!canSave)
                         .accessibilityIdentifier("editEvent.save")
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { FormKeyboard.dismiss() }
+                        .accessibilityIdentifier("editEvent.keyboardDone")
                 }
             }
             .confirmationDialog("Archive this event?", isPresented: $confirmingArchive, titleVisibility: .visible) {
@@ -108,28 +88,12 @@ struct EditEventSheet: View {
     // MARK: - Save / archive
 
     private var canSave: Bool {
-        !name.trimmingCharacters(in: .whitespaces).isEmpty && !model.isBusy
+        draft.valid && !model.isBusy
     }
 
     /// Exactly the fields that differ from the event as it was opened.
     private func changes() -> EventPatch {
-        let trimmedName = name.trimmingCharacters(in: .whitespaces)
-        let trimmedLocation = location.trimmingCharacters(in: .whitespaces)
-        var patch = EventPatch()
-        if trimmedName != event.name { patch.name = trimmedName }
-        if timezone != event.timezone { patch.timezone = timezone }
-        if trimmedLocation != (event.location ?? "") {
-            patch.location = .set(trimmedLocation.isEmpty ? nil : trimmedLocation)
-        }
-        let startChanged = Self.parse(event.startsAt).map { abs($0.timeIntervalSince(startsAt)) > 1 } ?? true
-        let endChanged = event.endsAt.flatMap(Self.parse).map { abs($0.timeIntervalSince(endsAt)) > 1 } ?? true
-        if startChanged || endChanged {
-            // Both, always: the server rejects a start that lands after the stored end.
-            let iso = ISO8601DateFormatter()
-            patch.startsAt = iso.string(from: startsAt)
-            patch.endsAt = iso.string(from: endsAt)
-        }
-        return patch
+        draft.changes(from: event)
     }
 
     private func save() {
@@ -155,11 +119,6 @@ struct EditEventSheet: View {
         }
     }
 
-    private static func parse(_ iso: String) -> Date? {
-        let withFractional = ISO8601DateFormatter()
-        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return withFractional.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
-    }
 }
 
 @MainActor

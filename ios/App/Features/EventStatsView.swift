@@ -10,6 +10,7 @@ struct EventStatsView: View {
     let eventID: UUID
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = Model()
     @State private var category: Category = .mostLeads
     @State private var celebrated = false
@@ -112,7 +113,7 @@ struct EventStatsView: View {
             Card {
                 VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
                     SectionHeader(title: "Your event", systemImage: "person.fill")
-                    HStack(spacing: Theme.Spacing.sm) {
+                    personalLayout {
                         StatTile(value: "\(me.myLeads)", label: "Leads", systemImage: "person.crop.rectangle",
                                  id: "stats.myLeads")
                         StatTile(value: "\(me.myLeadsToday)", label: "Today", systemImage: "sun.max",
@@ -128,6 +129,12 @@ struct EventStatsView: View {
                 }
             }
         }
+    }
+
+    private var personalLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: Theme.Spacing.sm))
+            : AnyLayout(HStackLayout(spacing: Theme.Spacing.sm))
     }
 
     // MARK: - Trend chart
@@ -170,8 +177,10 @@ struct EventStatsView: View {
                         .accessibilityIdentifier("leaderboard.category")
 
                         let rows = standings(board)
-                        Podium(top: Array(rows.prefix(3)), category: category, meId: env.session.me?.id)
-                        ForEach(rows.dropFirst(3)) { row in
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            Podium(top: Array(rows.prefix(3)), category: category, meId: env.session.me?.id)
+                        }
+                        ForEach(rows.dropFirst(dynamicTypeSize.isAccessibilitySize ? 0 : 3)) { row in
                             StandingRow(standing: row, category: category, isMe: row.userId == env.session.me?.id)
                         }
                         Text("Score = scorable + \(board.weights.notes)×notes + "
@@ -350,16 +359,17 @@ private struct StandingRow: View {
     let standing: LeaderboardStanding
     let category: EventStatsView.Category
     let isMe: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.md) {
+        standingLayout {
             Text("#\(standing.rank)")
                 .font(Theme.Typography.heading.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 36, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(standing.displayName + (isMe ? " (you)" : ""))
-                    .font(Theme.Typography.heading).lineLimit(1)
+                    .font(Theme.Typography.heading).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 Text(metric).font(Theme.Typography.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: Theme.Spacing.sm)
@@ -383,6 +393,12 @@ private struct StandingRow: View {
         case .bestNotes: "\(EventStatsView.percent(standing.noteRate)) note rate"
         case .mostHot: "\(standing.hotLeads) hot"
         }
+    }
+
+    private var standingLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.sm))
+            : AnyLayout(HStackLayout(spacing: Theme.Spacing.md))
     }
 }
 

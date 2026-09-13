@@ -275,7 +275,7 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
         await db.execute(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
     ).scalar_one_or_none()
     now = security.now()
-    if row is None or row.revoked_at is not None or row.expires_at < now:
+    if row is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid refresh token")
 
     user = (await db.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
@@ -285,6 +285,8 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "user no longer exists")
     if user.disabled_at is not None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, ACCOUNT_DISABLED)
+    if row.revoked_at is not None or row.expires_at <= now:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid refresh token")
 
     # v1 uses stable, revocable, expiring refresh tokens (no per-use rotation). This meets
     # the offline-flush requirement (concurrent refresh never mutually invalidates) WITHOUT

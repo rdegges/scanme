@@ -4,8 +4,7 @@ import SwiftUI
 
 /// Manual lead-entry form (BUILD_PLAN §10). Scanner-first and fully offline: Save inserts a
 /// `LeadRecord`, persists, and dismisses *immediately* — no network on the save path. The
-/// SyncService drains the record afterward (idempotent via `clientUUID`). A clean on-device
-/// design pass happens later.
+/// SyncService drains the record afterward (idempotent via `clientUUID`).
 struct CaptureView: View {
     let eventID: UUID
 
@@ -13,39 +12,67 @@ struct CaptureView: View {
     @Environment(\.modelContext) private var context
     @Environment(SyncService.self) private var sync
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var model = CaptureModel()
-    @FocusState private var firstNameFocused: Bool
+    @State private var questions = EventQuestionsModel()
+    @State private var saveError: String?
+    @State private var confirmingDiscard = false
+    @State private var didFocus = false
+    @FocusState private var focusedField: LeadEntryField?
 
     // Pushed onto the event's navigation stack, so it must not wrap itself in another
     // `NavigationStack` — a nested stack breaks the parent's push (it pops to the root).
     var body: some View {
         Form {
             Section("Lead") {
-                TextField("First name", text: $model.firstName)
+                TextField("First name", text: $model.firstName, prompt: Text("Add first name"))
                     .textContentType(.givenName)
-                    .focused($firstNameFocused)
+                    .focused($focusedField, equals: .firstName)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .lastName }
                     .accessibilityIdentifier("capture.firstName")
-                TextField("Last name", text: $model.lastName)
+                    .formFieldLabel("First name")
+                TextField("Last name", text: $model.lastName, prompt: Text("Add last name"))
                     .textContentType(.familyName)
+                    .focused($focusedField, equals: .lastName)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .company }
                     .accessibilityIdentifier("capture.lastName")
-                TextField("Company", text: $model.company)
+                    .formFieldLabel("Last name")
+                TextField("Company", text: $model.company, prompt: Text("Add company"))
                     .textContentType(.organizationName)
+                    .focused($focusedField, equals: .company)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .jobTitle }
                     .accessibilityIdentifier("capture.company")
-                TextField("Job title", text: $model.jobTitle)
+                    .formFieldLabel("Company")
+                TextField("Job title", text: $model.jobTitle, prompt: Text("Add job title"))
                     .textContentType(.jobTitle)
+                    .focused($focusedField, equals: .jobTitle)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .email }
+                    .accessibilityIdentifier("capture.jobTitle")
+                    .formFieldLabel("Job title")
             }
 
             Section("Contact") {
-                TextField("Email", text: $model.email)
+                TextField("Email", text: $model.email, prompt: Text("Add email address"))
                     .textContentType(.emailAddress)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($focusedField, equals: .email)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .phone }
                     .accessibilityIdentifier("capture.email")
-                TextField("Phone", text: $model.phone)
+                    .formFieldLabel("Email")
+                TextField("Phone", text: $model.phone, prompt: Text("Add phone number"))
                     .textContentType(.telephoneNumber)
                     .keyboardType(.phonePad)
+                    .focused($focusedField, equals: .phone)
+                    .accessibilityIdentifier("capture.phone")
+                    .formFieldLabel("Phone")
                 CountryField(label: "Country", value: $model.country)
                     .accessibilityIdentifier("capture.country")
             }
@@ -53,8 +80,11 @@ struct CaptureView: View {
             customFieldsSection
 
             Section("Notes") {
-                TextField("Notes", text: $model.notes, axis: .vertical)
+                TextField("What did you talk about? What's the next step?", text: $model.notes, axis: .vertical)
                     .lineLimit(3...6)
+                    .focused($focusedField, equals: .notes)
+                    .accessibilityLabel("Notes")
+                    .accessibilityIdentifier("capture.notes")
             }
 
             Section {
@@ -66,24 +96,64 @@ struct CaptureView: View {
                     .font(Theme.Typography.caption)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.Palette.background)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("New lead")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden()  // Cancel is the single exit from this draft form.
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") {
+                    if model.hasContent || model.hot || model.optedIn { confirmingDiscard = true }
+                    else { dismiss() }
+                }
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { focusedField = nil; FormKeyboard.dismiss() }
+                    .accessibilityIdentifier("capture.keyboardDone")
             }
         }
         .safeAreaInset(edge: .bottom) {
             saveBar
         }
-        .onAppear { firstNameFocused = true }
+        .onAppear {
+            guard !didFocus else { return }
+            didFocus = true
+            focusedField = .firstName
+        }
         .task { await loadCustomFields() }
+        .alert("Discard this lead?", isPresented: $confirmingDiscard) {
+            Button("Discard lead", role: .destructive) { dismiss() }
+                .accessibilityIdentifier("capture.discard")
+            Button("Keep editing", role: .cancel) { }
+        } message: {
+            Text("The details you've entered haven't been saved.")
+        }
+        .alert("Lead not saved", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+            Button("OK") { saveError = nil }
+        } message: {
+            Text(saveError ?? "")
+        }
     }
 
     /// The event's configured qualifier fields (Product interest, Timeline, …). Renders nothing when
     /// the event has none, so the form is unchanged for events that don't use custom fields.
     @ViewBuilder
     private var customFieldsSection: some View {
+        if let message = questions.message {
+            Section("Event questions") {
+                Text(message).font(Theme.Typography.secondary)
+                    .accessibilityIdentifier("capture.questionsStatus")
+                if !questions.isReady {
+                    Button("Try again") { Task { await loadCustomFields() } }
+                        .disabled(questions.isLoading)
+                }
+            }
+        } else if !questions.isReady {
+            Section { ProgressView("Loading event questions…") }
+        }
         if !model.customFields.isEmpty {
             Section("Details") {
                 ForEach(model.customFields) { field in
@@ -100,11 +170,8 @@ struct CaptureView: View {
     }
 
     private func loadCustomFields() async {
-        guard model.customFields.isEmpty,
-              let detail = try? await env.api.event(eventID) else { return }
-        model.customFields = detail.customFields
-            .filter { $0.scope == "lead" }
-            .sorted { $0.sortOrder < $1.sortOrder }
+        await questions.load(eventID: eventID, api: env.api)
+        model.customFields = questions.fields
     }
 
     // One-tap hot-lead flame. Distinct hot tint, never the brand accent.
@@ -138,12 +205,20 @@ struct CaptureView: View {
     private var saveBar: some View {
         VStack(spacing: Theme.Spacing.xs) {
             Button("Save lead", action: save)
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!model.canSave)
+                .buttonStyle(PrimaryButtonStyle(floating: true))
+                .disabled(!model.canSave || !questions.isReady)
                 .accessibilityIdentifier("capture.save")
-            Text("Saves offline — capture the next lead right away.")
-                .font(Theme.Typography.caption)
-                .foregroundStyle(.secondary)
+            // At accessibility sizes a multi-line sticky hint can cover most of the form
+            // above the keyboard. Keep the essential validation and omit the optional tip.
+            if !model.missingRequired.isEmpty {
+                Text(dynamicTypeSize.isAccessibilitySize ? "Required answers missing." : "Answer required event questions to save.")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            } else if !dynamicTypeSize.isAccessibilitySize {
+                Text(model.hasContent ? "Saves on this phone first. Syncs automatically." : "Add a name, company, or contact detail to get started.")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(Theme.Spacing.md)
         .background(.bar)
@@ -151,10 +226,18 @@ struct CaptureView: View {
 
     /// Offline-first: insert + persist + dismiss synchronously, then sync in the background.
     private func save() {
+        guard questions.isReady, model.canSave, !sync.sealed else { return }
         let record = model.makeRecord(eventID: eventID)
         record.capturedBy = env.session.me?.id  // mine, before the server confirms it
         context.insert(record)
-        try? context.save()
+        do {
+            try CapturePersistence.save(context)
+        } catch {
+            context.delete(record)
+            saveError = CapturePersistence.failureMessage
+            return
+        }
+        Haptics.capture()
         dismiss()
         Task { await sync.sync(record) }
     }

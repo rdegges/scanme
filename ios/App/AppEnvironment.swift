@@ -127,7 +127,10 @@ final class AppEnvironment {
             )
             // UITEST_APPEARANCE=dark renders the whole app in dark mode for the screenshot tour.
             forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil
-            if uiEnv["UITEST_KEEP_EVENTS_CACHE"] != "1" { EventsCache.clear() }
+            if uiEnv["UITEST_KEEP_EVENTS_CACHE"] != "1" {
+                EventsCache.clear()
+                EventDetailCache.clear()
+            }
             LocalDataOwner.clear()
             api = fake
             tokenStore = InMemoryTokenStore()
@@ -141,10 +144,12 @@ final class AppEnvironment {
         isUITest = false
         let store = KeychainTokenStore()
         tokenStore = store
-        // Background-capable session so the sync worker can run while backgrounded. No URL cache:
-        // responses carry lead PII and must not outlive the session on disk.
+        // The durable queue owns retries. Fail promptly without connectivity so cold launch
+        // restores the cached account instead of waiting indefinitely at sign-in.
         let config = URLSessionConfiguration.default
-        config.waitsForConnectivity = true
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 60
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         // The URL is read per request, so "Save server URL" in Settings takes effect at once.

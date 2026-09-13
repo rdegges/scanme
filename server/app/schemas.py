@@ -1,10 +1,11 @@
 import uuid
-from datetime import datetime
-from typing import Any, Literal
+from datetime import date, datetime
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     EmailStr,
     Field,
@@ -107,12 +108,36 @@ class MeResponse(BaseModel):
 
 
 # --- events ---
+def _event_day_input(value):
+    """Accept calendar dates; retain aware timestamp input for pre-release clients."""
+    if isinstance(value, str):
+        try:
+            if len(value) == 10:
+                return date.fromisoformat(value)
+            parsed = datetime.fromisoformat(value)
+            if parsed.tzinfo is not None:
+                return parsed
+        except ValueError:
+            pass
+    elif isinstance(value, datetime):
+        if value.tzinfo is not None:
+            return value
+    elif isinstance(value, date):
+        return value
+    raise ValueError("use YYYY-MM-DD (or a legacy timezone-aware timestamp)")
+
+
+EventDayInput = Annotated[date | AwareDatetime, BeforeValidator(_event_day_input)]
+
+
 class EventCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     timezone: str = Field(min_length=1, max_length=64)
-    starts_at: AwareDatetime
-    ends_at: AwareDatetime | None = None
+    starts_at: EventDayInput
+    ends_at: EventDayInput | None = None
     location: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
+    campaign_name: str | None = Field(default=None, max_length=200)
     consent_basis: str | None = None
     notice_version: str | None = None
     leaderboard_enabled: bool = True
@@ -124,17 +149,18 @@ class EventPatch(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=200)
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
-    starts_at: AwareDatetime | None = None
-    ends_at: AwareDatetime | None = None
+    starts_at: EventDayInput | None = None
+    ends_at: EventDayInput | None = None
     location: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
+    campaign_name: str | None = Field(default=None, max_length=200)
     status: Literal["active", "archived"] | None = None
     leaderboard_enabled: bool | None = None
 
     @model_validator(mode="after")
     def _required_columns_cannot_be_cleared(self) -> "EventPatch":
-        # Omitted means "leave it"; null means "clear it". Only location is clearable: create
-        # never stores a null ends_at (it falls back to starts_at), so patch keeps that shape.
-        for name in ("name", "timezone", "starts_at", "ends_at", "status", "leaderboard_enabled"):
+        # Omitted means "leave it"; null clears optional fields, including the end date.
+        for name in ("name", "timezone", "starts_at", "status", "leaderboard_enabled"):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null")
         return self
@@ -165,9 +191,11 @@ class EventOut(ORMModel):
     id: uuid.UUID
     name: str
     timezone: str
-    starts_at: datetime
-    ends_at: datetime | None
+    starts_at: date
+    ends_at: date | None
     location: str | None
+    description: str | None = None
+    campaign_name: str | None = None
     status: str
     consent_basis: str
     notice_version: str
@@ -233,10 +261,16 @@ class LeadCreate(BaseModel):
     hot_flag: bool = False
     badge_raw_payload: str | None = None
     badge_symbology: str | None = None
-    image_object_key: str | None = None
+    image_object_key: str | None = Field(default=None, min_length=1, max_length=300)
     consent_basis: str | None = None
     opted_in: bool = False
     custom_values: list[LeadCustomValueIn] = []
+
+    @model_validator(mode="after")
+    def _photo_requires_original(self) -> "LeadCreate":
+        if self.source_type == "photo" and not self.image_object_key:
+            raise ValueError("photo captures must include the original image_object_key")
+        return self
 
 
 class LeadPatch(BaseModel):
@@ -265,6 +299,7 @@ class LeadPatch(BaseModel):
 
 
 class LeadOut(ORMModel):
+    has_capture_image: bool = False
     id: uuid.UUID
     client_uuid: uuid.UUID
     event_id: uuid.UUID

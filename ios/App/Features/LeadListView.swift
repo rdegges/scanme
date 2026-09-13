@@ -11,9 +11,16 @@ struct LeadListView: View {
 
     @Environment(SyncService.self) private var sync
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query private var leads: [LeadRecord]
     @State private var filter: LeadFilter = .all
     @State private var search = ""
+    @State private var captureRoute: CaptureRoute?
+
+    private enum CaptureRoute: String, Identifiable {
+        case badge, manual
+        var id: String { rawValue }
+    }
 
     init(eventID: UUID) {
         self.eventID = eventID
@@ -42,13 +49,10 @@ struct LeadListView: View {
         let visible = self.visible
         Group {
             if leads.isEmpty {
-                emptyState
+                emptyState.scrollableState()
             } else {
                 VStack(spacing: 0) {
-                    Picker("Filter", selection: $filter) {
-                        ForEach(LeadFilter.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    filterPicker
                     .padding(.horizontal, Theme.Spacing.md)
                     .padding(.vertical, Theme.Spacing.xs)
                     .accessibilityIdentifier("leads.filter")
@@ -59,14 +63,42 @@ struct LeadListView: View {
                         list(visible)
                     }
                 }
-                .searchable(text: $search, prompt: "Name, company, title, or email")
+                .searchable(text: $search, prompt: "Search leads")
             }
         }
         .navigationTitle("Leads")
+        // Keep capture outside the query-driven empty/list branch. Inserting a first lead
+        // changes that branch; a stable presentation owns the draft and scanner lifecycle.
+        .fullScreenCover(item: $captureRoute) { route in
+            NavigationStack {
+                switch route {
+                case .badge: BadgeCaptureView(eventID: eventID)
+                case .manual: CaptureView(eventID: eventID)
+                }
+            }
+        }
         .task { await sync.pullLeads(eventID: eventID) }
         .refreshable {
             await sync.syncPending()
             await sync.pullLeads(eventID: eventID)
+        }
+    }
+
+    @ViewBuilder
+    private var filterPicker: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            // Four fixed segments cannot grow with accessibility text. A native menu preserves
+            // full labels and a comfortable target without squeezing or horizontal scrolling.
+            Picker("Show leads", selection: $filter) {
+                ForEach(LeadFilter.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        } else {
+            Picker("Filter", selection: $filter) {
+                ForEach(LeadFilter.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
         }
     }
 
@@ -102,7 +134,10 @@ struct LeadListView: View {
     }
 
     private func header(_ visible: [LeadRecord]) -> some View {
-        HStack(spacing: Theme.Spacing.sm) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.xs))
+            : AnyLayout(HStackLayout(spacing: Theme.Spacing.sm))
+        return layout {
             if visible.count == leads.count {
                 Text("\(leads.count) total")
             } else {
@@ -112,12 +147,12 @@ struct LeadListView: View {
             let queued = leads.filter { $0.status == .pending || $0.status == .syncing }.count
             let failed = leads.filter { $0.status == .failed || (!$0.dirtyFields.isEmpty && !$0.pendingEditSync) }.count
             if queued > 0 {
-                Text("·")
+                if !dynamicTypeSize.isAccessibilitySize { Text("·") }
                 Text("\(queued) queued")
                     .foregroundStyle(Theme.Palette.warning)
             }
             if failed > 0 {
-                Text("·")
+                if !dynamicTypeSize.isAccessibilitySize { Text("·") }
                 Text("\(failed) failed")
                     .foregroundStyle(Theme.Palette.error)
                     .accessibilityIdentifier("leads.failed")
@@ -133,7 +168,20 @@ struct LeadListView: View {
             icon: "person.crop.rectangle.badge.plus",
             title: "No leads yet",
             message: "Scan a badge or add one by hand — captured leads show up here instantly, even offline."
-        ) { EmptyView() }
+        ) {
+            VStack(spacing: Theme.Spacing.sm) {
+                Button { captureRoute = .badge } label: {
+                    Label("Scan a badge", systemImage: "camera.viewfinder")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .accessibilityIdentifier("leads.empty.scan")
+                Button { captureRoute = .manual } label: {
+                    Label("Enter manually", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .accessibilityIdentifier("leads.empty.manual")
+            }
+        }
     }
 
     /// Leads exist, but none pass the filter or search. Say which, so the rep knows what to change.
@@ -178,15 +226,16 @@ private extension LeadRecord {
 private struct LeadRow: View {
     let lead: LeadRecord
     let me: UUID?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            HStack(spacing: Theme.Spacing.sm) {
+            rowLayout {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: Theme.Spacing.xs) {
                         Text(displayName)
                             .font(Theme.Typography.heading)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         if lead.hotFlag {
                             Image(systemName: "flame.fill")
                                 .foregroundStyle(Theme.Palette.hot)
@@ -197,13 +246,13 @@ private struct LeadRow: View {
                         Text(company)
                             .font(Theme.Typography.secondary)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     }
                     if let email = lead.email, !email.isEmpty {
                         Text(email)
                             .font(Theme.Typography.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     }
                     if lead.extractionState == .pending {
                         HStack(spacing: 4) {
@@ -225,7 +274,7 @@ private struct LeadRow: View {
                         Text(attribution)
                             .font(Theme.Typography.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                             .accessibilityIdentifier("lead.attribution")
                     }
                 }
@@ -241,6 +290,12 @@ private struct LeadRow: View {
             }
         }
         .padding(.vertical, Theme.Spacing.xs)
+    }
+
+    private var rowLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.sm))
+            : AnyLayout(HStackLayout(spacing: Theme.Spacing.sm))
     }
 
     /// Best available human label for the lead.

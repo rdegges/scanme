@@ -2,9 +2,9 @@
 #
 # A self-hoster deploys this verbatim: web (API) + worker + key-value (Redis) + Postgres.
 # Badge images live in an S3-compatible bucket that phones can reach; the blueprint asks
-# only for the values every deployment needs. Optional settings (single sign-on, SMTP,
-# a non-AWS bucket endpoint, ...) are added by hand in the Dashboard and are listed in
-# one table in docs/self-hosting.md. Migrations run in preDeployCommand; /health is the
+# for SSO and storage values before the first deploy. For email-only authentication, adapt
+# the auth prompts as documented in docs/self-hosting.md before creating the Blueprint.
+# Optional non-AWS endpoints are listed there too. Migrations run in preDeployCommand; /health is the
 # deploy gate, and the API refuses to start in production with development defaults.
 #
 # Check the file before you commit: `make validate` in server/ (needs the Render CLI
@@ -21,7 +21,7 @@ services:
     autoDeployTrigger: commit
     preDeployCommand: "alembic upgrade head"
     # Render tells the container which port to serve on.
-    dockerCommand: 'sh -c "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"'
+    dockerCommand: "python -m app.serve"
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: scanme-db, property: connectionString }
@@ -36,9 +36,17 @@ services:
       - key: ALLOWED_EMAIL_DOMAINS
         sync: false   # comma-separated; only these domains may sign in
       - key: EMAIL_PROVIDER
-        sync: false   # "smtp" (then add SMTP_* by hand) or "disabled" for SSO-only
+        value: disabled
+      - key: OIDC_ISSUER
+        sync: false   # native/public OIDC application with Authorization Code + PKCE
+      - key: OIDC_CLIENT_ID
+        sync: false
+      - key: REFRESH_TOKEN_TTL_SECONDS
+        value: "604800"   # reauthenticate at least weekly; offboard in-app for immediate revocation
       - key: ANTHROPIC_API_KEY
         sync: false   # server-side Claude vision extraction; unset -> manual-review fallback
+      - key: EXTRACTION_MODEL_ID
+        value: claude-sonnet-4-6
       - key: S3_REGION
         sync: false   # e.g. us-east-1
       - key: S3_BUCKET
@@ -66,6 +74,8 @@ services:
         value: production
       - key: ANTHROPIC_API_KEY
         fromService: { type: web, name: scanme-api, envVarKey: ANTHROPIC_API_KEY }
+      - key: EXTRACTION_MODEL_ID
+        fromService: { type: web, name: scanme-api, envVarKey: EXTRACTION_MODEL_ID }
       - key: S3_REGION
         fromService: { type: web, name: scanme-api, envVarKey: S3_REGION }
       - key: S3_BUCKET
@@ -85,3 +95,4 @@ databases:
   - name: scanme-db
     plan: basic-1gb
     postgresMajorVersion: "18"
+    ipAllowList: []          # internal only; temporary operator access must be explicitly allowed

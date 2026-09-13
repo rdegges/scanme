@@ -11,7 +11,8 @@ struct EventDetailView: View {
     @State private var event: EventOut
 
     @Environment(AppEnvironment.self) private var env
-    @Environment(EventsModel.self) private var eventsModel: EventsModel?
+    @Environment(EventsModel.self) private var eventsModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
     @Query private var leads: [LeadRecord]
     @State private var model = Model()
@@ -27,6 +28,13 @@ struct EventDetailView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: Theme.Spacing.md) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    Text(event.name)
+                        .font(.title.bold())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 captureCard
                 statStrip
                 detailsCard
@@ -34,8 +42,8 @@ struct EventDetailView: View {
             .padding(Theme.Spacing.md)
         }
         .background(Theme.Palette.background)
-        .navigationTitle(event.name)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "Event" : event.name)
+        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
         .task { await model.load(eventID: event.id, api: env.api) }
         .toolbar {
             if Role.isAdmin(env.session.role) {
@@ -64,7 +72,7 @@ struct EventDetailView: View {
             EditEventSheet(event: event) { updated in
                 let archivedChanged = updated.status != event.status
                 event = updated
-                Task { await eventsModel?.load(api: env.api) }  // not awaited before leaving: never strand the admin here
+                Task { await eventsModel.load(api: env.api) }
                 if archivedChanged { dismiss() }  // the event changed lists, so go back to them
             }
         }
@@ -75,7 +83,14 @@ struct EventDetailView: View {
 
     private var captureCard: some View {
         Card {
-            VStack(spacing: Theme.Spacing.sm) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.md) {
+                VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                    Text("Capture a connection")
+                        .font(Theme.Typography.title)
+                    Text("Scan a badge, then add your conversation notes.")
+                        .font(Theme.Typography.secondary)
+                        .foregroundStyle(.secondary)
+                }
                 NavigationLink {
                     BadgeCaptureView(eventID: event.id)
                 } label: {
@@ -84,23 +99,13 @@ struct EventDetailView: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .accessibilityIdentifier("event.scan")
 
-                HStack(spacing: Theme.Spacing.sm) {
-                    NavigationLink {
-                        CaptureView(eventID: event.id)
-                    } label: {
-                        Label("Enter manually", systemImage: "square.and.pencil")
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .accessibilityIdentifier("event.capture")
-
-                    NavigationLink {
-                        LeadListView(eventID: event.id)
-                    } label: {
-                        Label("View leads", systemImage: "list.bullet.rectangle")
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .accessibilityIdentifier("event.viewLeads")
+                NavigationLink {
+                    CaptureView(eventID: event.id)
+                } label: {
+                    Label("Enter manually", systemImage: "square.and.pencil")
                 }
+                .buttonStyle(SecondaryButtonStyle())
+                .accessibilityIdentifier("event.capture")
             }
         }
     }
@@ -109,22 +114,42 @@ struct EventDetailView: View {
 
     private var statStrip: some View {
         Card {
-            VStack(spacing: Theme.Spacing.sm) {
-                HStack(spacing: Theme.Spacing.sm) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                Text("At a glance")
+                    .font(Theme.Typography.heading)
+                    .accessibilityAddTraits(.isHeader)
+                actionLayout {
                     StatTile(value: "\(leads.count)", label: "Captured", systemImage: "person.2.fill",
-                             id: "event.count")
+                             id: "event.count", understated: true)
                     StatTile(value: "\(leads.filter(\.hotFlag).count)", label: "Hot",
-                             systemImage: "flame.fill", tint: Theme.Palette.hot)
+                             systemImage: "flame.fill", tint: Theme.Palette.hot, understated: true)
                     StatTile(value: "\(leads.filter(\.needsReview).count)", label: "To review",
-                             systemImage: "exclamationmark.triangle.fill", tint: Theme.Palette.warning)
+                             systemImage: "exclamationmark.triangle.fill", tint: Theme.Palette.warning, understated: true)
                 }
+                NavigationLink {
+                    LeadListView(eventID: event.id)
+                } label: {
+                    Label("View leads", systemImage: "person.crop.rectangle.stack")
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .accessibilityIdentifier("event.viewLeads")
+
                 NavigationLink {
                     EventStatsView(eventID: event.id)
                 } label: {
-                    Label("Leaderboard & stats", systemImage: "trophy.fill")
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: Theme.Spacing.sm) {
+                        Label("Leaderboard & stats", systemImage: "trophy")
+                            .font(Theme.Typography.secondary.weight(.medium))
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(Theme.Typography.caption.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(Theme.Palette.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(SecondaryButtonStyle())
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("event.stats")
             }
         }
@@ -132,14 +157,26 @@ struct EventDetailView: View {
 
     // MARK: - Collapsed details
 
+    private var actionLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: Theme.Spacing.sm))
+            : AnyLayout(HStackLayout(spacing: Theme.Spacing.sm))
+    }
+
     private var detailsCard: some View {
         Card {
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-                    detailRow("When", Self.dateRange(startsAt: event.startsAt, endsAt: event.endsAt))
+                    detailRow("When", EventDay.summary(start: event.startsAt, end: event.endsAt, timezone: event.timezone))
                     detailRow("Time zone", event.timezone)
                     if let location = event.location, !location.isEmpty {
                         detailRow("Location", location)
+                    }
+                    if let description = event.description, !description.isEmpty {
+                        detailRow("Description", description)
+                    }
+                    if let campaign = event.campaignName, !campaign.isEmpty {
+                        detailRow("Campaign", campaign)
                     }
                     customFields
                 }
@@ -177,21 +214,6 @@ struct EventDetailView: View {
         }
     }
 
-    // MARK: - Date formatting
-
-    private static func dateRange(startsAt: String, endsAt: String?) -> String {
-        let start = parse(startsAt).map { $0.formatted(date: .abbreviated, time: .shortened) } ?? startsAt
-        guard let endsAt, !endsAt.isEmpty else { return start }
-        let end = parse(endsAt).map { $0.formatted(date: .abbreviated, time: .shortened) } ?? endsAt
-        return "\(start) – \(end)"
-    }
-
-    private static func parse(_ iso: String) -> Date? {
-        let withFractional = ISO8601DateFormatter()
-        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFractional.date(from: iso) { return date }
-        return ISO8601DateFormatter().date(from: iso)
-    }
 }
 
 extension EventDetailView {
@@ -203,8 +225,13 @@ extension EventDetailView {
         var errorMessage: String?
 
         func load(eventID: UUID, api: any ScanmeAPI) async {
+            errorMessage = nil
+            if detail == nil { detail = EventDetailCache.load(eventID) }
             do {
-                detail = try await api.event(eventID)
+                let fresh = try await api.event(eventID)
+                guard !Task.isCancelled else { return }
+                detail = fresh
+                EventDetailCache.save(fresh)
             } catch let e as APIError {
                 errorMessage = e.message
             } catch {

@@ -36,6 +36,10 @@ final class EventsAdminUITests: XCTestCase {
         XCTAssertTrue(edit.waitForExistence(timeout: 5), "owners see Edit")
         edit.tap()
         let fields = app.buttons["editEvent.fields"]
+        for _ in 0..<8 {
+            if fields.exists && fields.isHittable { break }
+            app.swipeUp()
+        }
         XCTAssertTrue(fields.waitForExistence(timeout: 5))
         fields.tap()
         let label = app.textFields["fields.label"]
@@ -46,7 +50,8 @@ final class EventsAdminUITests: XCTestCase {
         XCTAssertTrue(add.isEnabled, "a label is enough for a text field")
         add.tap()
         XCTAssertTrue(app.staticTexts["Budget (USD)"].waitForExistence(timeout: 5), "the field is listed")
-        app.navigationBars.buttons.firstMatch.tap()  // back to the edit sheet
+        app.navigationBars["Custom fields"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
 
         // The detail's collapsed details card lists the field after any visit to the sheet.
@@ -60,7 +65,7 @@ final class EventsAdminUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
         let archive = app.buttons["editEvent.archive"]
         var scrolls = 0
-        while !archive.exists, scrolls < 5 { app.swipeUp(); scrolls += 1 }
+        while !archive.isHittable, scrolls < 8 { app.swipeUp(); scrolls += 1 }
         XCTAssertTrue(archive.waitForExistence(timeout: 5), "archive action")
         archive.tap()
         app.buttons["editEvent.archive.confirm"].firstMatch.tap()

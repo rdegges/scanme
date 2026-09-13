@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Opt-in, ad-hoc SIMULATOR TESTING ONLY. Never use for a device/distribution build. -->
+    <key>application-identifier</key>
+    <string>SCANMEQA.co.scanme.app</string>
+    <key>keychain-access-groups</key>
+    <array><string>SCANMEQA.co.scanme.app</string></array>
+</dict>
+</plist>

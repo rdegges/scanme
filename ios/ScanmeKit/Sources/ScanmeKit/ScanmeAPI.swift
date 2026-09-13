@@ -27,6 +27,7 @@ public protocol ScanmeAPI: Sendable {
     func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut
     func listLeads(eventId: UUID) async throws -> LeadListResponse
     func lead(_ id: UUID) async throws -> LeadOut
+    func leadImage(_ id: UUID) async throws -> Data
     func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut
     /// Capturer, admins, and the owner may delete; the server enforces it (403 otherwise).
     func deleteLead(_ id: UUID) async throws
@@ -43,6 +44,16 @@ extension APIClient: ScanmeAPI {}
 /// In-memory ScanmeAPI for UI tests and previews. Deterministic, no network, no auth.
 /// Lives in ScanmeKit so it can build DTOs via their internal initializers.
 public actor FakeAPI: ScanmeAPI {
+    public func leadImage(_ id: UUID) async throws -> Data {
+        try checkAuth()
+        guard leadsById[id] != nil, let key = imageKeys[id], let data = uploadedImages[key] else {
+            throw APIError(status: 404, message: "Captured photo is not available in this demo.")
+        }
+        return data
+    }
+    private var imageKeys: [UUID: String] = [:]
+    private var uploadedImages: [String: Data] = [:]
+    private var expirePhotoUpload: Bool
     public let userId = UUID()
     /// The seeded account's role at launch ("owner" by default; UITEST_ROLE=member exercises the
     /// member views). `currentRole` follows an ownership transfer.
@@ -85,7 +96,7 @@ public actor FakeAPI: ScanmeAPI {
     public init(
         authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFails: Bool = false,
-        otherUserOnSignIn: Bool = false
+        otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
@@ -102,6 +113,7 @@ public actor FakeAPI: ScanmeAPI {
                     disabledAt: "2026-06-01T12:00:00Z", createdAt: "2026-05-03T09:00:00Z"),
         ]
         self.authFault = authFault
+        self.expirePhotoUpload = expirePhotoUpload
         self.eventsOffline = eventsOffline
         self.ingestFails = ingestFails
         self.otherUserOnSignIn = otherUserOnSignIn
@@ -252,9 +264,10 @@ public actor FakeAPI: ScanmeAPI {
     public func createEvent(_ event: EventCreate) async throws -> EventOut {
         let out = EventOut(
             id: UUID(), name: event.name, timezone: event.timezone,
-            startsAt: event.startsAt, endsAt: event.endsAt ?? event.startsAt, location: event.location,
+            startsAt: event.startsAt, endsAt: event.endsAt, location: event.location,
             status: "active", consentBasis: "legitimate_interest",
-            noticeVersion: "v1", createdBy: userId, createdAt: event.startsAt
+            noticeVersion: "v1", createdBy: userId, createdAt: ISO8601DateFormatter().string(from: .now),
+            description: event.description, campaignName: event.campaignName
         )
         events.insert(out, at: 0)
         return out
@@ -268,7 +281,7 @@ public actor FakeAPI: ScanmeAPI {
             id: e.id, name: e.name, timezone: e.timezone, startsAt: e.startsAt, endsAt: e.endsAt,
             location: e.location, status: e.status, consentBasis: e.consentBasis,
             noticeVersion: e.noticeVersion, createdBy: e.createdBy, createdAt: e.createdAt,
-            customFields: customFieldsByEvent[id] ?? []
+            customFields: customFieldsByEvent[id] ?? [], description: e.description, campaignName: e.campaignName
         )
     }
 
@@ -292,11 +305,14 @@ public actor FakeAPI: ScanmeAPI {
         let e = events[idx]
         let updated = EventOut(
             id: e.id, name: patch.name ?? e.name, timezone: patch.timezone ?? e.timezone,
-            startsAt: patch.startsAt ?? e.startsAt, endsAt: patch.endsAt ?? e.endsAt,
+            startsAt: patch.startsAt ?? e.startsAt,
+            endsAt: { if case .set(let v) = patch.endsAt { return v } else { return e.endsAt } }(),
             location: { if case .set(let v) = patch.location { return v } else { return e.location } }(),
             status: patch.status ?? e.status,
             consentBasis: e.consentBasis, noticeVersion: e.noticeVersion, createdBy: e.createdBy,
-            createdAt: e.createdAt
+            createdAt: e.createdAt,
+            description: { if case .set(let v) = patch.description { return v } else { return e.description } }(),
+            campaignName: { if case .set(let v) = patch.campaignName { return v } else { return e.campaignName } }()
         )
         events[idx] = updated
         return updated
@@ -304,16 +320,21 @@ public actor FakeAPI: ScanmeAPI {
 
     public func exportLeads(eventId: UUID, format: ExportFormat) async throws -> Data {
         try checkAuth()
-        guard events.contains(where: { $0.id == eventId }) else {
+        guard let event = events.first(where: { $0.id == eventId }) else {
             throw APIError(status: 404, message: "event not found")
         }
         let leads = leadsByEvent[eventId] ?? []
         switch format {
         case .json:
-            struct Body: Encodable { let eventId: String; let count: Int; let leads: [LeadOut] }
+            struct Body: Encodable {
+                let eventId: String; let eventName: String; let campaignName: String?
+                let eventDescription: String?; let count: Int; let leads: [LeadOut]
+            }
             let enc = JSONEncoder()
             enc.keyEncodingStrategy = .convertToSnakeCase
-            return try enc.encode(Body(eventId: eventId.uuidString, count: leads.count, leads: leads))
+            return try enc.encode(Body(eventId: eventId.uuidString, eventName: event.name,
+                                       campaignName: event.campaignName, eventDescription: event.description,
+                                       count: leads.count, leads: leads))
         case .csv:
             // The server's template is longer; the fake keeps the rule that matters here: no email, no row.
             var rows = ["Email Address,First Name,Last Name,Company Name,Job Title"]
@@ -328,6 +349,10 @@ public actor FakeAPI: ScanmeAPI {
     public func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {
         try checkAuth()
         if ingestFails { throw APIError(status: 503, message: "server unavailable") }
+        if expirePhotoUpload, lead.imageObjectKey != nil {
+            expirePhotoUpload = false
+            throw APIError(status: 422, message: "capture_image_expired")
+        }
         guard events.contains(where: { $0.id == eventId }) else {
             throw APIError(status: 404, message: "event not found")  // matches the backend's _get_event
         }
@@ -347,9 +372,12 @@ public actor FakeAPI: ScanmeAPI {
             extractionState: lead.imageObjectKey != nil ? "pending" : nil, needsReview: false,
             consentBasis: lead.optedIn ? "consent" : "legitimate_interest",
             consentMethod: lead.optedIn ? "explicit_toggle" : "event_default",
-            dedupState: "primary", capturedAt: lead.capturedAt, createdAt: lead.capturedAt
+            dedupState: "primary", capturedAt: lead.capturedAt, createdAt: lead.capturedAt,
+            phoneRaw: lead.phoneRaw, linkedinUrl: lead.linkedinUrl,
+            hasCaptureImage: lead.imageObjectKey != nil
         )
         existing.append(out)
+        imageKeys[out.id] = lead.imageObjectKey
         leadsByEvent[eventId] = existing
         leadsById[out.id] = out
         if lead.imageObjectKey != nil { extractable.insert(out.id) }
@@ -381,14 +409,15 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     public func presignUpload(contentType: String, ext: String) async throws -> UploadResponse {
-        UploadResponse(
-            uploadUrl: "https://uitest.local/put/\(UUID().uuidString)",
-            objectKey: "\(UUID().uuidString).\(ext)", expiresIn: 300
+        let key = "\(UUID().uuidString).\(ext)"
+        return UploadResponse(
+            uploadUrl: "https://uitest.local/put/\(key)",
+            objectKey: key, expiresIn: 300
         )
     }
 
     public func uploadImage(to url: URL, fileURL: URL, contentType: String) async throws {
-        // No network in the fake; the image "upload" always succeeds.
+        uploadedImages[url.lastPathComponent] = try Data(contentsOf: fileURL)
     }
 
     public func extractionStatus(leadId: UUID) async throws -> ExtractionStatusOut {
@@ -424,7 +453,8 @@ public actor FakeAPI: ScanmeAPI {
             notes: base.notes, hotFlag: base.hotFlag, scorable: true, sourceType: base.sourceType,
             extractionState: "done", needsReview: false, consentBasis: base.consentBasis,
             consentMethod: base.consentMethod, dedupState: base.dedupState,
-            capturedAt: base.capturedAt, createdAt: base.createdAt
+            capturedAt: base.capturedAt, createdAt: base.createdAt,
+            phoneRaw: base.phoneRaw, linkedinUrl: base.linkedinUrl
         )
     }
 
@@ -435,11 +465,17 @@ public actor FakeAPI: ScanmeAPI {
         }
         leadsByEvent[lead.eventId]?.removeAll { $0.id == id }
         extractable.remove(id)
+        if let key = imageKeys.removeValue(forKey: id), !imageKeys.values.contains(key) {
+            uploadedImages.removeValue(forKey: key)
+        }
     }
 
     public func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
         // The teammate's lead is stored like any other, so it is editable too (shared list).
-        guard let base = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
+        guard let stored = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
+        // Materialize the extraction before applying edits. Otherwise a hot-only PATCH used
+        // the original empty photo row, losing the fields that GET had already shown the rep.
+        let base = withSimulatedExtraction(stored)
         // Field-level merge, mirroring the server: only `.set` fields change, `.set(nil)` clears.
         func apply<T>(_ p: Patch<T>, _ current: T?) -> T? {
             if case .set(let v) = p { return v }
@@ -454,7 +490,8 @@ public actor FakeAPI: ScanmeAPI {
             scorable: base.scorable, sourceType: base.sourceType, extractionState: base.extractionState,
             needsReview: apply(patch.needsReview, base.needsReview) ?? base.needsReview,
             consentBasis: base.consentBasis, consentMethod: base.consentMethod, dedupState: base.dedupState,
-            capturedAt: base.capturedAt, createdAt: base.createdAt
+            capturedAt: base.capturedAt, createdAt: base.createdAt,
+            phoneRaw: apply(patch.phoneRaw, base.phoneRaw), linkedinUrl: apply(patch.linkedinUrl, base.linkedinUrl)
         )
         updated.capturedByName = base.capturedByName
         updated.updatedBy = userId

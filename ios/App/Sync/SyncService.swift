@@ -39,8 +39,21 @@ final class SyncService {
     init(api: any ScanmeAPI, context: ModelContext) {
         self.api = api
         self.context = context
+        // A process killed during upload/ingest leaves a durable "syncing" state. No request
+        // from that process is still running; retry its original idempotency key on launch.
+        let interrupted = SyncStatus.syncing.rawValue
+        if let records = try? context.fetch(FetchDescriptor<LeadRecord>(
+            predicate: #Predicate { $0.statusRaw == interrupted }
+        )) {
+            for record in records { record.status = .pending }
+            try? context.save()
+        }
         refreshPendingCount()
     }
+
+    // No actor-isolated teardown is needed. Avoid the inferred isolated-deinit back-deploy
+    // crash on older iOS runtimes when released outside a Swift task (swiftlang/swift#88036).
+    nonisolated deinit { }
 
     /// Queued: waiting or in flight. Failed: an ingest the server rejected or a stalled edit (a
     /// synced lead whose changed fields the server refused). The two never overlap.
@@ -85,19 +98,21 @@ final class SyncService {
     /// guard in `send`) is what prevents a refresh / scene-active sync from double-sending a lead an
     /// immediate capture sync is already mid-flight on.
     func syncPending() async {
-        guard !isSyncing else { return }
+        guard !sealed, !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
 
         let pending = SyncStatus.pending.rawValue
         let failed = SyncStatus.failed.rawValue
-        var unsent = FetchDescriptor<LeadRecord>(
+        let unsent = FetchDescriptor<LeadRecord>(
             predicate: #Predicate { $0.statusRaw == pending || $0.statusRaw == failed },
             sortBy: [SortDescriptor(\.capturedAt, order: .forward)]
         )
-        unsent.fetchLimit = 200
         let now = Date.now
-        for record in (try? context.fetch(unsent)) ?? [] where isDue(record, now: now) {
+        // Apply the work limit after eligibility: 200 old terminal failures must not starve
+        // a newer capture or a retry that is actually due.
+        let due = ((try? context.fetch(unsent)) ?? []).filter { isDue($0, now: now) }.prefix(200)
+        for record in due {
             await send(record)
         }
 
@@ -111,7 +126,6 @@ final class SyncService {
                record.extractionState == .pending {
                 await pollAndMerge(record, serverId: id, maxAttempts: 2)
             }
-            reclaimImageIfDone(record)  // I4: drop the local JPEG once it's no longer needed
         }
 
         // Push any rep edits to already-synced leads (PATCH, not re-ingest).
@@ -141,6 +155,7 @@ final class SyncService {
     /// carries the edits). Sends the dirty fields, round after round, until none are left or a
     /// request fails; leaves the flag set to retry a transient failure.
     func syncEdit(_ lead: LeadRecord) async {
+        guard !sealed else { return }
         guard lead.pendingEditSync, let serverId = lead.serverLeadID else { return }
         guard !editsInFlight.contains(lead.clientUUID) else { return }
         editsInFlight.insert(lead.clientUUID)
@@ -154,7 +169,7 @@ final class SyncService {
                 let updated = try await api.patchLead(
                     serverId, LeadPatch(before, needsReview: beforeNeedsReview, dirty: sent)
                 )
-                guard !lead.isDeleted else { return }  // a pull removed it meanwhile (deleted on the server)
+                guard !sealed, !lead.isDeleted else { return }
                 // Only fields still holding the value we sent become clean; one edited again while
                 // the request was in flight stays dirty and goes out in the next round.
                 let clean = LeadPatch.unchanged(
@@ -166,7 +181,6 @@ final class SyncService {
                 lead.apply(updated, preserving: lead.dirtyFields)
                 lead.lastError = nil
                 try? context.save()
-                reclaimImageIfDone(lead)
             } catch let error as APIError where error.status == 401 {
                 return  // I2: auth-fatal; the client reported it, the edit stays queued for after re-auth
             } catch let error as APIError where (400..<500).contains(error.status) && error.status != 429 {
@@ -281,7 +295,6 @@ final class SyncService {
         // PATCH for) — the rep's edit owns the cleared state until it syncs.
         if !record.pendingEditSync { record.needsReview = lead.needsReview }
         try? context.save()
-        reclaimImageIfDone(record)
     }
 
     private func send(_ record: LeadRecord) async {
@@ -294,19 +307,21 @@ final class SyncService {
             //    the object key. Skipped on retry once the key is set.
             if record.imageObjectKey == nil, let path = record.imageLocalPath {
                 let presign = try await api.presignUpload(contentType: "image/jpeg", ext: "jpg")
+                guard !sealed, !record.isDeleted else { return }
                 guard let uploadURL = URL(string: presign.uploadUrl) else {
                     throw APIError(status: -1, message: "bad upload URL")
                 }
                 try await api.uploadImage(
                     to: uploadURL, fileURL: URL(fileURLWithPath: path), contentType: "image/jpeg"
                 )
+                guard !sealed, !record.isDeleted else { return }
                 record.imageObjectKey = presign.objectKey
                 try? context.save()
             }
 
             // 2) Ingest the lead (idempotent on clientUUID; carries the image object key).
             let out = try await api.ingestLead(eventId: record.eventID, lead: record.toLeadCreate())
-            guard !record.isDeleted else { return }  // deleted on this phone while the request was out
+            guard !sealed, !record.isDeleted else { return }
             record.status = .synced
             record.serverLeadID = out.id
             // Who captured it, as the server recorded it, so "Mine" and delete rights are right at once.
@@ -321,10 +336,16 @@ final class SyncService {
                 record.extractionState = ExtractionState(rawValue: state)
             }
             record.serverUpdatedAt = out.updatedAt
+            record.needsReview = out.needsReview
             try? context.save()
             // Extraction is async; the caller (sync/syncPending) polls + merges it.
             // An edit made while the ingest was in flight now has a server id to PATCH against.
             if record.pendingEditSync { await syncEdit(record) }
+        } catch let error as APIError where error.isCaptureImageExpired && record.imageLocalPath != nil {
+            // An upload can expire while the lead waits offline before ingest. The rejected
+            // transaction stored no receipt; retry this same capture with a fresh upload.
+            record.imageObjectKey = nil
+            fail(record, status: -1, message: "Re-uploading the saved original photo…")
         } catch let error as APIError where error.status == 401 {
             // I2: a 401 escapes only after APIClient's single refresh failed → auth is dead. Don't
             // burn an attempt or mark Failed; leave it pending to drain after re-auth, and re-auth.
@@ -372,7 +393,6 @@ final class SyncService {
                     record.needsReview = (resolved == .failed) ? true : status.needsReview
                 }
                 try? context.save()
-                reclaimImageIfDone(record)
                 return
             }
             if attempt < maxAttempts - 1 { try? await Task.sleep(for: .seconds(1.5)) }
@@ -384,6 +404,7 @@ final class SyncService {
     /// than the server state already applied is ignored.
     private func mergeExtracted(_ lead: LeadOut, into record: LeadRecord) {
         guard record.isCurrent(lead.updatedAt) else { return }
+        record.hasCaptureImage = lead.hasCaptureImage ?? (lead.sourceType == "photo" || lead.extractionState != nil)
         let dirty = record.dirtyFields
         func fill(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, String?>, _ extracted: String?) {
             guard !dirty.contains(field), record[keyPath: keyPath]?.isEmpty ?? true else { return }
@@ -403,17 +424,8 @@ final class SyncService {
         record.serverUpdatedAt = lead.updatedAt
     }
 
-    /// Delete the on-disk capture image once it's no longer needed (I4): the lead has synced and
-    /// extraction finished cleanly (`.done`, not flagged for review). Photos for needs-review /
-    /// failed leads are KEPT so the rep can transcribe the badge by hand. `imageObjectKey` is
-    /// retained regardless (it's just a reference, not PII).
-    private func reclaimImageIfDone(_ record: LeadRecord) {
-        guard record.status == .synced, let path = record.imageLocalPath,
-              record.extractionState == .done, !record.needsReview else { return }
-        ImageStore.delete(path: path)
-        record.imageLocalPath = nil
-        try? context.save()
-    }
+    // Originals remain available for review, including offline. Local deletion belongs to
+    // explicit lead removal / reconciliation or the session-wide wipe below.
 
     /// Remove everything this device holds for the deployment: every lead, every badge photo, and
     /// the cached event list. Used on sign-out, on a server-confirmed deactivation, and when a
@@ -436,6 +448,7 @@ final class SyncService {
             ok = false
         }
         EventsCache.clear()
+        EventDetailCache.clear()
         MeCache.clear()
         ExportFiles.removeAll()
         URLCache.shared.removeAllCachedResponses()

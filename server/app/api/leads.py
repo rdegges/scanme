@@ -1,16 +1,22 @@
+import asyncio
 import hashlib
 import logging
 import uuid
+from datetime import timedelta
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from botocore.exceptions import ClientError
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import storage
+from app.core.capture_images import lock_image
 from app.core.extraction import review_reasons
 from app.core.lead_views import lead_out, lead_outs
+from app.core.qualifiers import missing_required
 from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
@@ -140,6 +146,9 @@ async def _create_lead_with_dedup(
     # violate UNIQUE(lead_id, event_custom_field_id) and 500 the whole capture (B4).
     deduped_values = {cv.field_id: cv for cv in body.custom_values}
     field_keys = await _custom_field_keys(db, event.id, set(deduped_values), include_deleted=True)
+    missing_answers = await missing_required(
+        db, event.id, values={fid: cv.value for fid, cv in deduped_values.items()}
+    )
 
     # Transport/idempotent dedup backstop: same capture replayed.
     existing = (
@@ -149,6 +158,7 @@ async def _create_lead_with_dedup(
         return status.HTTP_200_OK, await _lead_out(db, existing), None
 
     # Business dedup: one primary lead per (event, email).
+    duplicate_photo = False
     if email:
         prim = (
             await db.execute(
@@ -160,7 +170,11 @@ async def _create_lead_with_dedup(
             )
         ).scalar_one_or_none()
         if prim is not None:
-            return status.HTTP_200_OK, await _lead_out(db, prim), None
+            if not body.image_object_key:
+                return status.HTTP_200_OK, await _lead_out(db, prim), None
+            # A reviewed/offline photo may already have an email at ingest. Keep the capture
+            # and its original, like a duplicate discovered by OCR, rather than discarding it.
+            duplicate_photo = True
 
     if body.opted_in:
         consent_basis, consent_method = "consent", "explicit_toggle"
@@ -189,13 +203,14 @@ async def _create_lead_with_dedup(
         "badge_raw_payload": body.badge_raw_payload,
         "badge_symbology": body.badge_symbology,
         "image_object_key": body.image_object_key,
+        "dedup_state": "duplicate" if duplicate_photo else "primary",
         "extraction_state": "pending" if body.image_object_key else None,
         # A photo lead's needs_review is decided by the worker once extraction finishes; a
         # manual/QR lead gets no extraction job at all, so it must be judged now or never.
         "needs_review": (
-            False
+            missing_answers
             if body.image_object_key
-            else _needs_review_no_extraction(email, body.last_name, body.company)
+            else missing_answers or _needs_review_no_extraction(email, body.last_name, body.company)
         ),
         "consent_basis": consent_basis,
         "consent_method": consent_method,
@@ -207,6 +222,7 @@ async def _create_lead_with_dedup(
     # Insert-or-skip across BOTH unique constraints (client_uuid + the email-primary partial
     # index) in a single statement. No savepoint and no in-transaction exception recovery
     # (which is fragile under asyncpg — a failed flush poisons the outer transaction).
+    image = await lock_image(db, body.image_object_key) if body.image_object_key else None
     stmt = pg_insert(Lead).values(**values).on_conflict_do_nothing().returning(Lead.id)
     new_id = (await db.execute(stmt)).scalar_one_or_none()
 
@@ -227,7 +243,21 @@ async def _create_lead_with_dedup(
             ).scalar_one_or_none()
         if winner is None:
             raise HTTPException(status.HTTP_409_CONFLICT, "duplicate lead")
-        return status.HTTP_200_OK, await _lead_out(db, winner), None
+        if body.image_object_key and winner.client_uuid != body.client_uuid:
+            # A concurrent primary won. The photo still gets its own provenance-only row.
+            values["dedup_state"] = "duplicate"
+            new_id = (await db.execute(
+                pg_insert(Lead).values(**values).on_conflict_do_nothing().returning(Lead.id)
+            )).scalar_one_or_none()
+            if new_id is None:
+                winner = (await db.execute(
+                    select(Lead).where(Lead.client_uuid == body.client_uuid)
+                )).scalar_one()
+        if new_id is None:
+            return status.HTTP_200_OK, await _lead_out(db, winner), None
+
+    if image is not None:
+        image.delete_after = None  # keep the original for as long as its lead exists
 
     for field_id, cv in deduped_values.items():
         db.add(
@@ -381,6 +411,37 @@ async def get_lead(
     return await lead_out(db, await _load_lead(db, lead_id))
 
 
+@router.get("/leads/{lead_id}/image")
+async def get_lead_image(
+    lead_id: uuid.UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The original, behind the same active-account checks as the shared lead record.
+
+    No public or transferable signed read URL. Binary/no-sniff avoids serving an uploaded
+    SVG/HTML as active web content; native clients decode supported image formats locally.
+    """
+    lead = await _load_lead(db, lead_id)
+    if not lead.image_object_key:
+        raise HTTPException(404, "no captured photo is attached to this lead")
+    try:
+        data = await asyncio.to_thread(storage.get_object, lead.image_object_key)
+    except storage.ObjectTooLarge as exc:
+        raise HTTPException(413, "captured photo exceeds the size limit") from exc
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code")
+        if code in {"NoSuchKey", "NotFound", "404"}:
+            raise HTTPException(404, "captured photo is no longer available") from exc
+        raise HTTPException(503, "captured photo is temporarily unavailable") from exc
+    except Exception as exc:  # noqa: BLE001 — never expose credentials/storage details
+        raise HTTPException(503, "captured photo is temporarily unavailable") from exc
+    return Response(data, media_type="application/octet-stream", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": 'attachment; filename="capture"',
+    })
+
+
 @router.get("/leads/{lead_id}/extraction", response_model=ExtractionStatusOut)
 async def get_extraction_status(
     lead_id: uuid.UUID,
@@ -427,6 +488,16 @@ async def patch_lead(
     lead = await _load_lead(db, lead_id, for_update=True)
     data = body.model_dump(exclude_unset=True)
     custom_values = data.pop("custom_values", None)
+    missing_answers = await missing_required(
+        db, lead.event_id, lead_id=lead.id,
+        values=(
+            {cv["field_id"]: cv["value"] for cv in custom_values}
+            if custom_values is not None else None
+        ),
+    )
+    if data.get("needs_review") is False and missing_answers:
+        raise HTTPException(422, "answer the required event questions before completing review")
+    lead.edited_fields = sorted(set(lead.edited_fields or []) | data.keys())
     if data.get("email"):
         data["email"] = str(data["email"]).lower()
     for field, value in data.items():
@@ -445,6 +516,8 @@ async def patch_lead(
         and data.keys() & _REVIEW_POLICY_FIELDS
     ):
         lead.needs_review = _needs_review_no_extraction(lead.email, lead.last_name, lead.company)
+    if missing_answers:
+        lead.needs_review = True
     if custom_values is not None:
         # Last-wins de-dupe by field_id so a repeated field_id can't violate the unique
         # constraint and 500 (B4); the key is looked up server-side, not taken from client (B9).
@@ -492,4 +565,8 @@ async def delete_lead(
     db: AsyncSession = Depends(get_db),
 ):
     lead = await _load_lead_for_delete(db, lead_id, user)
+    if lead.image_object_key:
+        image = await lock_image(db, lead.image_object_key)
+        # Don't let a still-valid PUT recreate an object after its final delete.
+        image.delete_after = max(now(), image.upload_expires_at + timedelta(minutes=5))
     await db.delete(lead)

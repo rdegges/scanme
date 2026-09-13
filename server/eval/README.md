@@ -1,6 +1,6 @@
 # Extraction eval
 
-A small, deterministic, **no-PII** corpus for validating the server-side Claude vision
+A small, fixed, **synthetic-contact** corpus for validating the server-side Claude vision
 extraction (M1 §15). Each image has known ground truth; the harness scores the configured
 `ExtractionProvider` against it.
 
@@ -21,12 +21,11 @@ are never committed. Drop your own (or the 3 safe mockups noted below) here with
 
 ## Run it
 
-The eval is only meaningful with the **real Claude provider** (a key). From `server/`:
+The eval is only meaningful with the **real Claude provider** (a key). Set it privately in
+`server/.env`; do not paste API keys into shell arguments. From `server/`:
 
 ```sh
-docker compose run --rm --no-deps \
-  -e EXTRACTION_PROVIDER=claude -e ANTHROPIC_API_KEY=sk-ant-... \
-  api uv run python eval/run_eval.py
+make eval
 ```
 
 It prints a per-image pass/fail table (fields + `needs_review`) and aggregate accuracy, and
@@ -41,12 +40,31 @@ docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
    pip install -q pillow && python server/eval/generate_images.py"
 ```
 
-## Calibration result (2026-06-25, claude-sonnet-4-6)
+## Regression result (2026-09-07)
 
-First real-Claude run over the corpus: **14/15 images fully correct, 99% per-field**, and a clean
-confidence separation — good images score ≥0.95, the blurry card ~0.72. The threshold sweep showed
-**0.75–0.95 all give 15/15 `needs_review` accuracy**, so the default is now **0.85** (margin against
-drift; degraded captures route to review, clean ones auto-accept). The one field miss is `img04`
-("España" extracted as "Spain" — literal-vs-normalized, lead still correct).
+With the stricter transcription prompt, both `claude-sonnet-4-6` (the shipped default) and
+`claude-sonnet-5` passed **15/15 images, 105/105 labeled fields, and 15/15 review decisions**
+at threshold **0.85**. This run included the 12 committed images plus three local synthetic
+mockups. Earlier runs exposed translation of a printed country and attempted repair of an
+invalid email; the prompt now explicitly preserves printed language and forbids email repair.
+
+This is a small regression corpus, not a representative accuracy benchmark. Model output is
+not deterministic, and confidence is not a calibrated probability of correctness. Test actual
+event layouts with consented data before relying on a model, and keep human review available.
 
 Re-run this eval (and re-tune the threshold in `app/config.py`) whenever the model id changes.
+
+## Exercise the deployed pipeline
+
+`live_smoke.py` sends the committed fixtures through the actual HTTP API, private uploads,
+worker, and exports using synthetic owner/member accounts. It creates test data and consumes
+extraction usage; see [Testing](../../docs/testing.md) for required environment variables and
+the separate native OIDC test. No live credentials or hosted test identity configuration are
+committed to the repository.
+
+The hosted check also covers single-/multi-day event edits, clearing the optional end date,
+description/campaign export metadata, and authenticated teammate access to byte-identical
+originals after extraction. It deletes the repeated capture and checks that its image API is
+immediately unavailable; verify eventual object deletion separately after the signed-upload
+URL expiry plus the cleanup grace period. The remaining fictional originals are retained for
+native review, just like real leads would be.

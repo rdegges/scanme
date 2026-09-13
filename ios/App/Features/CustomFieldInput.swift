@@ -17,11 +17,12 @@ struct CustomFieldInput: View {
     private var content: some View {
         switch CustomFieldType(rawValue: field.fieldType) {
         case .boolean:
-            Toggle(labelText, isOn: Binding(
-                get: { value == "true" },
-                set: { value = $0 ? "true" : "false" }
-            ))
-            .tint(Theme.Palette.accent)
+            // An unanswered question differs from an explicit No, especially when required.
+            Picker(labelText, selection: $value) {
+                Text("Choose…").tag("")
+                Text("Yes").tag("true")
+                Text("No").tag("false")
+            }
         case .singleSelect:
             Picker(labelText, selection: $value) {
                 Text("—").tag("")

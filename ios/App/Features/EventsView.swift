@@ -26,8 +26,8 @@ struct EventsView: View {
                 }
                 .task { await model.load(api: env.api) }
                 .refreshable { await model.load(api: env.api) }
-                .environment(model)
         }
+        .environment(model)
     }
 
     private var canManage: Bool { Role.isAdmin(env.session.role) }
@@ -48,6 +48,7 @@ struct EventsView: View {
                 // Nothing at all and the load failed: the error, with a retry, not an empty state
                 // that tells an admin to create an event or a member to ask for one.
                 ScanmeErrorState(message: message) { Task { await model.load(api: env.api) } }
+                    .scrollableState()
             } else if model.visible.isEmpty {
                 if let message = model.errorMessage {
                     Text(message)  // a refresh failed; the scope is empty for its own reason
@@ -93,13 +94,14 @@ struct EventsView: View {
         ScanmeEmptyState(
             icon: "calendar.badge.plus",
             title: "No events yet",
-            message: "Create your first event, then start capturing booth leads in seconds."
+            message: "Create an event to start capturing leads."
         ) {
-            Button("Create your first event") { showingCreate = true }
+            Button("Create event") { showingCreate = true }
                 .buttonStyle(PrimaryButtonStyle())
                 .frame(maxWidth: 280)
                 .accessibilityIdentifier("events.empty.create")
         }
+        .scrollableState()
     }
 
     /// A rep whose admin has not created the event yet. Members cannot create one.
@@ -109,6 +111,7 @@ struct EventsView: View {
             title: "No active events",
             message: "Ask an admin to create one. It appears here as soon as they do."
         ) { EmptyView() }
+            .scrollableState()
             .accessibilityIdentifier("events.memberEmpty")
     }
 
@@ -118,6 +121,7 @@ struct EventsView: View {
             title: "No past events",
             message: "Events an admin archives move here."
         ) { EmptyView() }
+            .scrollableState()
             .accessibilityIdentifier("events.pastEmpty")
     }
 
@@ -179,10 +183,9 @@ private struct EventRow: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
             Text(event.name)
                 .font(Theme.Typography.heading)
-            HStack(spacing: Theme.Spacing.sm) {
-                Text(Self.displayDate(event.startsAt))
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Text(EventDay.summary(start: event.startsAt, end: event.endsAt, timezone: event.timezone))
                 if let location = event.location, !location.isEmpty {
-                    Text("·")
                     Text(location)
                 }
             }
@@ -192,49 +195,20 @@ private struct EventRow: View {
         .padding(.vertical, Theme.Spacing.xs)
     }
 
-    /// Parse the ISO-8601 `startsAt` string for display; fall back to the raw string if it
-    /// doesn't parse (the DTO keeps timestamps as strings).
-    private static func displayDate(_ iso: String) -> String {
-        guard let date = isoParser.date(from: iso) else { return iso }
-        return date.formatted(date: .abbreviated, time: .shortened)
-    }
-
-    private static let isoParser: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
 }
 
-/// Create-event sheet: name, timezone (defaults to the device zone), and a start-date picker
-/// serialized to an ISO-8601 string for `EventCreate.startsAt`.
+/// Date-only event creation with optional metadata and an explicit single-day default.
 private struct CreateEventSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
     let model: EventsModel
 
-    @State private var name = ""
-    @State private var timezone = TimeZone.current.identifier
-    @State private var startsAt = Date.now
+    @State private var draft = EventFormDraft()
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Event") {
-                    TextField("Name", text: $name)
-                        .textInputAutocapitalization(.words)
-                        .accessibilityIdentifier("createEvent.name")
-                    TimeZonePicker(selection: $timezone)
-                }
-                Section("Start") {
-                    DatePicker(
-                        "Starts",
-                        selection: $startsAt,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                    // Wall time in the event's zone, not the phone's: 9:00 in New York is 9:00.
-                    .environment(\.timeZone, TimeZone(identifier: timezone) ?? .current)
-                }
+                EventFormFields(draft: $draft, prefix: "createEvent")
                 if let message = model.errorMessage {
                     Section {
                         Text(message)
@@ -243,6 +217,8 @@ private struct CreateEventSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .disabled(model.isLoading)
             .navigationTitle("New Event")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -254,6 +230,11 @@ private struct CreateEventSheet: View {
                         .disabled(!canSubmit)
                         .accessibilityIdentifier("createEvent.submit")
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { FormKeyboard.dismiss() }
+                        .accessibilityIdentifier("createEvent.keyboardDone")
+                }
             }
             .overlay {
                 if model.isLoading {
@@ -264,20 +245,14 @@ private struct CreateEventSheet: View {
     }
 
     private var canSubmit: Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !model.isLoading
+        draft.valid && !model.isLoading
     }
 
     private func submit() {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedTimezone = timezone.trimmingCharacters(in: .whitespacesAndNewlines)
-        let iso = ISO8601DateFormatter().string(from: startsAt)
+        let event = draft.create
         Task {
             let ok = await model.create(
-                name: trimmedName,
-                timezone: trimmedTimezone,
-                startsAt: iso,
+                event: event,
                 api: env.api
             )
             if ok { dismiss() }

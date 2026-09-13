@@ -50,6 +50,7 @@ async def test_deactivation_is_immediate_and_kills_refresh(client):
     assert events.status_code == 401 and events.json()["detail"] == "account_disabled"
     refresh = await client.post("/v1/auth/refresh", json={"refresh_token": alice["refresh_token"]})
     assert refresh.status_code == 401
+    assert refresh.json()["detail"] == "account_disabled"
     # Re-enable: the old refresh token stays revoked, but signing in again works.
     r = await client.patch(
         f"/v1/users/{ids['alice']}", json={"disabled": False}, headers=auth(owner["access_token"])

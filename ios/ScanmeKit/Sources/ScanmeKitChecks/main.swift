@@ -195,6 +195,54 @@ func deadSessionChecks() async {
     client2.setUnauthorizedHandler { fired2.error = $0 }
     _ = try? await client2.me()
     c.ok(fired2.error != nil && fired2.error?.isAccountDisabled == false, "an ordinary expiry is reported as an expiry")
+
+    // A temporary refresh outage must keep the offline session and its refresh token.
+    for status in [429, 503] {
+        let temporaryStore = InMemoryTokenStore(accessToken: "stale", refreshToken: "still-valid")
+        MockURLProtocol.handler = { req in
+            if req.url!.path.hasSuffix("/v1/auth/refresh") {
+                return (HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
+                        Data(#"{"detail":"temporarily unavailable"}"#.utf8))
+            }
+            return unauthorized("invalid or expired token", req)
+        }
+        let temporaryClient = makeClient(temporaryStore)
+        let reported = FiredBox()
+        temporaryClient.setUnauthorizedHandler { reported.error = $0 }
+        do {
+            _ = try await temporaryClient.me()
+            c.ok(false, "refresh outage must throw")
+        } catch let error as APIError {
+            c.eq(error.status, status, "refresh outage keeps its retryable status")
+        } catch { c.ok(false, "unexpected refresh error") }
+        c.ok(reported.error == nil, "refresh outage must not sign the marketer out")
+        c.eq(temporaryStore.refreshToken, "still-valid", "refresh token survives outage")
+    }
+
+    // A late refresh must not resurrect credentials after a marketer signs out.
+    let signingOut = InMemoryTokenStore(accessToken: "old", refreshToken: "old-refresh")
+    MockURLProtocol.handler = { req in
+        signingOut.clear()
+        return ok200(#"{"access_token":"late","refresh_token":"late-refresh","token_type":"bearer","expires_in":900}"#, req)
+    }
+    do {
+        _ = try await makeClient(signingOut).refresh()
+        c.ok(false, "late refresh must be cancelled")
+    } catch is CancellationError { c.ok(true, "late refresh is cancelled") }
+    catch { c.ok(false, "unexpected late refresh error") }
+    c.ok(signingOut.accessToken == nil && signingOut.refreshToken == nil, "sign-out wins over an in-flight refresh")
+
+    // An authenticated response that arrives after sign-out must not hydrate old team data.
+    let leaving = InMemoryTokenStore(accessToken: "old", refreshToken: "old-refresh")
+    MockURLProtocol.handler = { req in
+        leaving.clear()
+        return ok200("[]", req)
+    }
+    do {
+        _ = try await makeClient(leaving).listEvents()
+        c.ok(false, "late team data must be cancelled")
+    } catch is CancellationError { c.ok(true, "late team data is discarded") }
+    catch { c.ok(false, "unexpected late data error") }
 }
 
 /// The export request as the server sees it: the format must travel as a query, not as a

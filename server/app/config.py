@@ -101,8 +101,6 @@ class Settings(BaseSettings):
     # extraction_stale_running_seconds and for jobs that failed only because no AI provider was
     # configured, once one is. Bounded per run so a backlog drains steadily.
     extraction_sweep_batch_size: int = 50
-    # PII default: delete the captured image once extraction reaches a terminal state.
-    retain_capture_image: bool = False
 
     # Leaderboard scoring (§13). The quality-weighted score is the four-term expression
     #   score = w_scorable*scorable + w_notes*notes + w_hot*hot + w_custom*custom_fields

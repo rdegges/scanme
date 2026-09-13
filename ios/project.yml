@@ -63,12 +63,29 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
 
+  ScanmeTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Scanme
+      - package: ScanmeKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: co.scanme.tests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   Scanme:
     build:
       targets:
         Scanme: all
         ScanmeUITests: [test]
+        ScanmeTests: [test]
     test:
       targets:
+        - ScanmeTests
         - ScanmeUITests
