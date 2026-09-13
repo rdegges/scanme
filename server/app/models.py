@@ -9,6 +9,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -332,6 +333,12 @@ class CaptureImage(Base):
     delete_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     deletion_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Measured against storage by the worker (spec STORE-1). NULL size means unmeasured, never
+    # zero; a failed measurement keeps the last size and records a sanitized reason.
+    byte_size: Mapped[int | None] = mapped_column(BigInteger)
+    size_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(200))
+    error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SyncReceipt(Base):

@@ -23,7 +23,15 @@ def _client(endpoint: str | None):
         region_name=settings.s3_region,
         aws_access_key_id=settings.s3_access_key_id,
         aws_secret_access_key=settings.s3_secret_access_key,
-        config=Config(signature_version="s3v4", s3=s3_opts),
+        # Bounded: a blackholed endpoint must fail fast enough for the worker to record the
+        # failure instead of being cancelled at its job timeout with nothing written.
+        config=Config(
+            signature_version="s3v4",
+            s3=s3_opts,
+            connect_timeout=10,
+            read_timeout=30,
+            retries={"max_attempts": 2, "mode": "standard"},
+        ),
     )
 
 
@@ -81,6 +89,21 @@ def get_object(object_key: str, *, max_bytes: int | None = None) -> bytes:
     if total > limit:
         raise ObjectTooLarge(f"object {object_key} exceeds max size of {limit} bytes")
     return b"".join(chunks)
+
+
+def object_size(object_key: str) -> int | None:
+    """The stored size of one object via HEAD, or None when storage has no such object. Blocking;
+    other provider errors propagate so the caller can record a stale measurement."""
+    from botocore.exceptions import ClientError
+
+    client = _client(settings.s3_internal_endpoint)
+    try:
+        head = client.head_object(Bucket=settings.s3_bucket, Key=object_key)
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+            return None
+        raise
+    return int(head["ContentLength"])
 
 
 def delete_object(object_key: str) -> None:

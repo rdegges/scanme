@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Storage{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<h1>Storage</h1>
+<p class="intro">The badge photos this deployment keeps on the server, measured against the configured storage. Counts are exact; bytes are what the worker has measured so far. Copies on phones, database rows, backups, and unrelated bucket contents are not included.</p>
+
+<section class="card" aria-labelledby="company-title">
+  <h2 id="company-title" class="card-title">Company</h2>
+  <dl class="stat-grid">
+    <div><dt>Photos in use</dt><dd>{{ usage.company_photos.objects }}</dd></div>
+    <div><dt>Measured size</dt><dd>{% if usage.company_photos.objects == 0 %}—{% elif usage.company_photos.unknown == usage.company_photos.objects %}Unknown{% else %}{{ human_bytes(usage.company_photos.known_bytes) }}{% if usage.company_photos.unknown %} <span class="person-email">+ {{ usage.company_photos.unknown }} unmeasured</span>{% endif %}{% endif %}</dd></div>
+    <div><dt>Abandoned uploads</dt><dd>{{ usage.abandoned.objects }}</dd></div>
+    <div><dt>Pending deletion</dt><dd>{{ usage.pending_deletion.objects }}</dd></div>
+  </dl>
+  <p class="field-help">Photos in use are referenced by at least one lead (primary or duplicate record).</p>
+  <dl class="meta-grid">
+    <div><dt>Abandoned upload size</dt><dd>{% if usage.abandoned.objects %}{{ bucket_bytes(usage.abandoned) }}{% else %}None{% endif %}; uploads no lead references, still inside their removal window.</dd></div>
+    <div><dt>Pending deletion size</dt><dd>{% if usage.pending_deletion.objects %}{{ bucket_bytes(usage.pending_deletion) }}{% else %}None{% endif %}; removal is due or in progress, and the object may still exist until the worker confirms.</dd></div>
+    <div><dt>Shared objects</dt><dd>{{ usage.shared_keys }} — one photo referenced by more than one lead; counted once here, listed under each event below.</dd></div>
+    <div><dt>Missing from storage</dt><dd>{{ usage.missing }} — a lead references the photo but storage returned nothing for it; the worker checks again on its next run.</dd></div>
+    <div><dt>Unmeasured</dt><dd>{{ usage.unmeasured }}{% if usage.unmeasured %} (the worker measures {{ batch }} every 10 minutes; sizes show as Unknown until then){% endif %}</dd></div>
+    <div><dt>Last successful measurement</dt><dd>{% if measured_local %}{{ measured_local }} ({{ zone }}) — older than about eight days means the worker is not running{% else %}Never{% endif %}</dd></div>
+    <div><dt>Last storage failure</dt><dd>{% if usage.last_error %}<span class="error-inline">{{ usage.last_error }}</span> at {{ error_local }} ({{ zone }}); a measurement or deletion did not succeed, earlier sizes are kept and may be stale, and the worker retries{% else %}None recorded{% endif %}</dd></div>
+  </dl>
+</section>
+
+<section class="card" aria-labelledby="events-title">
+  <h2 id="events-title" class="card-title">By event</h2>
+  {% if usage.events %}
+  <div class="table-scroll">
+  <table class="data-table">
+    <thead><tr><th scope="col">Event</th><th scope="col">On primary leads</th><th scope="col">On duplicate records</th><th scope="col">Pending deletion</th><th scope="col">Notes</th></tr></thead>
+    <tbody>
+    {% for eu in usage.events %}
+      <tr>
+        <td data-label="Event"><a class="person-name" href="/admin/events/{{ eu.event.id }}">{{ eu.event.name }}</a><span class="person-email">{{ eu.event.status | capitalize }}</span></td>
+        <td data-label="On primary leads">{{ eu.attached.objects }}<span class="person-email">{{ bucket_bytes(eu.attached) }}</span></td>
+        <td data-label="On duplicate records">{{ eu.duplicates.objects }}<span class="person-email">{{ bucket_bytes(eu.duplicates) }}</span></td>
+        <td data-label="Pending deletion">{{ eu.pending_deletion.objects }}<span class="person-email">{{ bucket_bytes(eu.pending_deletion) }}</span></td>
+        <td data-label="Notes">{% if eu.shared %}{{ eu.shared }} shared with another lead or event (not additive){% endif %}{% if eu.missing %}{% if eu.shared %}; {% endif %}{{ eu.missing }} missing from storage{% endif %}{% if not eu.shared and not eu.missing %}—{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="field-help">No events yet.</p>{% endif %}
+  <p class="field-help">Per-event columns list every photo the event's leads reference. A photo shared with another event appears under both, so the column totals can exceed the company figure above. Removing photos from an archived event is a separate, confirmed action that arrives in the next release.</p>
+</section>
+{% endblock %}

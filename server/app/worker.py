@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core import storage
+from app.core import storage, storage_usage
 from app.core.capture_images import claim_images, finish_delete
 from app.core.extraction import get_extraction_provider, review_reasons, valid_email
 from app.core.leads import touch
@@ -359,13 +359,46 @@ async def sweep_capture_images(ctx: dict) -> int:
     for key in keys:
         try:
             await asyncio.to_thread(storage.delete_object, key)
-        except Exception:  # noqa: BLE001 — the durable claim remains scheduled for retry
+        except Exception as exc:  # noqa: BLE001 — the durable claim remains scheduled for retry
             logger.warning("capture image deletion failed; will retry")
+            async with _session() as db:
+                await storage_usage.record_measurement(
+                    db, key, size=None, error=storage_usage.sanitize_error(exc)
+                )
             continue
         async with _session() as db:
             await finish_delete(db, key)
         count += 1
     return count
+
+
+async def sweep_storage_measurements(ctx: dict) -> int:
+    """Measure a bounded batch of photo objects against storage (spec STORE-1): register any
+    legacy attachments first, pick unmeasured then stalest keys, HEAD each outside a
+    transaction, and record the size, absence, or a sanitized failure."""
+    async with _session() as db:
+        await storage_usage.register_legacy_attachments(db)
+    async with _session() as db:
+        keys = await storage_usage.keys_to_measure(db)
+    measured = 0
+    for key in keys:
+        try:
+            size = await asyncio.wait_for(
+                asyncio.to_thread(storage.object_size, key), timeout=storage_usage.HEAD_TIMEOUT
+            )
+            error = None
+        except TimeoutError:
+            size, error = None, "Timeout"  # the provider hung: degraded, and visibly so
+        except Exception as exc:  # noqa: BLE001 — recorded, never raised into the cron
+            size = None
+            try:
+                error = storage_usage.sanitize_error(exc)
+            except Exception:  # noqa: BLE001 — the sanitizer itself must never end the run
+                error = type(exc).__name__
+        async with _session() as db:
+            await storage_usage.record_measurement(db, key, size=size, error=error)
+        measured += error is None
+    return measured
 
 
 async def sweep_browser_credentials(ctx: dict) -> int:
@@ -405,6 +438,7 @@ class WorkerSettings:
         cron(sweep_stuck_jobs, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}),
         cron(sweep_capture_images, minute=set(range(60)), second=30),
         cron(sweep_browser_credentials, minute=set(range(0, 60, 5)), second=45),
+        cron(sweep_storage_measurements, minute=set(range(2, 60, 10)), second=15),
         cron(sweep_admin_activity, minute={12}, second=30),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)

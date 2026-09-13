@@ -40,6 +40,9 @@ class Settings(BaseSettings):
 
     # Browser registration is explicit and never replaces the native client/callback.
     admin_portal_enabled: bool = False
+    # Photo objects measured per worker run (every 10 minutes); 50 keeps a 7-day refresh cycle
+    # for roughly 50,000 photos. Raise it for a larger archive.
+    storage_measure_batch: int = 50
     admin_base_url: str = "http://localhost:8000"
     web_oidc_client_id: str = ""
     web_oidc_redirect_uri: str = ""

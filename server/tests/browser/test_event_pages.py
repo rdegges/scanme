@@ -101,8 +101,8 @@ async def test_an_event_is_created_edited_and_archived_with_the_keyboard_alone(
     await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
     await expect(events_tab).to_have_attribute("aria-current", "page")
 
-    # Masthead again (six stops), then the page's own primary action, first in source order.
-    for _ in range(7):
+    # Masthead again (seven stops), then the page's own primary action, first in source order.
+    for _ in range(8):
         await page.keyboard.press("Tab")
     new_event = page.get_by_role("link", name="New event")
     await expect(new_event).to_be_focused()
@@ -112,7 +112,7 @@ async def test_an_event_is_created_edited_and_archived_with_the_keyboard_alone(
     await expect(events_tab).to_have_attribute("aria-current", "page")
 
     # Masthead, then the breadcrumb's Events link, then the form in source order.
-    for _ in range(8):
+    for _ in range(9):
         await page.keyboard.press("Tab")
     name_field = page.get_by_label("Event name")
     await expect(name_field).to_be_focused()

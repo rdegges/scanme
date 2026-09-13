@@ -18,6 +18,7 @@
       <a href="/admin/events"{% if request.url.path.startswith("/admin/events") %} aria-current="page"{% endif %}>Events</a>
       <a href="/admin/company"{% if request.url.path == "/admin/company" %} aria-current="page"{% endif %}>Company</a>
       <a href="/admin/team"{% if request.url.path.startswith("/admin/team") %} aria-current="page"{% endif %}>Team</a>
+      <a href="/admin/storage"{% if request.url.path == "/admin/storage" %} aria-current="page"{% endif %}>Storage</a>
     </nav>
     {% endif %}
   </header>

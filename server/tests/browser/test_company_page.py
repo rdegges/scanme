@@ -105,6 +105,7 @@ async def test_company_page_is_reachable_and_saveable_with_the_keyboard_alone(
         page.get_by_role("navigation").get_by_role("link", name="Events"),
         company_link,
         page.get_by_role("navigation").get_by_role("link", name="Team"),
+        page.get_by_role("navigation").get_by_role("link", name="Storage"),
     ):
         await page.keyboard.press("Tab")
         await expect(stop).to_be_focused()

@@ -21,7 +21,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import settings
-from app.core import auth, company, idempotency, lead_views, oidc, security, stats, storage
+from app.core import (
+    auth,
+    company,
+    idempotency,
+    lead_views,
+    oidc,
+    security,
+    stats,
+    storage,
+    storage_usage,
+)
 from app.core import events as configuration
 from app.core import export as exports
 from app.core import leads as corrections
@@ -1695,6 +1705,32 @@ async def event_export(
         content=result.body,
         media_type=result.media_type,
         headers={**exports.export_headers(result), "X-Content-Type-Options": "nosniff"},
+    )
+
+
+# --- Storage (spec STORE-1) ----------------------------------------------------------------- #
+
+
+@web.get("/storage")
+async def storage_page(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+    """Measured photo storage for the company and each event. Read-only: the worker measures;
+    this page reports counts, known bytes, what is still unmeasured, and the last failure."""
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    usage = await storage_usage.summary(db)
+    zone = (getattr(request.state, "company", None) or company.fallback()).default_timezone
+    return page(
+        request,
+        "storage.html",
+        user=user,
+        usage=usage,
+        bucket_bytes=storage_usage.bucket_bytes,
+        human_bytes=storage_usage.human_bytes,
+        batch=storage_usage.batch_size(),
+        measured_local=_local(usage.measured_at, zone) if usage.measured_at else None,
+        error_local=_local(usage.last_error_at, zone) if usage.last_error_at else None,
+        zone=zone,
     )
 
 

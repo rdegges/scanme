@@ -288,6 +288,7 @@ async def test_team_table_layout_focus_order_and_long_content(
         page.get_by_role("navigation").get_by_role("link", name="Events"),
         page.get_by_role("navigation").get_by_role("link", name="Company"),
         page.get_by_role("navigation").get_by_role("link", name="Team"),
+        page.get_by_role("navigation", name="Management").get_by_role("link", name="Storage"),
         page.locator("#email"),
         page.locator("#full_name"),
         page.locator("#role"),
@@ -533,4 +534,57 @@ async def test_lead_list_detail_and_export_page(portal, browser_page, width):
     await expect(page.get_by_role("heading", name="Export entire event")).to_be_visible()
     await expect(page.locator("dd").first).to_have_text("3")
     await page.screenshot(path=str(ARTIFACTS / f"export-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+
+
+@pytest.mark.parametrize("width", [1280, 375])
+async def test_storage_page_reports_measured_usage(portal, browser_page, width):
+    """The Storage page renders company totals and a populated per-event table at both widths."""
+    import httpx
+
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    await otp_sign_in(page, portal, "owner@example.com")
+    async with httpx.AsyncClient(base_url=portal) as api:
+        r = await api.post("/v1/auth/email/start", json={"email": "owner@example.com"})
+        code = get_email_provider().sent["owner@example.com"]
+        tokens = (
+            await api.post(
+                "/v1/auth/email/verify",
+                json={"auth_request_id": r.json()["auth_request_id"], "code": code},
+            )
+        ).json()
+        headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        ev = (
+            await api.post(
+                "/v1/events",
+                json={
+                    "name": "Internationale Fachmesse für Veranstaltungstechnik 2027",
+                    "timezone": "UTC",
+                    "starts_at": "2027-05-03",
+                },
+                headers=headers,
+            )
+        ).json()
+        upload = (
+            await api.post("/v1/uploads", json={"content_type": "image/jpeg"}, headers=headers)
+        ).json()
+        saved = await api.post(
+            f"/v1/events/{ev['id']}/leads",
+            json={
+                "client_uuid": "00000000-0000-4000-8000-0000000000aa",
+                "captured_at": "2027-05-03T10:15:00+00:00",
+                "source_type": "photo",
+                "image_object_key": upload["object_key"],
+                "email": "ada@example.com",
+            },
+            headers={**headers, "Idempotency-Key": "00000000-0000-4000-8000-0000000000aa"},
+        )
+        assert saved.status_code == 201, saved.text
+    await page.get_by_role("link", name="Storage").click()
+    await expect(page.get_by_role("cell", name="1 Unknown")).to_be_visible()
+    await expect(page.get_by_role("heading", name="Storage", exact=True)).to_be_visible()
+    await expect(page.get_by_text("Last successful measurement", exact=True)).to_be_visible()
+    await page.screenshot(path=str(ARTIFACTS / f"storage-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
