@@ -81,6 +81,28 @@ enum LocalDataOwner {
     }
 }
 
+/// Last-known company details (name, support email, privacy link, defaults) for offline use.
+enum CompanyCache {
+    private static let url: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("company-cache.json")
+    }()
+
+    static func save(_ company: CompanyOut) {
+        guard let data = try? JSONEncoder().encode(company) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    static func load() -> CompanyOut? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(CompanyOut.self, from: data)
+    }
+
+    static func clear() {
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
 /// The signed-in account as `/v1/me` last described it, so a cold launch with no signal still
 /// opens on Events (with the cached list) instead of the sign-in screen. Cleared with everything
 /// else on sign-out.

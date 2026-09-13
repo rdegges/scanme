@@ -40,7 +40,12 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .task { await loadPrivacyPolicy() }
+            .task {
+                // Opening Settings is one of the refresh points for company details (the
+                // others are sign-in and returning to the foreground).
+                if env.session.isSignedIn { await env.refreshCompany() }
+                await loadPrivacyPolicy()
+            }
             .onAppear { counts = sync.localCounts() }
             // Personal phones hold the team's data only while signed in. Say what goes before it goes.
             .confirmationDialog("Sign out and remove this device's data?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
@@ -75,9 +80,17 @@ struct SettingsView: View {
     }
 
     private var accountSection: some View {
-        Section("Account") {
+        Section {
             if let me = env.session.me {
-                LabeledContent("Organization", value: me.orgName)
+                LabeledContent("Organization", value: env.session.orgName ?? me.orgName)
+                    .accessibilityIdentifier("settings.organization")
+                if let support = env.session.company?.supportEmail,
+                   let url = URL(string: "mailto:\(support)") {
+                    Link(destination: url) {
+                        LabeledContent("Support", value: support)
+                    }
+                    .accessibilityIdentifier("settings.support")
+                }
                 LabeledContent("Signed in as", value: me.email)
                 LabeledContent("Role", value: me.role.capitalized)
                     .accessibilityIdentifier("settings.role")
@@ -89,6 +102,12 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.team")
                 }
+            }
+        } header: {
+            Text("Account")
+        } footer: {
+            if env.session.me != nil {
+                Text("Company details are set by your admins and appear here when this device reconnects.")
             }
         }
     }
@@ -217,11 +236,17 @@ struct SettingsView: View {
         Task { await loadPrivacyPolicy() }
     }
 
-    /// The deployment publishes its privacy policy with its sign-in config (public).
+    /// The deployment publishes its privacy policy with its sign-in config (public). Signed in,
+    /// the company details already carry it, including the offline copy.
     private func loadPrivacyPolicy() async {
         privacyPolicyURL = nil
-        if let raw = try? await env.api.authConfig().privacyPolicyUrl,
-           let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host != nil {
+        let raw: String?
+        if let company = env.session.company {
+            raw = company.privacyPolicyUrl
+        } else {
+            raw = try? await env.api.authConfig().privacyPolicyUrl
+        }
+        if let raw, let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host != nil {
             privacyPolicyURL = url
         }
     }

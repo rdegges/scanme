@@ -6,6 +6,7 @@
 <section class="card" aria-label="Management access">
   <span class="badge">{{ user.role | capitalize }} access</span>
   <p>Your company account has management access. Event management pages are coming next.</p>
+  <p><a href="/admin/company">Company details and new-event defaults</a></p>
   <form action="/admin/auth/logout" method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button class="secondary" type="submit">Sign out</button>

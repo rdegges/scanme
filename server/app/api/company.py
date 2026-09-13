@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import activity, company
+from app.core import company
 from app.core.request_id import get_request_id
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user, require_role
@@ -40,25 +40,18 @@ async def patch_company(
     if not changes:
         raise HTTPException(422, "no fields to update")
     try:
-        clean = company.validate(changes)
+        value = await company.save(
+            db,
+            actor_id=user.id,
+            request_id=request_id,
+            expected_revision=expected,
+            changes=changes,
+        )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    try:
-        value, changed = await company.update(
-            db, actor_id=user.id, expected_revision=expected, changes=clean
-        )
     except company.CompanyChanged as exc:
         return JSONResponse(
             {"detail": "company_changed", "current_revision": exc.current_revision},
             status_code=409,
         )
-    await activity.record(
-        db,
-        actor_id=user.id,
-        action="company.updated",
-        target_type="company",
-        target_id=None,
-        request_id=request_id,
-        changed_fields=changed,
-    )
     return _out(value)

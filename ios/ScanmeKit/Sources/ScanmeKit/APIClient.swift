@@ -228,6 +228,8 @@ public final class APIClient: Sendable {
 
     public func me() async throws -> MeResponse { try await get("v1/me", as: MeResponse.self) }
 
+    public func company() async throws -> CompanyOut { try await get("v1/company", as: CompanyOut.self) }
+
     // MARK: - Events
     public func listEvents() async throws -> [EventOut] { try await get("v1/events", as: [EventOut].self) }
 

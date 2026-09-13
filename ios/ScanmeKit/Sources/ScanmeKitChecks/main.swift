@@ -666,4 +666,77 @@ do {
          "this app's own text answers still encode as plain strings")
 } catch { c.ok(false, "JSONValue threw: \(error)") }
 
+// MARK: - Company settings (GET /v1/company)
+do {
+    let dec = JSONDecoder(); dec.keyDecodingStrategy = .convertFromSnakeCase
+    // Nothing saved yet: environment fallback at revision 0 with nulls for the optional fields.
+    let fallback = #"{"display_name":"My Organization","privacy_policy_url":null,"support_email":null,"# +
+        #""default_timezone":"UTC","default_leaderboard_enabled":true,"revision":0,"updated_at":null}"#
+    let c0 = try dec.decode(CompanyOut.self, from: Data(fallback.utf8))
+    c.eq(c0.displayName, "My Organization", "company fallback name decodes")
+    c.ok(c0.supportEmail == nil && c0.privacyPolicyUrl == nil && c0.updatedAt == nil, "company nulls decode as nil")
+    c.eq(c0.revision, 0, "company fallback is revision 0")
+    let saved = #"{"display_name":"Acme Events","privacy_policy_url":"https://acme.example.com/p","# +
+        #""support_email":"help@acme.example.com","default_timezone":"Europe/Berlin","# +
+        #""default_leaderboard_enabled":false,"revision":3,"updated_at":"2026-09-11T10:00:00.123456+00:00"}"#
+    let c3 = try dec.decode(CompanyOut.self, from: Data(saved.utf8))
+    c.eq(c3.supportEmail, "help@acme.example.com", "company support email decodes")
+    c.eq(c3.defaultLeaderboardEnabled, false, "company leaderboard default decodes")
+    c.eq(c3.updatedAt, "2026-09-11T10:00:00.123456+00:00", "company updated_at kept as the server string")
+    // The offline copy round-trips through the app's plain JSON cache encoder/decoder.
+    let copy = try JSONDecoder().decode(CompanyOut.self, from: try JSONEncoder().encode(c3))
+    c.eq(copy, c3, "company settings round-trip through the cache encoding")
+    let fake = FakeAPI()
+    _ = try await fake.devSignIn(email: "qa@scanme.app")
+    c.eq(try await fake.company().displayName, "QA Org", "FakeAPI serves company details to the UI tests")
+} catch { c.ok(false, "CompanyOut threw: \(error)") }
+
+// MARK: - Company settings: what an older or newer server sends
+do {
+    let dec = JSONDecoder(); dec.keyDecodingStrategy = .convertFromSnakeCase
+    // Forward compatibility: a later server adds fields this build has never heard of. The app
+    // must keep working on the fields it knows, not refuse the whole payload and fall back to
+    // a stale cache (or to no company at all).
+    let newer = #"{"display_name":"Acme Events","privacy_policy_url":null,"support_email":null,"# +
+        #""default_timezone":"UTC","default_leaderboard_enabled":true,"revision":4,"# +
+        #""updated_at":"2026-09-11T10:00:00+00:00","default_consent_required":true,"# +
+        #""brand_color":"teal","future_object":{"nested":[1,2,3]},"future_list":[]}"#
+    let forward = try dec.decode(CompanyOut.self, from: Data(newer.utf8))
+    c.eq(forward.displayName, "Acme Events", "an unknown extra key does not stop the decode")
+    c.eq(forward.revision, 4, "the known fields still decode alongside unknown ones")
+    c.eq(forward.updatedAt, "2026-09-11T10:00:00+00:00", "updated_at decodes when the server sends one")
+
+    // Backward compatibility: an older deployment omits the optional keys entirely rather than
+    // sending null. Optional properties must absorb that, or Settings shows nothing at all.
+    let older = #"{"display_name":"Acme Events","default_timezone":"UTC","# +
+        #""default_leaderboard_enabled":false,"revision":1}"#
+    let sparse = try dec.decode(CompanyOut.self, from: Data(older.utf8))
+    c.ok(sparse.updatedAt == nil && sparse.supportEmail == nil && sparse.privacyPolicyUrl == nil,
+         "absent optional keys decode as nil, not as a failure")
+    c.eq(sparse.defaultLeaderboardEnabled, false, "a false default survives an absent-key payload")
+
+    // A required field that is missing or the wrong type must fail loudly. The company name is
+    // shown on the sign-in screen and in the app header; a silent placeholder would be worse
+    // than keeping the previous copy.
+    for broken in [#"{"default_timezone":"UTC","default_leaderboard_enabled":true,"revision":1}"#,
+                   #"{"display_name":null,"default_timezone":"UTC","default_leaderboard_enabled":true,"revision":1}"#,
+                   #"{"display_name":"A","default_timezone":"UTC","default_leaderboard_enabled":"yes","revision":1}"#,
+                   #"{"display_name":"A","default_timezone":"UTC","default_leaderboard_enabled":true,"revision":"1"}"#] {
+        var threw = false
+        do { _ = try dec.decode(CompanyOut.self, from: Data(broken.utf8)) } catch { threw = true }
+        c.ok(threw, "a malformed company payload throws instead of inventing values: \(broken.prefix(40))")
+    }
+
+    // The name reaches the sign-in screen and the app header verbatim; nothing in the decoder
+    // may normalize, truncate, or re-escape what the admins typed.
+    for name in ["Acme \"><script>alert(1)</script> & Co", "Ålesund Møbler", "会社 イベント", "Acme 🎪 Events"] {
+        let payload = try JSONEncoder().encode(
+            CompanyOut(displayName: name, privacyPolicyUrl: nil, supportEmail: nil,
+                       defaultTimezone: "UTC", defaultLeaderboardEnabled: true, revision: 9,
+                       updatedAt: nil))
+        let back = try JSONDecoder().decode(CompanyOut.self, from: payload)
+        c.eq(back.displayName, name, "the offline cache keeps the company name exactly as saved")
+    }
+} catch { c.ok(false, "CompanyOut compatibility threw: \(error)") }
+
 c.summary()

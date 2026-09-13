@@ -120,3 +120,88 @@ async def test_otp_keyboard_errors_roles_and_layout(
     await page.screenshot(
         path=str(ARTIFACTS / f"zoom-long-name-{width}-{theme}.png"), full_page=True
     )
+
+
+@pytest.mark.parametrize("width", [1280, 375])
+async def test_company_page_save_and_conflict(portal, browser_page, width):
+    """An admin edits company details in a real browser; a colleague's save in between is
+    shown as a conflict that keeps the admin's entries."""
+    import httpx
+
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    await otp_sign_in(page, portal, "owner@example.com")
+    await expect(page.get_by_role("heading", name="You’re signed in.")).to_be_visible()
+    await page.get_by_role("link", name="Company").first.click()
+    await expect(page.get_by_role("heading", name="Company")).to_be_visible()
+    await page.get_by_label("Company name").fill("Acme Events")
+    await page.get_by_label("Support email").fill("help@acme.example.com")
+    await page.screenshot(path=str(ARTIFACTS / f"company-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+    await page.get_by_role("button", name="Save").click()
+    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 1.")
+    await expect(page.get_by_label("Company name")).to_have_value("Acme Events")
+
+    # A colleague saves through the API while this form is open.
+    async with httpx.AsyncClient(base_url=portal) as api:
+        r = await api.post("/v1/auth/email/start", json={"email": "owner@example.com"})
+        code = get_email_provider().sent["owner@example.com"]
+        tokens = (
+            await api.post(
+                "/v1/auth/email/verify",
+                json={"auth_request_id": r.json()["auth_request_id"], "code": code},
+            )
+        ).json()
+        r = await api.patch(
+            "/v1/company",
+            json={"expected_revision": 1, "display_name": "Colleague Co"},
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
+        )
+        assert r.status_code == 200, r.text
+    await page.get_by_label("Company name").fill("My Entry Co")
+    await page.get_by_role("button", name="Save").click()
+    await expect(page.get_by_role("heading", name="Someone else saved first.")).to_be_visible()
+    await expect(page.get_by_label("Company name")).to_have_value("My Entry Co")
+    await page.screenshot(path=str(ARTIFACTS / f"company-conflict-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+    await page.get_by_role("button", name="Save").click()
+    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 3.")
+
+
+async def test_conflict_render_warns_before_leaving(portal, browser_page):
+    """After a conflict the form holds the admin's unsaved entries; leaving must ask first.
+    Headless browsers suppress the visible prompt, so assert the mechanism: the page's
+    beforeunload handler cancels the event on a conflict render and not on a fresh form."""
+    import httpx
+
+    armed = "() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true}))"
+    page = browser_page
+    await otp_sign_in(page, portal, "owner@example.com")
+    await page.goto(portal + "/admin/company")
+    await page.wait_for_load_state("networkidle")
+    assert await page.evaluate(armed) is False  # nothing typed yet: leaving is free
+    async with httpx.AsyncClient(base_url=portal) as api:
+        r = await api.post("/v1/auth/email/start", json={"email": "owner@example.com"})
+        code = get_email_provider().sent["owner@example.com"]
+        tokens = (
+            await api.post(
+                "/v1/auth/email/verify",
+                json={"auth_request_id": r.json()["auth_request_id"], "code": code},
+            )
+        ).json()
+        r = await api.patch(
+            "/v1/company",
+            json={"expected_revision": 0, "display_name": "Colleague Co"},
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
+        )
+        assert r.status_code == 200, r.text
+    await page.get_by_label("Company name").fill("My Entry Co")
+    assert await page.evaluate(armed) is True  # typing arms it
+    await page.get_by_role("button", name="Save").click()
+    await expect(page.get_by_role("heading", name="Someone else saved first.")).to_be_visible()
+    await page.wait_for_load_state("networkidle")
+    assert await page.evaluate(armed) is True  # the conflict render starts armed
+    # Submitting the form (saving again) disarms it so the navigation is not blocked.
+    await page.get_by_role("button", name="Save").click()
+    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 2.")

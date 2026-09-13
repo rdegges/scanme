@@ -54,6 +54,32 @@ public struct MeResponse: Codable, Sendable, Equatable {
     public let orgName: String
 }
 
+/// Effective company settings (GET /v1/company). `revision` 0 means nothing has been saved yet
+/// and the values are the deployment's environment defaults. Owners/admins edit them in the
+/// management portal; the app only reads them and keeps the last copy for offline use.
+public struct CompanyOut: Codable, Sendable, Equatable {
+    public let displayName: String
+    public let privacyPolicyUrl: String?
+    public let supportEmail: String?
+    public let defaultTimezone: String
+    public let defaultLeaderboardEnabled: Bool
+    public let revision: Int
+    public let updatedAt: String?
+
+    public init(
+        displayName: String, privacyPolicyUrl: String?, supportEmail: String?, defaultTimezone: String,
+        defaultLeaderboardEnabled: Bool, revision: Int, updatedAt: String?
+    ) {
+        self.displayName = displayName
+        self.privacyPolicyUrl = privacyPolicyUrl
+        self.supportEmail = supportEmail
+        self.defaultTimezone = defaultTimezone
+        self.defaultLeaderboardEnabled = defaultLeaderboardEnabled
+        self.revision = revision
+        self.updatedAt = updatedAt
+    }
+}
+
 /// Admins and the owner manage the team and the events; members capture.
 public enum Role {
     public static func isAdmin(_ role: String?) -> Bool {

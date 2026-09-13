@@ -80,3 +80,29 @@ footer {
   display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem 1.5rem;
   margin: 2rem auto; padding: 0 1.25rem; color: var(--muted); font-size: .8125rem;
 }
+
+/* --- navigation and forms (Company page onward) --- */
+.portal-nav { display: flex; gap: .25rem 1rem; flex-wrap: wrap; margin-left: auto; }
+.portal-nav a { color: var(--muted); text-decoration: none; font-weight: 650; padding: .25rem 0; border-bottom: 2px solid transparent; }
+.portal-nav a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--accent); }
+.portal-nav a:hover { color: var(--ink); }
+.field { margin-bottom: 1.25rem; }
+/* Text-like inputs inherit the base `input` rule above; only the datalist input needs adding. */
+.field input[list] { width: 100%; box-sizing: border-box; }
+.field.checkbox { display: flex; align-items: center; gap: .6rem; }
+.field.checkbox label { margin: 0; }
+.field.checkbox input { width: 1.25rem; height: 1.25rem; min-height: 0; padding: 0; accent-color: var(--accent); }
+.public-tag { display: inline-block; margin-left: .4rem; padding: .05rem .45rem; border-radius: 999px; font-size: .7rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); vertical-align: middle; }
+.status { color: var(--accent); font-weight: 650; }
+.conflict { border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: .75rem; padding: 1rem 1.25rem; margin-bottom: 1.25rem; background: var(--surface); }
+.conflict h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
+/* One column on phones (and at 200% text, since rem scales); two columns when there is room. */
+.conflict dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem 1rem; margin: .75rem 0 0; overflow-wrap: anywhere; }
+.conflict dl > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; gap: .1rem 1rem; }
+@media (min-width: 30rem) { .conflict dl { grid-template-columns: max-content minmax(0, 1fr); } }
+.conflict dt { color: var(--muted); }
+.conflict dd { margin: 0; }
+.conflict .differs dd, .conflict .differs dt { font-weight: 650; color: var(--ink); }
+.conflict .differs dd::after { content: " — differs from your entry"; font-weight: 400; color: var(--muted); font-size: .85em; }
+.actions { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; margin-top: .5rem; }
+.button-link { display: inline-block; text-decoration: none; }

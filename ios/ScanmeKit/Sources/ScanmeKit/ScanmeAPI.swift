@@ -14,6 +14,8 @@ public protocol ScanmeAPI: Sendable {
     func emailVerify(authRequestId: UUID, code: String) async throws -> TokenResponse
     func refresh() async throws -> TokenResponse
     func me() async throws -> MeResponse
+    /// Company name, support email, privacy link, and new-event defaults set by the admins.
+    func company() async throws -> CompanyOut
     func listEvents() async throws -> [EventOut]
     func createEvent(_ event: EventCreate) async throws -> EventOut
     func event(_ id: UUID) async throws -> EventDetail
@@ -207,6 +209,15 @@ public actor FakeAPI: ScanmeAPI {
             return MeResponse(id: otherUserId, email: "other@scanme.app", fullName: "Other Rep", role: "member", orgName: "QA Org")
         }
         return MeResponse(id: userId, email: "qa@scanme.app", fullName: "QA Rep", role: currentRole, orgName: "QA Org")
+    }
+
+    public func company() async throws -> CompanyOut {
+        try checkAuth()
+        return CompanyOut(
+            displayName: "QA Org", privacyPolicyUrl: "https://example.com/privacy",
+            supportEmail: "help@example.com", defaultTimezone: "America/Los_Angeles",
+            defaultLeaderboardEnabled: true, revision: 1, updatedAt: nil
+        )
     }
 
     public func authConfig() async throws -> AuthConfigResponse {

@@ -12,6 +12,12 @@
   <header class="masthead">
     <a class="brand" href="/admin/" aria-label="scanme management home">scanme<span class="brand-dot">.</span></a>
     <span class="product-label">Management</span>
+    {% if user %}
+    <nav class="portal-nav" aria-label="Management">
+      <a href="/admin/"{% if request.url.path == "/admin/" %} aria-current="page"{% endif %}>Home</a>
+      <a href="/admin/company"{% if request.url.path == "/admin/company" %} aria-current="page"{% endif %}>Company</a>
+    </nav>
+    {% endif %}
   </header>
   <main id="main" tabindex="-1">
     <div class="company-label">{{ company_name }}</div>

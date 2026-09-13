@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Company{% endblock %}
+{% block content %}
+<h1>Company</h1>
+<p class="intro">Details every teammate sees, and the defaults for new events. Changes appear on phones when they reconnect.</p>
+{% if saved %}<p class="status" role="status">Saved. Revision {{ current.revision }}.</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if conflict %}
+<section class="conflict" role="alert" aria-labelledby="conflict-title">
+  <h2 id="conflict-title">Someone else saved first.</h2>
+  <p>Your entries are kept below and were not saved. Compare them with the current values, then save again to replace them, or <a href="/admin/company">reload the current values</a>.</p>
+  <dl>
+    <div class="{% if 'display_name' in differs %}differs{% endif %}"><dt>Company name</dt><dd>{{ conflict.display_name }}</dd></div>
+    <div class="{% if 'privacy_policy_url' in differs %}differs{% endif %}"><dt>Privacy policy URL</dt><dd>{{ conflict.privacy_policy_url or "—" }}</dd></div>
+    <div class="{% if 'support_email' in differs %}differs{% endif %}"><dt>Support email</dt><dd>{{ conflict.support_email or "—" }}</dd></div>
+    <div class="{% if 'default_timezone' in differs %}differs{% endif %}"><dt>Default time zone</dt><dd>{{ conflict.default_timezone }}</dd></div>
+    <div class="{% if 'default_leaderboard_enabled' in differs %}differs{% endif %}"><dt>Leaderboard on by default</dt><dd>{{ "Yes" if conflict.default_leaderboard_enabled else "No" }}</dd></div>
+  </dl>
+</section>
+{% endif %}
+<form class="card" action="/admin/company" method="post" data-warn-unsaved="{{ 'dirty' if dirty else '' }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
+  <div class="field">
+    <label for="display_name">Company name {% if "display_name" in public_fields %}<span class="public-tag">Public</span>{% endif %}</label>
+    <input id="display_name" name="display_name" type="text" maxlength="200" required value="{{ values.display_name or '' }}" aria-describedby="display_name-help">
+    <p id="display_name-help" class="field-help">Shown on the sign-in screen, in the app, and in this portal.</p>
+  </div>
+  <div class="field">
+    <label for="privacy_policy_url">Privacy policy URL {% if "privacy_policy_url" in public_fields %}<span class="public-tag">Public</span>{% endif %}</label>
+    <input id="privacy_policy_url" name="privacy_policy_url" type="url" inputmode="url" maxlength="2048" placeholder="https://" value="{{ values.privacy_policy_url or '' }}" aria-describedby="privacy-help">
+    <p id="privacy-help" class="field-help">Linked before sign-in. Must start with https://. Leave empty to show no link.</p>
+  </div>
+  <div class="field">
+    <label for="support_email">Support email</label>
+    <input id="support_email" name="support_email" type="email" maxlength="320" value="{{ values.support_email or '' }}" aria-describedby="support-help">
+    <p id="support-help" class="field-help">Shown to signed-in teammates in the app’s Settings.</p>
+  </div>
+  <div class="field">
+    <label for="default_timezone">Default time zone for new events</label>
+    <input id="default_timezone" name="default_timezone" list="timezones" maxlength="64" required value="{{ values.default_timezone or 'UTC' }}">
+    <datalist id="timezones">{% for zone in timezones %}<option value="{{ zone }}">{% endfor %}</datalist>
+  </div>
+  <div class="field checkbox">
+    <input id="default_leaderboard_enabled" name="default_leaderboard_enabled" type="checkbox" {% if values.default_leaderboard_enabled %}checked{% endif %}>
+    <label for="default_leaderboard_enabled">Turn the leaderboard on for new events</label>
+  </div>
+  <p class="field-help">Defaults apply to events created from now on. Existing events, leads, and consent records do not change.</p>
+  <div class="actions">
+    <button class="primary" type="submit">Save</button>
+    <a class="secondary button-link" href="/admin/">Cancel</a>
+  </div>
+</form>
+<script src="/admin/static/forms.js" defer></script>
+{% endblock %}

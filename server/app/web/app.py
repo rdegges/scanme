@@ -4,6 +4,7 @@ import hmac
 import logging
 import uuid
 from urllib.parse import parse_qsl, urlencode
+from zoneinfo import available_timezones
 
 from cryptography.fernet import InvalidToken
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -15,8 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import settings
-from app.core import auth, oidc, security
+from app.core import auth, company, oidc, security
 from app.core import web_sessions as sessions
+from app.core.request_id import get_request_id
 from app.database import get_db
 from app.models import User
 from app.schemas import EmailStartRequest
@@ -310,6 +312,134 @@ async def oidc_callback(request: Request, db: AsyncSession = Depends(get_db, sco
     except HTTPException as exc:
         return error_page(request, exc.status_code)
     return await complete_sign_in(request, db, user)
+
+
+# --- Company (spec COMP-1/COMP-2) --------------------------------------------------------- #
+
+_TIMEZONES = sorted(available_timezones())  # the zone database does not change per request
+
+
+def _company_page(
+    request: Request,
+    user: User,
+    current: company.Company,
+    *,
+    values: dict,
+    expected_revision: int,
+    status_code: int = 200,
+    error: str | None = None,
+    conflict: company.Company | None = None,
+    saved: bool = False,
+):
+    # On a conflict, say which of the colleague's values differ from what the admin typed, so
+    # "save again to replace them" is an informed choice rather than a diff by eye.
+    differs = set()
+    if conflict is not None:
+        for field in company.EDITABLE:
+            mine = values.get(field)
+            theirs = getattr(conflict, field)
+            if field in company.BOOLEAN:
+                if bool(mine) != bool(theirs):
+                    differs.add(field)
+            elif (str(mine or "")).strip() != str(theirs or ""):
+                differs.add(field)
+    return page(
+        request,
+        "company.html",
+        status_code=status_code,
+        user=user,
+        csrf_token=sessions.csrf_token(session_secret(request)),
+        current=current,
+        values=values,
+        expected_revision=expected_revision,
+        error=error,
+        conflict=conflict,
+        differs=differs,
+        public_fields=company.PUBLIC,
+        # A re-rendered form (conflict or validation error) holds unsaved entries: the
+        # unsaved-changes warning must be armed from the start, not wait for another keystroke.
+        dirty=conflict is not None or error is not None,
+        saved=saved,
+        timezones=_TIMEZONES,
+    )
+
+
+def _company_values(current: company.Company) -> dict:
+    return {field: getattr(current, field) for field in company.EDITABLE}
+
+
+@web.get("/company")
+async def company_page(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+    if not session_secret(request):  # a bookmarked page after expiry goes to sign-in, like home
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    _, user = await sessions.current_session(db, session_secret(request))
+    current = await company.effective(db)
+    # The flash names the revision it saved; a stale or forged link shows nothing.
+    return _company_page(
+        request,
+        user,
+        current,
+        values=_company_values(current),
+        expected_revision=current.revision,
+        saved=current.revision > 0
+        and request.query_params.get("saved") == str(current.revision),
+    )
+
+
+@web.post("/company")
+async def company_save(
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    _, user = await sessions.current_session(db, secret)
+    try:
+        expected = int(data.get("expected_revision", ""))
+    except ValueError as exc:
+        raise HTTPException(400) from exc
+    # Every field is submitted every time (an unchecked box is simply absent), so this is a
+    # full save of the form as the admin saw it; the revision check keeps it from clobbering
+    # a colleague's newer save.
+    changes = {
+        field: data.get(field, "") for field in company.EDITABLE if field not in company.BOOLEAN
+    }
+    for field in company.BOOLEAN:
+        changes[field] = data.get(field) == "on"  # an unchecked box is simply absent
+    current = await company.effective(db)
+    try:
+        saved = await company.save(
+            db,
+            actor_id=user.id,
+            request_id=request_id,
+            expected_revision=expected,
+            changes=changes,
+        )
+    except ValueError as exc:
+        # Keep the revision the admin saw: a corrected resubmit must still be checked against
+        # a colleague's save that landed in between, not quietly upgraded past it.
+        return _company_page(
+            request,
+            user,
+            current,
+            values=changes,
+            expected_revision=expected,
+            status_code=422,
+            error=str(exc),
+        )
+    except company.CompanyChanged:
+        # Saving again from the conflict page deliberately replaces the colleague's values.
+        return _company_page(
+            request,
+            user,
+            current,
+            values=changes,
+            expected_revision=current.revision,
+            status_code=409,
+            conflict=current,
+        )
+    return RedirectResponse(f"/admin/company?saved={saved.revision}", status_code=303)
 
 
 @web.post("/auth/logout")

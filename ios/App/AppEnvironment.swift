@@ -66,16 +66,21 @@ enum BackendConfig {
 @Observable
 final class Session {
     var me: MeResponse?
+    /// The admins' company details, refreshed on sign-in, foreground, and opening Settings;
+    /// the last copy is kept for offline use. Nil until the first successful fetch.
+    var company: CompanyOut?
     /// Why the user is looking at the sign-in screen again (expired, deactivated). Shown there,
     /// cleared by the next successful sign-in.
     var notice: String?
 
     var isSignedIn: Bool { me != nil }
     var role: String? { me?.role }
-    var orgName: String? { me?.orgName }
+    /// The saved company name wins over the name baked into /me for older servers.
+    var orgName: String? { company?.displayName ?? me?.orgName }
 
     func reset() {
         me = nil
+        company = nil
     }
 }
 
@@ -201,6 +206,7 @@ final class AppEnvironment {
             _ = error  // reported by the client; `sessionEnded(by:)` has the say
         } catch {
             if let cached = MeCache.load() { session.me = cached }
+            if let cached = CompanyCache.load() { session.company = cached }
         }
     }
 
@@ -209,6 +215,19 @@ final class AppEnvironment {
         session.me = me
         session.notice = nil
         MeCache.save(me)
+        await refreshCompany()
+    }
+
+    /// Best effort: company details are display data, so a failed refresh keeps the last copy
+    /// (or the cached one) rather than failing whatever the user was doing.
+    func refreshCompany() async {
+        do {
+            let company = try await api.company()
+            session.company = company
+            CompanyCache.save(company)
+        } catch {
+            if session.company == nil, let cached = CompanyCache.load() { session.company = cached }
+        }
     }
 
     /// Drop the credentials and the session. The device's data is the caller's call: an expiry
@@ -216,6 +235,7 @@ final class AppEnvironment {
     func signOut(notice: String? = nil) {
         let cleared = tokenStore.clear()
         MeCache.clear()
+        CompanyCache.clear()
         session.reset()
         session.notice = cleared ? notice : Self.tokensStuckNotice
     }

@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core import activity
 from app.core.security import now
 from app.models import CompanySettings
 
@@ -34,6 +35,10 @@ EDITABLE = (
     "default_timezone",
     "default_leaderboard_enabled",
 )
+# Shown before sign-in (the portal marks these "Public" on the Company page).
+PUBLIC = ("display_name", "privacy_policy_url")
+# The one checkbox; every other editable field is text. The portal derives its form from these.
+BOOLEAN = ("default_leaderboard_enabled",)
 _EMAIL = TypeAdapter(EmailStr)  # the same validator the sign-in and user endpoints use
 
 
@@ -126,6 +131,8 @@ def validate(changes: dict) -> dict:
         elif key == "support_email":
             email = _text(value, what="support_email").lower() or None
             if email is not None:
+                if len(email) > 320:
+                    raise ValueError("support_email must be a valid email address")
                 # A bare address, not a mailbox spec: pydantic would quietly extract the address
                 # from "Name <addr>", which is not what an admin typed into an email field.
                 if any(ch in email for ch in '<>",; '):
@@ -134,11 +141,12 @@ def validate(changes: dict) -> dict:
                     email = _EMAIL.validate_python(email)
                 except ValidationError as exc:
                     raise ValueError("support_email must be a valid email address") from exc
-                if len(email) > 320:
-                    raise ValueError("support_email must be a valid email address")
             clean[key] = email
         elif key == "default_timezone":
             zone = _text(value, what="default_timezone")
+            # Bound the text before it reaches a filesystem lookup (the longest IANA key is 30).
+            if not zone or len(zone) > 64:
+                raise ValueError("default_timezone must be a valid IANA time zone")
             try:
                 ZoneInfo(zone)
             except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
@@ -149,6 +157,39 @@ def validate(changes: dict) -> dict:
                 raise ValueError("default_leaderboard_enabled must be true or false")
             clean[key] = value
     return clean
+
+
+async def save(
+    db: AsyncSession,
+    *,
+    actor_id: uuid.UUID,
+    request_id: str,
+    expected_revision: int,
+    changes: dict,
+) -> Company:
+    """Validate, apply, and record in one place; the API and the portal both call this.
+
+    Raises ValueError (invalid input) or CompanyChanged (stale expected_revision). Staleness
+    is reported before validation, so a form that is both out of date and mistyped shows the
+    conflict rather than a correction that would then overwrite a colleague; `update()`
+    repeats the check under the row lock, which is the authoritative one."""
+    current = await effective(db)
+    if current.revision != expected_revision:
+        raise CompanyChanged(current.revision)
+    clean = validate(changes)
+    value, changed = await update(
+        db, actor_id=actor_id, expected_revision=expected_revision, changes=clean
+    )
+    await activity.record(
+        db,
+        actor_id=actor_id,
+        action="company.updated",
+        target_type="company",
+        target_id=None,
+        request_id=request_id,
+        changed_fields=changed,
+    )
+    return value
 
 
 async def update(
