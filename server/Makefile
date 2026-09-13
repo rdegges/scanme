@@ -32,8 +32,10 @@ ps: ## Show container status
 seed: ## Create a demo owner user + event with custom fields (idempotent)
 	docker compose run --rm --no-deps api uv run python -m app.seed
 
-otp: ## Print the most recent sign-in codes from the api log
-	@docker compose logs api 2>&1 | grep -a 'console-email' | tail -8 || echo "no OTPs yet — request one from the app first"
+otp: ## Print the newest sign-in code from the api log (older codes are not shown)
+	@line=$$(docker compose logs api 2>&1 | grep -a 'console-email' | tail -1); \
+	if [ -z "$$line" ]; then echo "no sign-in code in the api log. Is the stack running (make dev)? Request a code from the portal or the app, then retry."; exit 1; fi; \
+	echo "$$line" | sed -E 's/^.*\| ([0-9-]+ [0-9:]+),[0-9]+ .*OTP for ([^ ]+) -> ([0-9]+)$$/Newest code: \3 (sent to \2 at \1 UTC; codes expire after 10 minutes by default)/'
 
 logs: ## Tail the api + worker logs
 	docker compose logs -f api worker

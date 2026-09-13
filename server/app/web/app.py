@@ -168,7 +168,9 @@ def login_page(request: Request, secret: str, *, status_code=200, error=None):
 
 @web.get("/auth/sign-in")
 async def sign_in(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
-    secret = await sessions.create_transaction(db)
+    # A code this browser already asked for rides along, so "start again" cannot strand it.
+    pending = await sessions.take_pending_email(db, transaction_secret(request))
+    secret = await sessions.create_transaction(db, pending)
     response = login_page(request, secret)
     set_cookie(response, sessions.TRANSACTION_COOKIE, secret, sessions.TRANSACTION_TTL)
     return response
@@ -185,7 +187,9 @@ async def home(request: Request, db: AsyncSession = Depends(get_db, scope="funct
 async def email_start(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
     secret = transaction_secret(request)
     data = await checked_form(request, secret)
-    transaction = await sessions.get_transaction(db, secret, "login")
+    # A double submit, or a repeat request from a browser already on the code step, must not
+    # 400 (which clears the cookie and orphans the code): both purposes are valid here.
+    transaction = await sessions.get_transaction(db, secret, ("login", "email"))
     if not settings.email_otp_enabled:
         raise HTTPException(404)
     try:
@@ -197,10 +201,14 @@ async def email_start(request: Request, db: AsyncSession = Depends(get_db, scope
     try:
         proof = await auth.start_email_code(db, email)
     except HTTPException as exc:
+        if exc.status_code == 429 and await _resume_pending_code(db, transaction, email):
+            return RedirectResponse("/admin/auth/email/code?resumed=1", status_code=303)
+        wait = _wait_phrase(settings.otp_resend_interval_seconds)
         messages = {
             403: "This email domain is not permitted. Use your company email address.",
             401: "This account cannot sign in. Contact your company owner.",
-            429: "A code was recently sent. Wait before requesting another.",
+            429: f"A code was sent to this address less than {wait} ago. "
+            f"Wait {wait}, then request another.",
         }
         return login_page(
             request,
@@ -213,13 +221,55 @@ async def email_start(request: Request, db: AsyncSession = Depends(get_db, scope
     return RedirectResponse("/admin/auth/email/code", status_code=303)
 
 
+def _wait_phrase(seconds: int) -> str:
+    if seconds == 60:
+        return "a minute"
+    if seconds % 60 == 0:
+        return f"{seconds // 60} minutes"
+    return f"{seconds} second{'s' if seconds != 1 else ''}"
+
+
+async def _resume_pending_code(db: AsyncSession, transaction, email: str) -> bool:
+    """Send the browser back to the code it already holds instead of the throttle error. Only
+    the transaction that requested the code carries its id, so another browser typing the same
+    address gets the throttle message and no path to the pending code."""
+    if not transaction.encrypted_payload:
+        return False
+    try:
+        proof_id = uuid.UUID(sessions.read_payload(transaction)["auth_request_id"])
+    except (InvalidToken, ValueError, KeyError, TypeError):
+        return False
+    if not await auth.code_pending(db, proof_id, email):
+        return False
+    transaction.purpose = "email"
+    return True
+
+
 @web.get("/auth/email/code")
 async def email_code(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
     secret = transaction_secret(request)
     await sessions.get_transaction(db, secret, "email")
     if not settings.email_otp_enabled:
         raise HTTPException(404)
-    return page(request, "code.html", csrf_token=sessions.csrf_token(secret))
+    resumed = request.query_params.get("resumed") == "1"
+    return code_page(
+        request,
+        secret,
+        notice="We already sent a code to this address. Enter that code." if resumed else None,
+    )
+
+
+def code_page(request: Request, secret: str, *, status_code=200, error=None, notice=None):
+    return page(
+        request,
+        "code.html",
+        status_code=status_code,
+        csrf_token=sessions.csrf_token(secret),
+        # The carried payload's read TTL is TRANSACTION_TTL, so the page cannot outlive it.
+        code_ttl=_wait_phrase(min(settings.otp_ttl_seconds, sessions.TRANSACTION_TTL)),
+        error=error,
+        notice=notice,
+    )
 
 
 async def complete_sign_in(request: Request, db: AsyncSession, user: User):
@@ -243,12 +293,8 @@ async def email_verify(request: Request, db: AsyncSession = Depends(get_db, scop
         raise HTTPException(404)
     code = data.get("code", "").strip()
     if len(code) != 6 or not code.isascii() or not code.isdigit():
-        return page(
-            request,
-            "code.html",
-            status_code=422,
-            csrf_token=sessions.csrf_token(secret),
-            error="Enter the six-digit code from your email.",
+        return code_page(
+            request, secret, status_code=422, error="Enter the six-digit code from your email."
         )
     try:
         payload = sessions.read_payload(transaction)
@@ -259,12 +305,8 @@ async def email_verify(request: Request, db: AsyncSession = Depends(get_db, scop
     result = await auth.verify_email_code(db, proof_id, code)
     if isinstance(result, HTTPException):
         if result.status_code == 401 and result.detail == "incorrect code":
-            return page(
-                request,
-                "code.html",
-                status_code=401,
-                csrf_token=sessions.csrf_token(secret),
-                error="That code was not accepted. Try again.",
+            return code_page(
+                request, secret, status_code=401, error="That code was not accepted. Try again."
             )
         await db.delete(transaction)
         response = error_page(request, result.status_code)

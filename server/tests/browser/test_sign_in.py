@@ -649,3 +649,54 @@ async def test_activity_page_lists_administration_actions(portal, browser_page, 
     assert "Secret Name" not in table  # field names and counts only, never the values
     await page.screenshot(path=str(ARTIFACTS / f"activity-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
+
+
+@pytest.mark.parametrize("width,theme", [(1280, "light"), (375, "dark")])
+async def test_resumed_code_notice_and_throttle_copy(portal, browser_page, width, theme):
+    """Both halves of the resend change are copy a person reads: the notice on the code page for
+    the browser that already has a code, and the wait message for any other browser."""
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    await page.emulate_media(color_scheme=theme)
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+
+    await page.goto(portal + "/admin/auth/sign-in")
+    await page.get_by_label("Work email").fill("owner@example.com")
+    await page.get_by_role("button", name="Send sign-in code").click()
+    await expect(page.get_by_role("heading", name="Check your email.")).to_be_visible()
+    code = get_email_provider().sent["owner@example.com"]
+
+    await page.get_by_role("link", name="Start again with another email").click()
+    await expect(page.get_by_label("Work email")).to_be_visible()
+    await page.get_by_label("Work email").fill("owner@example.com")
+    await page.get_by_role("button", name="Send sign-in code").click()
+    await expect(page.get_by_role("heading", name="Check your email.")).to_be_visible()
+    await expect(page.get_by_role("status")).to_have_text(
+        "We already sent a code to this address. Enter that code."
+    )
+    assert get_email_provider().sent["owner@example.com"] == code  # nothing was re-sent
+    await page.screenshot(path=str(ARTIFACTS / f"code-resumed-{width}-{theme}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+
+    # Another browser typing the same address is told to wait, and is given no way to the code.
+    context = await page.context.browser.new_context(
+        viewport={"width": width, "height": 900}, color_scheme=theme
+    )
+    other = await context.new_page()
+    await other.goto(portal + "/admin/auth/sign-in")
+    await other.get_by_label("Work email").fill("owner@example.com")
+    await other.get_by_role("button", name="Send sign-in code").click()
+    await expect(other.get_by_role("alert")).to_have_text(
+        "A code was sent to this address less than a minute ago. Wait a minute, then request "
+        "another."
+    )
+    await other.screenshot(
+        path=str(ARTIFACTS / f"sign-in-throttled-{width}-{theme}.png"), full_page=True
+    )
+    await assert_no_horizontal_overflow(other)
+    await context.close()
+
+    # The code the first browser was sent back to still signs it in.
+    await page.get_by_label("Sign-in code", exact=True).fill(code)
+    await page.get_by_role("button", name="Sign in", exact=True).click()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()

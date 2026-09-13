@@ -127,7 +127,7 @@ def read_payload(transaction: WebAuthTransaction) -> dict:
     )
 
 
-async def create_transaction(db: AsyncSession) -> str:
+async def create_transaction(db: AsyncSession, payload: str | None = None) -> str:
     # Every anonymous sign-in page view creates a row, so purge expired ones here (as OTP
     # requests do) instead of relying only on the bounded worker sweep to keep up.
     await db.execute(
@@ -138,6 +138,7 @@ async def create_transaction(db: AsyncSession) -> str:
         WebAuthTransaction(
             token_hash=security.hash_token(secret),
             purpose="login",
+            encrypted_payload=payload,
             expires_at=security.now() + timedelta(seconds=TRANSACTION_TTL),
         )
     )
@@ -145,7 +146,34 @@ async def create_transaction(db: AsyncSession) -> str:
     return secret
 
 
-async def get_transaction(db: AsyncSession, secret: str, purpose: str) -> WebAuthTransaction:
+async def take_pending_email(db: AsyncSession, secret: str) -> str | None:
+    """Detach the email proof from this browser's live sign-in transaction so the next one can
+    carry it. Going back to the sign-in page rotates the transaction (and its CSRF token); the
+    code that was already sent must survive that, or the resend throttle strands the person.
+    A carried proof sits on a "login" row, so it also survives reloads of the sign-in page."""
+    if not secret or len(secret) > 128:
+        return None
+    row = (
+        await db.execute(
+            select(WebAuthTransaction).where(
+                WebAuthTransaction.token_hash == security.hash_token(secret),
+                WebAuthTransaction.purpose.in_(("email", "login")),
+                WebAuthTransaction.encrypted_payload.is_not(None),
+                WebAuthTransaction.expires_at > security.now(),
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    payload = row.encrypted_payload
+    await db.delete(row)
+    return payload
+
+
+async def get_transaction(
+    db: AsyncSession, secret: str, purpose: str | tuple[str, ...]
+) -> WebAuthTransaction:
+    purposes = (purpose,) if isinstance(purpose, str) else purpose
     if not secret or len(secret) > 128:
         raise HTTPException(400, "Sign-in expired. Start again.")
     row = (
@@ -156,7 +184,7 @@ async def get_transaction(db: AsyncSession, secret: str, purpose: str) -> WebAut
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    if row is None or row.purpose != purpose or row.expires_at <= security.now():
+    if row is None or row.purpose not in purposes or row.expires_at <= security.now():
         raise HTTPException(400, "Sign-in expired. Start again.")
     return row
 

@@ -787,7 +787,9 @@ async def test_deactivated_account_shows_account_copy_without_confirming_it_exis
     assert "alice@example.com" not in get_email_provider().sent
 
 
-async def test_throttled_resend_shows_wait_copy_and_issues_one_proof(browser):
+async def test_throttled_resend_reuses_the_pending_code_and_issues_one_proof(browser):
+    """The browser that asked for the code is sent back to enter it; no second proof is minted
+    and nothing is re-sent. (Another browser sees the wait message: test_web_sign_in_resume.)"""
     await start_email(browser)
     token = await form_page(browser)
     result = await raw_post(
@@ -795,8 +797,8 @@ async def test_throttled_resend_shows_wait_copy_and_issues_one_proof(browser):
         "/admin/auth/email/start",
         f"csrf_token={token}&email=alice@example.com".encode(),
     )
-    assert result.status_code == 429
-    assert "A code was recently sent" in result.text
+    assert result.status_code == 303
+    assert result.headers["location"] == "/admin/auth/email/code?resumed=1"
     assert await count(AuthRequest) == 1
 
 

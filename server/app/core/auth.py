@@ -143,6 +143,21 @@ async def start_email_code(db: AsyncSession, email: str) -> AuthRequest:
     return req
 
 
+async def code_pending(db: AsyncSession, auth_request_id: uuid.UUID, email: str) -> bool:
+    """True while the code sent for this proof can still sign this email in: unconsumed,
+    unexpired, and with guesses left. Used to route a repeat request back to that code."""
+    req = (
+        await db.execute(select(AuthRequest).where(AuthRequest.id == auth_request_id))
+    ).scalar_one_or_none()
+    return (
+        req is not None
+        and req.email == email.lower()
+        and req.consumed_at is None
+        and req.expires_at > security.now()
+        and req.attempts < settings.otp_max_attempts
+    )
+
+
 async def verify_email_code(
     db: AsyncSession, auth_request_id: uuid.UUID, code: str
 ) -> User | HTTPException:
