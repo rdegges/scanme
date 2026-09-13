@@ -30,6 +30,7 @@ ACTIONS = frozenset(
         "company.updated",
         "event.created",
         "event.updated",
+        "event.duplicated",
         "custom_field.created",
         "custom_field.restored",
         "custom_field.retired",

@@ -20,6 +20,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -196,6 +197,11 @@ class Event(Base):
     notice_version: Mapped[str] = mapped_column(String(40), default="v1", nullable=False)
     # The competitive view is per-event toggleable (§13.6); stats are always on.
     leaderboard_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Bumped by every metadata or question change (spec EVT-3); portal saves send the value
+    # they were built from and get a 409 instead of overwriting a colleague's change.
+    configuration_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
     created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(

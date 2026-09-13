@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import logging
 import uuid
 from datetime import timedelta
@@ -7,12 +6,12 @@ from datetime import timedelta
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import activity, storage
+from app.core import activity, idempotency, storage
 from app.core.capture_images import lock_image
 from app.core.extraction import review_reasons
 from app.core.lead_views import lead_out, lead_outs
@@ -21,7 +20,7 @@ from app.core.request_id import get_request_id
 from app.core.security import now
 from app.database import after_commit, get_db
 from app.deps import CurrentUser, get_current_user
-from app.models import Event, EventCustomField, ExtractionJob, Lead, LeadCustomValue, SyncReceipt
+from app.models import Event, EventCustomField, ExtractionJob, Lead, LeadCustomValue
 from app.schemas import (
     ExtractionStatusOut,
     LeadCreate,
@@ -304,32 +303,16 @@ async def _create_lead_with_dedup(
 async def ingest_lead(
     db: AsyncSession, event: Event, user: CurrentUser, body: LeadCreate, idem_key: uuid.UUID
 ) -> tuple[int, dict, dict | None]:
-    req_hash = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
-    ins = (
-        pg_insert(SyncReceipt)
-        .values(key=idem_key, request_hash=req_hash, in_flight=True)
-        .on_conflict_do_nothing(index_elements=["key"])
-        .returning(SyncReceipt.id)
-    )
-    receipt_id = (await db.execute(ins)).scalar_one_or_none()
-
-    if receipt_id is None:
-        existing = (
-            await db.execute(select(SyncReceipt).where(SyncReceipt.key == idem_key))
-        ).scalar_one()
-        if existing.request_hash != req_hash:
-            raise HTTPException(422, "idempotency key reused with a different body")
-        if existing.in_flight:
-            raise HTTPException(status.HTTP_409_CONFLICT, "request already in flight")
+    try:
+        claimed = await idempotency.claim(db, idem_key, body.model_dump_json())
+    except idempotency.IdempotencyConflict as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+    if claimed.is_replay:
         # Replay: the first call already created + enqueued any job; don't re-enqueue.
-        return existing.response_status, existing.response_body, None
+        return claimed.replay_status, claimed.replay_body, None
 
     status_code, out, enqueue = await _create_lead_with_dedup(db, event, user, body)
-    await db.execute(
-        update(SyncReceipt)
-        .where(SyncReceipt.id == receipt_id)
-        .values(in_flight=False, response_status=status_code, response_body=out)
-    )
+    await idempotency.finish(db, claimed.receipt_id, status_code, out)
     return status_code, out, enqueue
 
 

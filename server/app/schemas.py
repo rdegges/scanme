@@ -166,6 +166,8 @@ class EventPatch(BaseModel):
     campaign_name: str | None = Field(default=None, max_length=200)
     status: Literal["active", "archived"] | None = None
     leaderboard_enabled: bool | None = None
+    # Optional precondition (spec EVT-3): the configuration revision this edit was built from.
+    expected_revision: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _required_columns_cannot_be_cleared(self) -> "EventPatch":
@@ -176,6 +178,19 @@ class EventPatch(BaseModel):
         return self
 
 
+class EventDuplicate(BaseModel):
+    """Create a new event from another's setup (spec EVT-2). Dates and a name are reviewed
+    explicitly; the campaign name starts empty unless supplied; consent settings come from the
+    server defaults, never from the source."""
+
+    source_revision: int = Field(ge=1)
+    name: str = Field(min_length=1, max_length=200)
+    starts_at: EventDayInput
+    ends_at: EventDayInput | None = None
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    campaign_name: str | None = Field(default=None, max_length=200)
+
+
 class CustomFieldCreate(BaseModel):
     key: str = Field(min_length=1, max_length=80)
     label: str = Field(min_length=1, max_length=120)
@@ -184,6 +199,7 @@ class CustomFieldCreate(BaseModel):
     required: bool = False
     scope: str = "lead"
     sort_order: int = 0
+    expected_revision: int | None = Field(default=None, ge=1)
 
 
 class CustomFieldOut(ORMModel):
@@ -206,6 +222,7 @@ class EventOut(ORMModel):
     location: str | None
     description: str | None = None
     campaign_name: str | None = None
+    configuration_revision: int = 1
     status: str
     consent_basis: str
     notice_version: str
@@ -468,3 +485,10 @@ class CompanyPatch(BaseModel):
     support_email: str | None = None
     default_timezone: str | None = None
     default_leaderboard_enabled: bool | None = None
+
+
+class ConfigurationChanged(BaseModel):
+    """409 body for a stale event-configuration precondition (spec EVT-3)."""
+
+    detail: Literal["configuration_changed"] = "configuration_changed"
+    current_revision: int
