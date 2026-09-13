@@ -315,6 +315,9 @@ class LeadPatch(BaseModel):
     # A rep reviewing an extracted lead can clear the flag server-side too.
     needs_review: bool | None = None
     custom_values: list[LeadCustomValueIn] | None = None
+    # The portal sends the `updated_at` it last read; a mismatch is `409 lead_changed` instead of
+    # a silent overwrite (spec LEAD-1). Phones omit it and keep last-writer behavior.
+    expected_updated_at: datetime | None = None
 
     @model_validator(mode="after")
     def _booleans_cannot_be_cleared(self) -> "LeadPatch":

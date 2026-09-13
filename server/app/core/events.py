@@ -379,6 +379,7 @@ MAX_LABEL = 120
 MAX_KEY = 80
 MAX_OPTIONS = 50
 MAX_OPTION = 120
+MAX_ACTIVE_QUESTIONS = 40  # keeps the capture form and the correction form usable
 
 # The same table the ScanmeKit checks assert (ios/ScanmeKit/Sources/ScanmeKitChecks/main.swift), so
 # a drift between the two slug rules fails on whichever side changed.
@@ -505,6 +506,17 @@ async def add_field(
     if not is_select:
         options = None
     restored = field is not None
+    active_count = (
+        await db.execute(
+            select(func.count()).where(
+                EventCustomField.event_id == event_id, EventCustomField.deleted_at.is_(None)
+            )
+        )
+    ).scalar_one()
+    if active_count >= MAX_ACTIVE_QUESTIONS:
+        raise EventInvalid(
+            f"An event can have at most {MAX_ACTIVE_QUESTIONS} active questions; retire one first."
+        )
     if field is None:
         field = EventCustomField(event_id=event_id, key=key)
         db.add(field)

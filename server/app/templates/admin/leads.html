@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Leads{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › Leads</nav>
+<div class="page-head">
+  <h1>Leads</h1>
+  <span class="page-actions"><a class="secondary button-link" href="/admin/events/{{ event.id }}/export">Export entire event</a></span>
+</div>
+<p class="intro">Every lead teammates have synced for this event. Open a lead to correct it, finish its review, or download the original photo. Captures still waiting on a phone are not here yet.</p>
+{% if deleted %}<p class="status" role="status">The lead was deleted.</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+<section class="card" aria-labelledby="find-title">
+  <h2 id="find-title" class="card-title">Find leads</h2>
+  <form action="/admin/events/{{ event.id }}/leads/search" method="post" class="search-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% for key in ("review", "captured_by", "hot", "source", "from", "to", "show", "limit") %}{% if request.query_params.get(key) %}<input type="hidden" name="{{ key }}" value="{{ request.query_params.get(key) }}">{% endif %}{% endfor %}
+    <div class="field">
+      <label for="q">Search name, email, or company</label>
+      <input id="q" name="q" type="search" maxlength="200" value="{{ search }}" autocomplete="off">
+    </div>
+    <button class="secondary" type="submit">Search</button>
+    {% if search %}<button class="secondary" type="submit" name="clear" value="1">Clear search</button>{% endif %}
+  </form>
+  <p class="field-help">The search term stays in your session; it is never part of the page address.</p>
+  <form action="/admin/events/{{ event.id }}/leads" method="get" class="filters" aria-label="Filters">
+    <div class="field">
+      <label for="review">Review</label>
+      <select id="review" name="review">
+        <option value="all" {% if filters.review == "all" %}selected{% endif %}>All</option>
+        <option value="open" {% if filters.review == "open" %}selected{% endif %}>Needs review</option>
+        <option value="done" {% if filters.review == "done" %}selected{% endif %}>Reviewed</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="captured_by">Captured by</label>
+      <select id="captured_by" name="captured_by">
+        <option value="">Anyone</option>
+        {% for cid, cname in capturers %}<option value="{{ cid }}" {% if filters.captured_by == cid %}selected{% endif %}>{{ cname }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="source">Source</label>
+      <select id="source" name="source">
+        <option value="">Any</option>
+        {% for s in sources %}<option value="{{ s }}" {% if filters.source == s %}selected{% endif %}>{{ {"manual": "Typed", "qr": "Badge code", "photo": "Photo"}[s] }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="from">Captured from</label>
+      <input id="from" name="from" type="date" value="{{ request.query_params.get('from', '') }}">
+    </div>
+    <div class="field">
+      <label for="to">Captured to</label>
+      <input id="to" name="to" type="date" value="{{ request.query_params.get('to', '') }}">
+    </div>
+    <div class="field">
+      <label for="show">Records</label>
+      <select id="show" name="show">
+        <option value="primary" {% if not filters.duplicates %}selected{% endif %}>Primary leads</option>
+        <option value="duplicates" {% if filters.duplicates %}selected{% endif %}>Duplicates</option>
+      </select>
+    </div>
+    <div class="field checkbox">
+      <input id="hot" name="hot" type="checkbox" value="1" {% if filters.hot %}checked{% endif %}>
+      <label for="hot">Hot leads only</label>
+    </div>
+    <div class="actions">
+      <button class="secondary" type="submit">Apply filters</button>
+      <a class="secondary button-link" href="/admin/events/{{ event.id }}/leads">Reset</a>
+    </div>
+  </form>
+</section>
+
+<p class="counts" role="status">
+  Showing {{ rows | length }} of {{ result.matching }} matching {{ "duplicate record" if filters.duplicates else "lead" }}{{ "s" if result.matching != 1 }}{% if search %} for “{{ search }}”{% endif %} · {{ result.total_primary }} primary lead{{ "s" if result.total_primary != 1 }} in this event · as of {{ refreshed_local }} ({{ event.timezone }})
+</p>
+
+{% if rows %}
+<table class="data-table leads-table">
+  <thead><tr><th scope="col">Lead</th><th scope="col">Company</th><th scope="col">Email</th><th scope="col">Captured</th><th scope="col">Status</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td data-label="Lead"><a class="person-name" href="/admin/leads/{{ r.lead.id }}">{{ r.name or "(no name)" }}</a>{% if r.lead.job_title %}<span class="person-email">{{ r.lead.job_title }}</span>{% endif %}</td>
+      <td data-label="Company">{{ r.lead.company or "—" }}</td>
+      <td data-label="Email">{{ r.lead.email or "—" }}</td>
+      <td data-label="Captured" class="nowrap">{{ r.captured_local }}<span class="person-email">{{ r.captured_by }} · {{ {"manual": "typed", "qr": "badge code", "photo": "photo"}[r.lead.source_type] }}</span></td>
+      <td data-label="Status">{% if r.lead.needs_review %}<span class="chip review">Needs review</span>{% endif %} {% if r.lead.hot_flag %}<span class="chip hot">Hot</span>{% endif %} {% if r.lead.image_object_key %}<span class="chip">Photo</span>{% endif %}{% if not r.lead.needs_review and not r.lead.hot_flag and not r.lead.image_object_key %}<span class="chip">Reviewed</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if next_query %}<p class="actions"><a class="secondary button-link" href="/admin/events/{{ event.id }}/leads{{ next_query }}" rel="next">Next page</a></p>{% endif %}
+{% else %}
+<p class="field-help">{% if result.matching == 0 and (search or filters.review != "all" or filters.captured_by or filters.hot or filters.source or filters.date_from or filters.date_to or filters.duplicates) %}No leads match these filters.{% else %}No leads yet. Leads appear here as teammates sync their phones.{% endif %}</p>
+{% endif %}
+{% endblock %}

@@ -12,9 +12,18 @@ from __future__ import annotations
 import csv
 import io
 import json
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from app.models import Lead
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core import activity
+from app.core.lead_views import custom_values_by_lead
+from app.core.security import now
+from app.deps import CurrentUser
+from app.models import Event, Lead
 
 # The live-event Marketo template column order (§20). Order is contractual.
 MARKETO_COLUMNS = [
@@ -159,4 +168,137 @@ def lead_to_json(lead: Lead, custom: dict[str, Any]) -> dict:
         "synced_at": _iso(lead.synced_at),
         "created_at": _iso(lead.created_at),
         "updated_at": _iso(lead.updated_at),
+    }
+
+
+# --- export (spec EXP-1) -------------------------------------------------------------------- #
+
+
+class ExportInvalid(ValueError):
+    """An unknown export format (both transports check before calling)."""
+
+
+@dataclass
+class ExportCounts:
+    total_primary: int
+    email_eligible: int
+    email_less: int
+    duplicates: int
+    outstanding_review: int
+    refreshed_at: datetime
+
+
+async def export_counts(db: AsyncSession, event: Event) -> ExportCounts:
+    """The preview numbers shown before a download. Informational: teammates may sync while the
+    admin reads them, so the generated file carries its own actual counts."""
+    row = (
+        await db.execute(
+            select(
+                func.count().filter(Lead.dedup_state == "primary"),
+                func.count().filter(
+                    Lead.dedup_state == "primary", Lead.email.is_not(None), Lead.email != ""
+                ),
+                func.count().filter(Lead.dedup_state == "duplicate"),
+                func.count().filter(Lead.dedup_state == "primary", Lead.needs_review.is_(True)),
+            ).where(Lead.event_id == event.id)
+        )
+    ).one()
+    total, eligible, duplicates, review = row
+    return ExportCounts(
+        total_primary=total,
+        email_eligible=eligible,
+        email_less=total - eligible,
+        duplicates=duplicates,
+        outstanding_review=review,
+        refreshed_at=now(),
+    )
+
+
+@dataclass
+class Export:
+    body: bytes
+    media_type: str
+    filename: str
+    rows: int
+    leads: int
+    generated_at: datetime
+    envelope: dict | None = None
+
+
+async def generate_export(
+    db: AsyncSession, event: Event, fmt: str, *, actor: CurrentUser, request_id: str
+) -> Export:
+    """Generate one event's export with the fixed contract (docs/M4_EXPORT.md). The rows and the
+    recorded counts come from one lead query in one transaction, so they agree by construction;
+    the activity row records what was generated, not what a browser saved."""
+    if fmt not in ("csv", "json"):
+        raise ExportInvalid("format must be 'csv' or 'json'")
+    leads = list(
+        (
+            await db.execute(
+                select(Lead)
+                .where(Lead.event_id == event.id, Lead.dedup_state == "primary")
+                .order_by(Lead.captured_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    # Collapsing to {key: value} is lossless: event_custom_field has UNIQUE(event_id, key).
+    custom = {
+        lead_id: {cv.key: cv.value for cv in cvs}
+        for lead_id, cvs in (await custom_values_by_lead(db, (lead.id for lead in leads))).items()
+    }
+    generated_at = now()
+    if fmt == "json":
+        envelope = {
+            "event_id": str(event.id),
+            "event_name": event.name,
+            "campaign_name": event.campaign_name,
+            "event_description": event.description,
+            "count": len(leads),
+            "leads": [lead_to_json(lead, custom.get(lead.id, {})) for lead in leads],
+        }
+        # Exactly what Starlette's JSONResponse emits, so both transports return one byte stream.
+        body = json.dumps(
+            envelope, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":")
+        ).encode("utf-8")
+        rows = len(leads)
+        counts = {"leads": len(leads)}
+        media, ext = "application/json", "json"
+    else:
+        rows = sum(1 for lead in leads if exportable(lead))
+        body = to_csv(leads, custom, only_with_email=True).encode()
+        counts = {"leads": len(leads), "rows": rows}
+        media, ext = "text/csv", "csv"
+        envelope = None
+    # A bulk PII extract is worth a line in the activity history: counts only, never rows.
+    await activity.record(
+        db,
+        actor_id=actor.id,
+        action=f"export.{fmt}_generated",
+        target_type="event",
+        target_id=event.id,
+        request_id=request_id,
+        counts=counts,
+    )
+    return Export(
+        body=body,
+        media_type=media,
+        filename=f"scanme-{event.id}.{ext}",
+        rows=rows,
+        leads=len(leads),
+        generated_at=generated_at,
+        envelope=envelope,
+    )
+
+
+def export_headers(result: Export) -> dict[str, str]:
+    """Response metadata both transports attach: the actual row count and the generation time."""
+    return {
+        "Content-Disposition": f'attachment; filename="{result.filename}"',
+        "Cache-Control": "private, no-store",
+        "X-Export-Rows": str(result.rows),
+        "X-Export-Leads": str(result.leads),
+        "X-Export-Generated-At": result.generated_at.isoformat(),
     }

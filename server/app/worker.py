@@ -27,6 +27,7 @@ from app.config import settings
 from app.core import storage
 from app.core.capture_images import claim_images, finish_delete
 from app.core.extraction import get_extraction_provider, review_reasons, valid_email
+from app.core.leads import touch
 from app.core.qualifiers import missing_required
 from app.core.security import now
 from app.database import SessionLocal
@@ -192,10 +193,12 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
         if result.error:
             lead.extraction_state, lead.needs_review = "failed", True
             job.state, job.error = "failed", result.error
+            await touch(db, lead)
             return "failed"
         if result.refused:
             lead.extraction_state, lead.needs_review = "needs_review", True
             job.state, job.error = "refused", None
+            await touch(db, lead)
             return "needs_review"
 
         # Drop an invalid email rather than persisting garbage.
@@ -242,17 +245,20 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
         # later succeeded once the key was configured) so the poll endpoint doesn't report done +
         # a stale error (codex P2).
         job.state, job.error = "done", None
+        # A worker writeback is a material change: a stale portal save must notice it.
+        await touch(db, lead)
         return lead.extraction_state
 
 
 async def _finalize(job_id, lead_id, *, lead_state, job_state, error) -> None:
     async with _session() as db:
         job = await db.get(ExtractionJob, job_id)
-        lead = await db.get(Lead, lead_id)
+        lead = await db.get(Lead, lead_id, with_for_update=True)
         if job is not None:
             job.state, job.error, job.finished_at = job_state, error, now()
         if lead is not None:
             lead.extraction_state, lead.needs_review = lead_state, True
+            await touch(db, lead)
 
 
 async def _fail_or_retry(job_id, lead_id, error: str, attempts: int) -> str:

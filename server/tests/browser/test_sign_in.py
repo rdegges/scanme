@@ -458,3 +458,79 @@ async def test_questions_editor_keyboard_add_reorder_retire(portal, browser_page
     await expect(page.get_by_role("heading", name="Retired")).to_be_visible()
     await page.screenshot(path=str(ARTIFACTS / f"questions-retired-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
+
+
+@pytest.mark.parametrize("width", [1280, 375])
+async def test_lead_list_detail_and_export_page(portal, browser_page, width):
+    """An admin finds a lead by search, corrects it with the keyboard, and reads the export
+    counts; the list and the detail form stay usable at phone width."""
+    import httpx
+
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    await otp_sign_in(page, portal, "owner@example.com")
+    async with httpx.AsyncClient(base_url=portal) as api:
+        r = await api.post("/v1/auth/email/start", json={"email": "owner@example.com"})
+        code = get_email_provider().sent["owner@example.com"]
+        tokens = (
+            await api.post(
+                "/v1/auth/email/verify",
+                json={"auth_request_id": r.json()["auth_request_id"], "code": code},
+            )
+        ).json()
+        headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        ev = (
+            await api.post(
+                "/v1/events",
+                json={
+                    "name": "RSAC 2027",
+                    "timezone": "America/Los_Angeles",
+                    "starts_at": "2027-05-03",
+                },
+                headers=headers,
+            )
+        ).json()
+        for i, (first, company) in enumerate(
+            [("Ada", "Analytical Engines"), ("Grace", "Navy"), ("Linus", "Kernel")]
+        ):
+            key = f"00000000-0000-4000-8000-00000000000{i}"
+            saved = await api.post(
+                f"/v1/events/{ev['id']}/leads",
+                json={
+                    "client_uuid": key,
+                    "captured_at": "2027-05-03T10:15:00-07:00",
+                    "source_type": "manual",
+                    "first_name": first,
+                    "last_name": "Lead",
+                    "email": f"{first.lower()}@example.com",
+                    "company": company,
+                    "hot_flag": i == 0,
+                },
+                headers={**headers, "Idempotency-Key": key},
+            )
+            assert saved.status_code == 201, saved.text
+    await page.goto(portal + f"/admin/events/{ev['id']}/leads")
+    await expect(page.get_by_role("heading", name="Leads", exact=True)).to_be_visible()
+    await expect(page.get_by_role("status")).to_contain_text("3 of 3 matching leads")
+    await page.screenshot(path=str(ARTIFACTS / f"leads-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+    await page.get_by_label("Search name, email, or company").fill("Analytical")
+    await page.keyboard.press("Enter")
+    await expect(page.get_by_role("status")).to_contain_text("1 of 1 matching lead")
+    assert "Analytical" not in page.url
+    await page.get_by_role("link", name="Ada Lead").click()
+    await expect(page.get_by_role("heading", name="Ada Lead")).to_be_visible()
+    await page.get_by_label("Company").fill("Analytical Engines Ltd")
+    await page.get_by_label("Notes").fill("Wants a demo")
+    await page.get_by_label("Notes").press("Tab")
+    await page.get_by_role("button", name="Save", exact=True).click()
+    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_label("Company")).to_have_value("Analytical Engines Ltd")
+    await page.screenshot(path=str(ARTIFACTS / f"lead-detail-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+    await page.goto(portal + f"/admin/events/{ev['id']}/export")
+    await expect(page.get_by_role("heading", name="Export entire event")).to_be_visible()
+    await expect(page.locator("dd").first).to_have_text("3")
+    await page.screenshot(path=str(ARTIFACTS / f"export-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)

@@ -1,31 +1,36 @@
+import asyncio
 import base64
 import hashlib
 import hmac
 import logging
+import math
 import uuid
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import parse_qsl, urlencode
-from zoneinfo import available_timezones
+from zoneinfo import ZoneInfo, available_timezones
 
+from botocore.exceptions import ClientError
 from cryptography.fernet import InvalidToken
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
+from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import settings
-from app.core import auth, company, idempotency, oidc, security, stats
+from app.core import auth, company, idempotency, lead_views, oidc, security, stats, storage
 from app.core import events as configuration
+from app.core import export as exports
+from app.core import leads as corrections
 from app.core import users as team
 from app.core import web_sessions as sessions
 from app.core.request_id import get_request_id
 from app.database import get_db
 from app.deps import CurrentUser
-from app.models import Event, EventCustomField, User
+from app.models import Event, EventCustomField, Lead, User
 from app.schemas import EmailStartRequest
 from app.web.views import ASSET_ROOT, clear_cookie, error_page, page, set_cookie
 
@@ -51,6 +56,12 @@ async def http_error(request: Request, exc: StarletteHTTPException):
         return error_page(
             request, 403, "This request could not be verified. Reopen the form and try again."
         )
+    if exc.detail == "email_taken":
+        return error_page(
+            request,
+            409,
+            "Another lead in this event already uses that email. Go back and change it.",
+        )
     return error_page(request, exc.status_code)
 
 
@@ -73,7 +84,23 @@ async def refused(request: Request, exc: Refused):
     return exc.response
 
 
-async def checked_form(request: Request, secret: str) -> dict[str, str]:
+class FormData(dict):
+    """A parsed form that also keeps repeated names (checkbox groups) in order."""
+
+    def __init__(self, entries):
+        super().__init__(entries)
+        self._entries = list(entries)
+
+    def getlist(self, name: str) -> list[str]:
+        return [v for k, v in self._entries if k == name]
+
+
+async def checked_form(request: Request, secret: str, *, multi: bool = False) -> dict[str, str]:
+    """Parse and check a portal form. Forms hold at most 12 fields, except a `multi` form (the
+    lead correction form: one control per question, and checkbox groups repeat a name), which
+    may hold 512 entries; every form stays under 16 KiB. A save over either limit is refused (422
+    or 413) and nothing is written; an event's 40 active questions with realistic answers stay
+    well under both."""
     # Exactly one Origin, and it must match: a second header riding along (via a splitting
     # intermediary) must not pass on the strength of the first, as with `state` on the callback.
     if request.headers.getlist("origin") != [settings.admin_base_url]:
@@ -92,12 +119,15 @@ async def checked_form(request: Request, secret: str) -> dict[str, str]:
             raise HTTPException(413)
     try:
         entries = parse_qsl(
-            body.decode(), max_num_fields=12, keep_blank_values=True, errors="strict"
+            body.decode(),
+            max_num_fields=512 if multi else 12,
+            keep_blank_values=True,
+            errors="strict",
         )
     except (ValueError, UnicodeError) as exc:
         raise HTTPException(422) from exc
-    data = dict(entries)
-    if len(data) != len(entries):
+    data = FormData(entries) if multi else dict(entries)
+    if not multi and len(data) != len(entries):
         raise HTTPException(422)
     actual = data.get("csrf_token", "")
     if not secret or not hmac.compare_digest(actual.encode(), sessions.csrf_token(secret).encode()):
@@ -1144,6 +1174,528 @@ async def event_questions_save(
     if restored_id is not None:
         saved_query += f"&restored={restored_id}"
     return RedirectResponse(f"/admin/events/{event.id}/questions{saved_query}", status_code=303)
+
+
+# --- Leads (spec LEAD-1 / EXP-1) ------------------------------------------------------------ #
+
+_LEAD_FIELDS = (
+    "first_name",
+    "last_name",
+    "email",
+    "company",
+    "job_title",
+    "phone_raw",
+    "country",
+    "linkedin_url",
+    "notes",
+)
+_LEAD_FIELD_LABELS = {
+    "first_name": "First name",
+    "last_name": "Last name",
+    "email": "Email",
+    "company": "Company",
+    "job_title": "Job title",
+    "phone_raw": "Phone",
+    "country": "Country",
+    "linkedin_url": "LinkedIn URL",
+    "notes": "Notes",
+}
+_REVIEW_CHOICES = ("all", "open", "done")
+_SHOW_CHOICES = ("primary", "duplicates")
+_FILTER_KEYS = ("review", "captured_by", "hot", "source", "from", "to", "show", "limit")
+
+
+def _local(value: datetime | None, timezone: str) -> str:
+    if value is None:
+        return ""
+    return value.astimezone(ZoneInfo(timezone)).strftime("%Y-%m-%d %H:%M")
+
+
+async def _session_and_manager(request: Request, db: AsyncSession):
+    return await sessions.current_session(db, session_secret(request))
+
+
+def _lead_filters(params, search: str) -> corrections.Filters:
+    """Filters live in the URL (they name no attendee); the search term comes from the session."""
+    review = params.get("review", "all")
+    if review not in _REVIEW_CHOICES:
+        raise HTTPException(422)
+    captured_by = None
+    if params.get("captured_by"):
+        try:
+            captured_by = uuid.UUID(params["captured_by"])
+        except ValueError as exc:
+            raise HTTPException(422) from exc
+    source = params.get("source") or None
+    if source is not None and source not in corrections.SOURCES:
+        raise HTTPException(422)
+    dates = {}
+    for key in ("from", "to"):
+        raw = (params.get(key) or "").strip()
+        if raw:
+            try:
+                dates[key] = date.fromisoformat(raw)
+            except ValueError as exc:
+                raise configuration.EventInvalid(
+                    "Enter capture dates as YYYY-MM-DD."
+                ) from exc
+    show = params.get("show", "primary")
+    if show not in _SHOW_CHOICES:
+        raise HTTPException(422)
+    if params.get("hot", "") not in ("", "1"):
+        raise HTTPException(422)
+    return corrections.Filters(
+        q=search,
+        review=review,
+        captured_by=captured_by,
+        hot=params.get("hot") == "1",
+        source=source,
+        date_from=dates.get("from"),
+        date_to=dates.get("to"),
+        duplicates=show == "duplicates",
+    )
+
+
+def _filter_query(params, **override) -> str:
+    """The current filters as a query string (never the search term, never the cursor)."""
+    kept = {k: params.get(k) for k in _FILTER_KEYS if params.get(k)}
+    kept.update({k: v for k, v in override.items() if v})
+    return ("?" + urlencode(kept)) if kept else ""
+
+
+def _page_limit(params) -> int:
+    try:
+        return max(1, min(int(params.get("limit", corrections.PAGE_DEFAULT)), corrections.PAGE_MAX))
+    except ValueError as exc:
+        raise HTTPException(422) from exc
+
+
+@web.get("/events/{event_id}/leads")
+async def event_leads(
+    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    row, user = await _session_and_manager(request, db)
+    event = await _event_or_404(db, event_id)
+    search = (row.filters or {}).get(str(event.id), {}).get("q", "")
+    params = request.query_params
+    error = None
+    try:
+        filters = _lead_filters(params, search)
+        result = await corrections.list_page(
+            db, event, filters, cursor=params.get("cursor"), limit=_page_limit(params)
+        )
+    except (configuration.EventInvalid, corrections.LeadInvalid) as exc:
+        error = str(exc)
+        filters = corrections.Filters(q=search)
+        result = await corrections.list_page(db, event, filters, limit=_page_limit(params))
+    capturer_ids = await corrections.capturers(db, event)
+    names = await lead_views.user_names(
+        db, [lead.captured_by for lead in result.rows] + capturer_ids
+    )
+    return page(
+        request,
+        "leads.html",
+        status_code=422 if error else 200,
+        user=user,
+        event=event,
+        rows=[
+            {
+                "lead": lead,
+                "name": " ".join(p for p in (lead.first_name, lead.last_name) if p)
+                or lead.full_name_raw
+                or "",
+                "captured_by": names.get(lead.captured_by, "Unknown"),
+                "captured_local": _local(lead.captured_at, event.timezone),
+            }
+            for lead in result.rows
+        ],
+        result=result,
+        filters=filters,
+        search=search,
+        error=error,
+        capturers=sorted(
+            ((cid, names.get(cid, "Unknown")) for cid in capturer_ids), key=lambda c: c[1]
+        ),
+        sources=corrections.SOURCES,
+        query=_filter_query(params),
+        next_query=_filter_query(params, cursor=result.next_cursor) if result.next_cursor else None,
+        refreshed_local=_local(result.refreshed_at, event.timezone),
+        csrf_token=sessions.csrf_token(session_secret(request)),
+        deleted=params.get("deleted") == "1",
+    )
+
+
+@web.post("/events/{event_id}/leads/search")
+async def event_leads_search(
+    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    """The search term is posted, held in the server session, and never placed in a URL or an
+    access log (spec §4). The other filters ride along in the redirect."""
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    row, _ = await _session_and_manager(request, db)
+    event = await _event_or_404(db, event_id)
+    term = "" if data.get("clear") else (data.get("q") or "").strip()[: corrections.SEARCH_MAX]
+    filters = dict(row.filters or {})
+    if term:
+        filters[str(event.id)] = {"q": term}
+    else:
+        filters.pop(str(event.id), None)
+    row.filters = filters
+    return RedirectResponse(
+        f"/admin/events/{event.id}/leads" + _filter_query(data), status_code=303
+    )
+
+
+async def _lead_or_404(db: AsyncSession, lead_id: uuid.UUID) -> Lead:
+    lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
+    if lead is None:
+        raise HTTPException(404)
+    return lead
+
+
+def _answer_from_form(field: EventCustomField, data: dict):
+    """One question's answer from the form, typed like the phone stores it; None clears."""
+    name = f"cf_{field.id}"
+    if field.field_type == "multi_select":
+        chosen = [
+            v for v in data.getlist(name) if v in (field.options or [])
+        ] if hasattr(data, "getlist") else []
+        return chosen or None
+    raw = (data.get(name) or "").strip()
+    if not raw:
+        return None
+    if field.field_type == "number":
+        try:
+            number = float(raw)
+        except ValueError as exc:
+            raise corrections.LeadInvalid(f"Enter a number for {field.label}.") from exc
+        if not math.isfinite(number) or abs(number) >= 1e15:
+            raise corrections.LeadInvalid(f"Enter a number for {field.label}.")
+        return int(number) if number.is_integer() else number
+    if field.field_type == "boolean":
+        if raw not in ("yes", "no"):
+            raise corrections.LeadInvalid(f"Choose Yes or No for {field.label}.")
+        return raw == "yes"
+    if field.field_type == "single_select":
+        if raw not in (field.options or []):
+            raise corrections.LeadInvalid(f"Choose one of the options for {field.label}.")
+        return raw
+    if len(raw) > corrections.MAX_ANSWER:
+        raise corrections.LeadInvalid(
+            f"{field.label} must be at most {corrections.MAX_ANSWER} characters."
+        )
+    return raw
+
+
+async def _lead_page(
+    request: Request,
+    db: AsyncSession,
+    user: User,
+    lead: Lead,
+    *,
+    values: dict | None = None,
+    answers: dict | None = None,
+    status_code: int = 200,
+    error: str | None = None,
+    conflict: Lead | None = None,
+    saved: bool = False,
+):
+    event = await _event_or_404(db, lead.event_id)
+    fields = (
+        await db.execute(
+            select(EventCustomField)
+            .where(EventCustomField.event_id == event.id, EventCustomField.scope == "lead")
+            .order_by(EventCustomField.sort_order.asc(), EventCustomField.key.asc())
+        )
+    ).scalars().all()
+    active = [f for f in fields if f.deleted_at is None]
+    stored = {
+        cv.event_custom_field_id: cv.value
+        for cv in (await lead_views.custom_values_by_lead(db, [lead.id])).get(lead.id, [])
+    }
+    retired_answers = [
+        (f, corrections.as_text(stored[f.id]))
+        for f in fields
+        if f.deleted_at is not None and f.id in stored
+    ]
+    names = await lead_views.user_names(db, [lead.captured_by, lead.updated_by])
+    current_values = {name: getattr(lead, name) or "" for name in _LEAD_FIELDS}
+    current_values["hot_flag"] = lead.hot_flag
+    current_values["needs_review"] = lead.needs_review
+    shown = values if values is not None else current_values
+    shown_answers = answers if answers is not None else stored
+    differs = set()
+    if conflict is not None:
+        for name in _LEAD_FIELDS:
+            if ((shown.get(name) or "").strip() or None) != (getattr(conflict, name) or None):
+                differs.add(name)
+        for flag in ("hot_flag", "needs_review"):
+            if bool(shown.get(flag)) != getattr(conflict, flag):
+                differs.add(flag)
+    return page(
+        request,
+        "lead_detail.html",
+        status_code=status_code,
+        user=user,
+        event=event,
+        lead=lead,
+        values=shown,
+        answers=shown_answers,
+        active=active,
+        retired_answers=retired_answers,
+        field_labels=_LEAD_FIELD_LABELS,
+        fields_order=_LEAD_FIELDS,
+        captured_by_name=names.get(lead.captured_by, "Unknown"),
+        updated_by_name=names.get(lead.updated_by) if lead.updated_by else None,
+        captured_local=_local(lead.captured_at, event.timezone),
+        updated_local=_local(lead.updated_at, event.timezone),
+        expected_updated_at=corrections.iso((conflict or lead).updated_at),
+        conflict=conflict,
+        differs=differs,
+        error=error,
+        saved=saved,
+        dirty=error is not None or conflict is not None,
+        as_text=corrections.as_text,
+        csrf_token=sessions.csrf_token(session_secret(request)),
+    )
+
+
+@web.get("/leads/{lead_id}")
+async def lead_detail(
+    lead_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    lead = await _lead_or_404(db, lead_id)
+    return await _lead_page(
+        request,
+        db,
+        user,
+        lead,
+        saved=request.query_params.get("saved") == corrections.iso(lead.updated_at),
+    )
+
+
+@web.post("/leads/{lead_id}")
+async def lead_save(
+    lead_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret, multi=True)
+    user = await _manager(request, db)
+    lead = await _lead_or_404(db, lead_id)
+    values = {name: (data.get(name) or "") for name in _LEAD_FIELDS}
+    values["hot_flag"] = data.get("hot_flag") == "on"
+    values["needs_review"] = data.get("needs_review") == "on"
+    fields = [
+        f for f in await configuration.active_fields(db, lead.event_id) if f.scope == "lead"
+    ]
+    actor = CurrentUser(id=user.id, role=user.role)
+    answers_shown: dict = {}
+    try:
+        try:
+            expected = datetime.fromisoformat(data.get("expected_updated_at", ""))
+        except ValueError as exc:
+            # A form without its precondition is not a sign-in problem: say so on the form.
+            raise corrections.LeadInvalid(
+                "This form lost track of the version it was built from. Reload the lead and "
+                "try again."
+            ) from exc
+        # Only changed core fields travel (spec LEAD-1); a blanked field is an explicit clear.
+        changes: dict = {}
+        for name in _LEAD_FIELDS:
+            entered = values[name].strip() or None
+            if entered != (getattr(lead, name) or None):
+                changes[name] = entered
+        if values["email"].strip():
+            try:
+                TypeAdapter(EmailStr).validate_python(values["email"].strip())
+            except ValidationError as exc:
+                raise corrections.LeadInvalid("Enter a valid email address.") from exc
+        for flag in ("hot_flag", "needs_review"):
+            if values[flag] != getattr(lead, flag):
+                changes[flag] = values[flag]
+        custom_values = []
+        first_problem: corrections.LeadInvalid | None = None
+        for f in fields:
+            try:
+                answer = _answer_from_form(f, data)
+            except corrections.LeadInvalid as exc:
+                # Keep parsing: every typed entry must come back on the refusal page.
+                first_problem = first_problem or exc
+                answers_shown[f.id] = data.get(f"cf_{f.id}")
+                continue
+            answers_shown[f.id] = answer
+            if answer is not None:
+                custom_values.append({"field_id": f.id, "key": f.key, "value": answer})
+        if first_problem is not None:
+            raise first_problem
+        updated = await corrections.correct(
+            db,
+            actor=actor,
+            request_id=request_id,
+            lead_id=lead.id,
+            expected_updated_at=expected,
+            changes=changes,
+            custom_values=custom_values if fields else None,
+        )
+    except corrections.LeadChanged:
+        current = await _lead_or_404(db, lead_id)
+        await db.refresh(current)
+        raise Refused(
+            await _lead_page(
+                request,
+                db,
+                user,
+                current,
+                values=values,
+                answers=answers_shown,
+                status_code=409,
+                conflict=current,
+            )
+        ) from None
+    except corrections.EmailRace as exc:
+        raise HTTPException(409, "email_taken") from exc
+    except corrections.LeadInvalid as exc:
+        raise Refused(
+            await _lead_page(
+                request,
+                db,
+                user,
+                lead,
+                values=values,
+                answers=answers_shown,
+                status_code=409 if isinstance(exc, corrections.EmailTaken) else 422,
+                error=str(exc),
+            )
+        ) from None
+    except corrections.LeadNotFound as exc:
+        raise HTTPException(404) from exc
+    return RedirectResponse(
+        f"/admin/leads/{lead.id}?saved={corrections.iso(updated.updated_at)}", status_code=303
+    )
+
+
+@web.post("/leads/{lead_id}/delete")
+async def lead_delete(
+    lead_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    user = await _manager(request, db)
+    lead = await _lead_or_404(db, lead_id)
+    event = await _event_or_404(db, lead.event_id)
+    if data.get("confirm") != "1":
+        # Irreversible: confirm on a page that names the lead, itself a POST (spec §4).
+        return page(
+            request,
+            "lead_confirm.html",
+            user=user,
+            event=event,
+            lead=lead,
+            lead_name=" ".join(p for p in (lead.first_name, lead.last_name) if p)
+            or lead.full_name_raw
+            or lead.email
+            or "this lead",
+            csrf_token=sessions.csrf_token(secret),
+        )
+    await corrections.remove(
+        db, actor=CurrentUser(id=user.id, role=user.role), request_id=request_id, lead=lead
+    )
+    return RedirectResponse(f"/admin/events/{event.id}/leads?deleted=1", status_code=303)
+
+
+@web.get("/leads/{lead_id}/photo")
+async def lead_photo(
+    lead_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    """Download the original photo through the same bounded reader the API uses. Distinct
+    messages for a missing original, an oversized object, and a storage failure (spec LEAD-1)."""
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    await _manager(request, db)
+    lead = await _lead_or_404(db, lead_id)
+    if not lead.image_object_key:
+        return error_page(request, 404, "No original photo is attached to this lead.")
+    try:
+        data = await asyncio.to_thread(storage.get_object, lead.image_object_key)
+    except storage.ObjectTooLarge:
+        return error_page(request, 413, "The original photo is larger than the download limit.")
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code")
+        if code in {"NoSuchKey", "NotFound", "404"}:
+            return error_page(
+                request, 404, "The original photo is no longer stored; it may have been cleaned up."
+            )
+        return error_page(request, 503, "Photo storage did not respond. Try again in a moment.")
+    except Exception:  # noqa: BLE001 — never expose credentials or storage details
+        return error_page(request, 503, "Photo storage did not respond. Try again in a moment.")
+    return Response(
+        data,
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'attachment; filename="lead-{lead.id}"',
+        },
+    )
+
+
+@web.get("/events/{event_id}/export")
+async def event_export_page(
+    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    counts = await exports.export_counts(db, event)
+    return page(
+        request,
+        "export.html",
+        user=user,
+        event=event,
+        counts=counts,
+        refreshed_local=_local(counts.refreshed_at, event.timezone),
+        csrf_token=sessions.csrf_token(session_secret(request)),
+    )
+
+
+@web.post("/events/{event_id}/export")
+async def event_export(
+    event_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    """Generate the whole event's export (never the filtered list) with the fixed contract; the
+    file carries its actual row count and generation time, and the activity history records
+    the same numbers (spec EXP-1)."""
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    fmt = data.get("format", "")
+    if fmt not in ("csv", "json"):
+        raise HTTPException(422)
+    result = await exports.generate_export(
+        db, event, fmt, actor=CurrentUser(id=user.id, role=user.role), request_id=request_id
+    )
+    return Response(
+        content=result.body,
+        media_type=result.media_type,
+        headers={**exports.export_headers(result), "X-Content-Type-Options": "nosniff"},
+    )
 
 
 # --- Team (spec USER-1/USER-2) ------------------------------------------------------------- #

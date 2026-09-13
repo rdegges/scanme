@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Delete lead{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › <a href="/admin/events/{{ event.id }}/leads">Leads</a> › <a href="/admin/leads/{{ lead.id }}">Lead</a> › Delete</nav>
+<h1>Delete this lead?</h1>
+<section class="card" aria-labelledby="confirm-title">
+  <h2 id="confirm-title" class="card-title">{{ lead_name }}{% if lead.company %} <span class="person-email">{{ lead.company }}</span>{% endif %}</h2>
+  <p>The lead, its answers, and its original photo are removed from the server for the event <strong>{{ event.name }}</strong>. Exports generated after this will not include it. Teammates' phones drop it on their next sync.</p>
+  <p>Files already downloaded to a disconnected device cannot be erased by this action. This cannot be undone.</p>
+  <form action="/admin/leads/{{ lead.id }}/delete" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="confirm" value="1">
+    <button class="danger" type="submit">Delete lead</button>
+    <a class="secondary button-link" href="/admin/leads/{{ lead.id }}">Cancel</a>
+  </form>
+</section>
+{% endblock %}

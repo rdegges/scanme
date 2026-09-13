@@ -50,3 +50,8 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 norecursedirs = ["browser"]
 addopts = "-q"
+
+[tool.coverage.run]
+# SQLAlchemy's asyncio layer runs handler bodies under greenlet switches; without this, coverage
+# reports executed code as missed.
+concurrency = ["greenlet", "thread"]

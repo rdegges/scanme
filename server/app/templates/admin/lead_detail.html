@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}Lead{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › <a href="/admin/events/{{ event.id }}/leads">Leads</a> › Lead</nav>
+<div class="page-head">
+  <h1>{{ (values.first_name ~ " " ~ values.last_name).strip() or lead.full_name_raw or lead.email or "Lead" }}</h1>
+  <span class="page-actions">
+    {% if lead.image_object_key %}<a class="secondary button-link" href="/admin/leads/{{ lead.id }}/photo">Download original photo</a>{% endif %}
+  </span>
+</div>
+{% if saved %}<p class="status" role="status">Saved.</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if conflict %}
+<section class="conflict" role="alert" aria-labelledby="conflict-title">
+  <h2 id="conflict-title">Someone else saved this lead first.</h2>
+  <p>Your entries are kept below and were not saved. Compare them with the current values, then save again to replace them, or <a href="/admin/leads/{{ lead.id }}">reload the current values</a>.</p>
+  <dl>
+    {% for name in fields_order %}
+    <div class="{% if name in differs %}differs{% endif %}"><dt>{{ field_labels[name] }}</dt><dd>{{ conflict[name] or "—" }}</dd></div>
+    {% endfor %}
+    <div class="{% if 'hot_flag' in differs %}differs{% endif %}"><dt>Hot lead</dt><dd>{{ "Yes" if conflict.hot_flag else "No" }}</dd></div>
+    <div class="{% if 'needs_review' in differs %}differs{% endif %}"><dt>Needs review</dt><dd>{{ "Yes" if conflict.needs_review else "No" }}</dd></div>
+  </dl>
+</section>
+{% endif %}
+
+<div class="two-col">
+<div>
+<form class="card" action="/admin/leads/{{ lead.id }}" method="post" data-warn-unsaved="{{ 'dirty' if dirty else '' }}" aria-labelledby="contact-title">
+  <h2 id="contact-title" class="card-title">Contact details</h2>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}">
+  {% for name in fields_order %}
+  <div class="field">
+    <label for="{{ name }}">{{ field_labels[name] }}</label>
+    {% if name == "notes" %}
+    <textarea id="notes" name="notes" rows="4" maxlength="10000">{{ values.notes or "" }}</textarea>
+    {% else %}
+    <input id="{{ name }}" name="{{ name }}" type="{{ 'email' if name == 'email' else ('url' if name == 'linkedin_url' else 'text') }}" value="{{ values[name] or '' }}" maxlength="{{ {'email': 320, 'first_name': 120, 'last_name': 120, 'company': 200, 'job_title': 200, 'phone_raw': 64, 'country': 80, 'linkedin_url': 300}[name] }}">
+    {% endif %}
+  </div>
+  {% endfor %}
+  <div class="field checkbox">
+    <input id="hot_flag" name="hot_flag" type="checkbox" {% if values.hot_flag %}checked{% endif %}>
+    <label for="hot_flag">Hot lead</label>
+  </div>
+  <div class="field checkbox">
+    <input id="needs_review" name="needs_review" type="checkbox" {% if values.needs_review %}checked{% endif %} aria-describedby="review-help">
+    <label for="needs_review">Needs review</label>
+  </div>
+  <p id="review-help" class="field-help">Clear this once the details are checked. If a required question is still unanswered, review stays on and the page says so.</p>
+
+  {% if active %}
+  <h2 class="card-title">Questions</h2>
+  {% for f in active %}
+  <div class="field">
+    {% set current = answers.get(f.id) %}
+    {% if f.field_type == "multi_select" %}
+    <fieldset class="checkbox-group" aria-describedby="cf-help-{{ f.id }}">
+      <legend>{{ f.label }}{% if f.required %} <span class="required-mark" aria-label="required">*</span>{% endif %}</legend>
+      {% for opt in (f.options or []) %}<label><input type="checkbox" name="cf_{{ f.id }}" value="{{ opt }}" {% if current and opt in current %}checked{% endif %}> {{ opt }}</label>{% endfor %}
+    </fieldset>
+    {% else %}
+    <label for="cf_{{ f.id }}">{{ f.label }}{% if f.required %} <span class="required-mark" aria-label="required">*</span>{% endif %}</label>
+    {% if f.field_type == "single_select" %}
+    <select id="cf_{{ f.id }}" name="cf_{{ f.id }}">
+      <option value="">—</option>
+      {% for opt in (f.options or []) %}<option value="{{ opt }}" {% if current == opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}
+    </select>
+    {% elif f.field_type == "boolean" %}
+    <select id="cf_{{ f.id }}" name="cf_{{ f.id }}">
+      <option value="" {% if current is none %}selected{% endif %}>—</option>
+      <option value="yes" {% if current is true or current == "true" %}selected{% endif %}>Yes</option>
+      <option value="no" {% if current is false or current == "false" %}selected{% endif %}>No</option>
+    </select>
+    {% elif f.field_type == "number" %}
+    <input id="cf_{{ f.id }}" name="cf_{{ f.id }}" type="number" step="any" inputmode="decimal" value="{{ as_text(current) }}">
+    {% else %}
+    <input id="cf_{{ f.id }}" name="cf_{{ f.id }}" type="text" maxlength="4000" value="{{ as_text(current) }}">
+    {% endif %}
+    {% endif %}
+    <p id="cf-help-{{ f.id }}" class="field-help inline">{{ f.key }}</p>
+  </div>
+  {% endfor %}
+  {% endif %}
+  <div class="actions">
+    <button class="primary" type="submit">Save</button>
+    <a class="secondary button-link" href="/admin/events/{{ event.id }}/leads">Cancel</a>
+  </div>
+</form>
+
+{% if retired_answers %}
+<section class="card" aria-labelledby="retired-title">
+  <h2 id="retired-title" class="card-title">Answers to retired questions</h2>
+  <p class="field-help">These questions are no longer on the form. Their answers stay with the lead and in exports.</p>
+  <dl class="answer-grid">
+    {% for f, text in retired_answers %}<div><dt>{{ f.label }} <code class="key">{{ f.key }}</code></dt><dd>{{ text or "—" }}</dd></div>{% endfor %}
+  </dl>
+</section>
+{% endif %}
+</div>
+
+<aside>
+<section class="card" aria-labelledby="capture-title">
+  <h2 id="capture-title" class="card-title">Capture</h2>
+  <dl class="meta-grid">
+    <div><dt>Source</dt><dd>{{ {"manual": "Typed by hand", "qr": "Badge code", "photo": "Badge photo"}[lead.source_type] }}</dd></div>
+    <div><dt>Captured</dt><dd>{{ captured_local }} ({{ event.timezone }}) by {{ captured_by_name }}</dd></div>
+    <div><dt>Last edited</dt><dd>{{ updated_local }}{% if updated_by_name %} by {{ updated_by_name }}{% endif %}</dd></div>
+    <div><dt>Record</dt><dd>{{ "Primary" if lead.dedup_state == "primary" else "Duplicate of another lead" }}</dd></div>
+    <div><dt>Extraction</dt><dd>{{ lead.extraction_state or "Not used" }}{% if lead.overall_confidence is not none %} · confidence {{ "%.0f" | format(lead.overall_confidence * 100) }}%{% endif %}</dd></div>
+    <div><dt>Original photo</dt><dd>{% if lead.image_object_key %}Attached{% else %}None{% endif %}</dd></div>
+    <div><dt>Consent</dt><dd>{{ lead.consent_basis | replace("_", " ") }} · {{ lead.consent_method | replace("_", " ") }}</dd></div>
+    {% if lead.full_name_raw or lead.company_raw or lead.job_title_raw %}<div><dt>As captured</dt><dd>{{ [lead.full_name_raw, lead.job_title_raw, lead.company_raw] | select | join(" · ") }}</dd></div>{% endif %}
+  </dl>
+</section>
+<section class="card" aria-labelledby="delete-title">
+  <h2 id="delete-title" class="card-title">Delete this lead</h2>
+  <p class="field-help">Removes the lead, its answers, and its original photo from the server. Exports generated later will not include it. This cannot be undone.</p>
+  <form action="/admin/leads/{{ lead.id }}/delete" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="danger" type="submit">Delete lead…</button>
+  </form>
+</section>
+</aside>
+</div>
+<script src="/admin/static/forms.js" defer></script>
+{% endblock %}

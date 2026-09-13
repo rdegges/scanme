@@ -249,15 +249,28 @@ async def test_patch_lead_with_only_custom_values_records_the_count(client):
 
 async def test_patch_lead_with_an_empty_custom_values_list_records_zero(client):
     """Clearing every answer is a real correction: the row says so with a zero count, not by
-    omitting the field."""
+    omitting the field. Sending an empty list to a lead that has no answers changes nothing and
+    records nothing."""
     owner, ev = await _owner_and_event(client)
     tok = auth(owner["access_token"])
     lead = await _ingest(client, owner["access_token"], ev["id"], _lead())
+    r = await client.patch(f"/v1/leads/{lead['id']}", json={"custom_values": []}, headers=tok)
+    assert r.status_code == 200, r.text
+    assert await _rows("lead.corrected") == []
+    field = await client.post(
+        f"/v1/events/{ev['id']}/custom-fields",
+        json={"key": "interest", "label": "Interest", "field_type": "text"},
+        headers=tok,
+    )
     r = await client.patch(
-        f"/v1/leads/{lead['id']}", json={"custom_values": []}, headers=tok
+        f"/v1/leads/{lead['id']}",
+        json={"custom_values": [{"field_id": field.json()["id"], "key": "interest", "value": "x"}]},
+        headers=tok,
     )
     assert r.status_code == 200, r.text
-    row = (await _rows("lead.corrected"))[0]
+    r = await client.patch(f"/v1/leads/{lead['id']}", json={"custom_values": []}, headers=tok)
+    assert r.status_code == 200, r.text
+    row = (await _rows("lead.corrected"))[-1]
     assert row.changed_fields == ["custom_values"]
     assert row.counts == {"custom_values": 0}
 

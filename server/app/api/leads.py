@@ -1,17 +1,16 @@
 import asyncio
 import logging
 import uuid
-from datetime import timedelta
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import activity, idempotency, storage
+from app.core import idempotency, storage
+from app.core import leads as corrections
 from app.core.capture_images import lock_image
 from app.core.extraction import review_reasons
 from app.core.lead_views import lead_out, lead_outs
@@ -479,103 +478,36 @@ async def patch_lead(
     db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
-    lead = await _load_lead(db, lead_id, for_update=True)
+    """Field-level correction (spec LEAD-1) through the operation the portal shares. An optional
+    `expected_updated_at` (the `updated_at` last read) makes a stale save `409 lead_changed`
+    with the current value instead of a silent overwrite; phones omit it."""
     data = body.model_dump(exclude_unset=True)
     custom_values = data.pop("custom_values", None)
-    missing_answers = await missing_required(
-        db, lead.event_id, lead_id=lead.id,
-        values=(
-            {cv["field_id"]: cv["value"] for cv in custom_values}
-            if custom_values is not None else None
-        ),
-    )
-    # A queued edit that clears review without the (possibly newly) required answers still
-    # saves its other changes; review simply stays on and the response says so (spec FORM-2).
-    # Rejecting the whole PATCH would turn an admin's question change into a permanent sync
-    # error on every phone that captured before it.
-    lead.edited_fields = sorted(set(lead.edited_fields or []) | data.keys())
-    if data.get("email"):
-        data["email"] = str(data["email"]).lower()
-    for field, value in data.items():
-        setattr(lead, field, value)
-    lead.updated_by = user.id
-    lead.scorable = _scorable(
-        lead.email, lead.first_name, lead.last_name, lead.full_name_raw, lead.company
-    )
-    # A manual/QR lead has no extraction job to maintain its flag, so re-derive it when one of
-    # the fields the policy reads changes. An explicit needs_review in the same request wins,
-    # and an edit that touches none of those fields (notes, hot flag) leaves a rep's deliberate
-    # clear alone instead of silently re-flagging the lead.
-    if (
-        lead.image_object_key is None
-        and "needs_review" not in data
-        and data.keys() & _REVIEW_POLICY_FIELDS
-    ):
-        lead.needs_review = _needs_review_no_extraction(lead.email, lead.last_name, lead.company)
-    if missing_answers:
-        lead.needs_review = True
-    custom_count: int | None = None
-    if custom_values is not None:
-        # Last-wins de-dupe by field_id so a repeated field_id can't violate the unique
-        # constraint and 500 (B4); the key is looked up server-side, not taken from client (B9).
-        deduped = {cv["field_id"]: cv for cv in custom_values}
-        custom_count = len(deduped)
-        # Known same-event fields only, retired ones included: a queued edit from a phone that
-        # still shows a since-retired question may update that answer explicitly (spec FORM-2).
-        field_keys = await _custom_field_keys(
-            db, lead.event_id, set(deduped), include_deleted=True
-        )
-        # The active set is replaced wholesale; retired answers that were not supplied stay.
-        live_ids = select(EventCustomField.id).where(
-            EventCustomField.event_id == lead.event_id, EventCustomField.deleted_at.is_(None)
-        )
-        await db.execute(
-            delete(LeadCustomValue).where(
-                LeadCustomValue.lead_id == lead.id,
-                LeadCustomValue.event_custom_field_id.in_(live_ids),
-            )
-        )
-        await db.execute(
-            delete(LeadCustomValue).where(
-                LeadCustomValue.lead_id == lead.id,
-                LeadCustomValue.event_custom_field_id.in_(list(deduped)),
-            )
-        )
-        for field_id, cv in deduped.items():
-            db.add(
-                LeadCustomValue(
-                    lead_id=lead.id,
-                    event_custom_field_id=field_id,
-                    key=field_keys[field_id],
-                    value=cv["value"],
-                )
-            )
+    expected = data.pop("expected_updated_at", None)
     try:
-        await db.flush()
-    except IntegrityError as exc:
-        # Editing the email to one already held by another primary lead in this event collides
-        # with uq_lead_event_email — surface a clean 409 instead of a 500 (B3).
-        if "uq_lead_event_email" in str(exc.orig):
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "another lead in this event already uses that email",
-            ) from exc
-        raise
-    await db.refresh(lead)
-    # An administrator's correction is administration history; a rep's booth edit is capture
-    # and stays out of it (and off the offline sync path's failure modes). Field names and a
-    # count only: the correction's values are attendee data (AUDIT-1).
-    if user.role in _ADMINS and (data or custom_values is not None):
-        await activity.record(
+        lead = await corrections.correct(
             db,
-            actor_id=user.id,
-            action="lead.corrected",
-            target_type="lead",
-            target_id=lead.id,
+            actor=user,
             request_id=request_id,
-            changed_fields=set(data) | ({"custom_values"} if custom_values is not None else set()),
-            counts={"custom_values": custom_count} if custom_count is not None else None,
+            lead_id=lead_id,
+            expected_updated_at=expected,
+            changes=data,
+            custom_values=custom_values,
         )
+    except corrections.LeadNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "lead not found") from exc
+    except corrections.LeadChanged as exc:
+        return JSONResponse(
+            {
+                "detail": "lead_changed",
+                "current_updated_at": corrections.iso(exc.current_updated_at),
+            },
+            status_code=status.HTTP_409_CONFLICT,
+        )
+    except corrections.EmailTaken as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except corrections.LeadInvalid as exc:
+        raise HTTPException(422, str(exc)) from exc
     return await lead_out(db, lead)
 
 
@@ -587,18 +519,4 @@ async def delete_lead(
     request_id: str = Depends(get_request_id),
 ):
     lead = await _load_lead_for_delete(db, lead_id, user)
-    if lead.image_object_key:
-        image = await lock_image(db, lead.image_object_key)
-        # Don't let a still-valid PUT recreate an object after its final delete.
-        image.delete_after = max(now(), image.upload_expires_at + timedelta(minutes=5))
-    if user.role in _ADMINS:
-        await activity.record(
-            db,
-            actor_id=user.id,
-            action="lead.deleted",
-            target_type="lead",
-            target_id=lead.id,
-            request_id=request_id,
-            counts={"photos_scheduled_for_deletion": 1 if lead.image_object_key else 0},
-        )
-    await db.delete(lead)
+    await corrections.remove(db, actor=user, request_id=request_id, lead=lead)
