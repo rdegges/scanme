@@ -1,12 +1,16 @@
 """The local dev bypass and the production boot checks that keep it, and other development
 defaults, out of a production deployment."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from app.config import Settings, settings
 from app.core.guardrails import check_production_runtime, production_violations
 from tests.helpers import auth
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _prod(**over) -> Settings:
@@ -163,3 +167,108 @@ async def test_dev_bypass_ignored_outside_development_and_test(client, monkeypat
     assert (await client.get("/v1/auth/config")).json()["dev_bypass"] is False
     r = await client.post("/v1/auth/dev", json={"email": "rep@example.com"})
     assert r.status_code == 404
+
+
+# --- the portal default flipped on (PR 13) ------------------------------------------------- #
+
+
+def _portal_default(monkeypatch, **over) -> Settings:
+    """Settings as a deployment that never mentions the portal would build them. conftest
+    forces ADMIN_PORTAL_ENABLED=false for the suite, so the real default needs it removed."""
+    monkeypatch.delenv("ADMIN_PORTAL_ENABLED", raising=False)
+    return Settings(_env_file=None, **over)
+
+
+def test_the_management_portal_is_on_by_default(monkeypatch):
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    s = _portal_default(monkeypatch)
+    assert s.admin_portal_enabled is True
+    assert s.admin_base_url == "http://localhost:8000"  # local HTTP, development-only
+
+
+def test_the_shipped_env_example_states_the_same_default():
+    """A sample file that contradicts the code sends every self-hoster the wrong way."""
+    example = (ROOT / ".env.example").read_text()
+    assert "ADMIN_PORTAL_ENABLED=true" in example
+
+
+def test_a_hosted_deployment_with_an_http_admin_base_url_refuses_to_start(monkeypatch):
+    monkeypatch.setenv("RENDER", "true")
+    s = _portal_default(
+        monkeypatch,
+        environment="production",
+        jwt_secret="x" * 40,
+        email_provider="smtp",
+        smtp_host="smtp.example.com",
+        allowed_email_domains="example.com",
+        admin_base_url="http://scanme.example.com",
+    )
+    with pytest.raises(RuntimeError) as raised:
+        check_production_runtime(s)
+    message = str(raised.value)
+    assert "hosted ADMIN_BASE_URL must use HTTPS" in message
+    assert "ADMIN_BASE_URL must be an HTTPS origin" in message
+
+
+def test_a_hosted_deployment_that_forgot_admin_base_url_refuses_to_start(monkeypatch):
+    """The default is localhost. With the portal on by default, forgetting the setting is now
+    a boot failure rather than a portal that quotes the wrong origin in every redirect."""
+    monkeypatch.setenv("RENDER", "true")
+    s = _portal_default(
+        monkeypatch,
+        environment="production",
+        jwt_secret="x" * 40,
+        email_provider="smtp",
+        smtp_host="smtp.example.com",
+        allowed_email_domains="example.com",
+    )
+    with pytest.raises(RuntimeError, match="ADMIN_BASE_URL"):
+        check_production_runtime(s)
+
+
+def test_a_hosted_https_deployment_with_the_default_on_starts(monkeypatch):
+    """The control: without it, a checker that always objected would pass the two cases above."""
+    monkeypatch.setenv("RENDER", "true")
+    s = _portal_default(
+        monkeypatch,
+        environment="production",
+        jwt_secret="x" * 40,
+        email_provider="smtp",
+        smtp_host="smtp.example.com",
+        allowed_email_domains="example.com",
+        admin_base_url="https://scanme.example.com",
+    )
+    assert s.admin_portal_enabled is True
+    check_production_runtime(s)  # does not raise
+
+
+def test_an_sso_only_deployment_without_a_browser_client_now_fails_to_boot(monkeypatch):
+    """Upgrade hazard, pinned: this configuration started fine while the portal defaulted off.
+    Native SSO is enabled and email sign-in is off, so the default-on portal has no way in and
+    the API refuses to start. Failing closed is defensible; doing it on upgrade without the
+    operator changing anything is the part that needs release notes."""
+    s = _portal_default(
+        monkeypatch,
+        environment="production",
+        jwt_secret="x" * 40,
+        email_provider="disabled",
+        allowed_email_domains="example.com",
+        oidc_issuer="https://idp.example.com",
+        oidc_client_id="native-client",
+        admin_base_url="https://scanme.example.com",
+    )
+    assert production_violations(s) == []  # the native deployment itself is sound
+    with pytest.raises(RuntimeError, match="portal needs an enabled email or browser OIDC"):
+        check_production_runtime(s)
+
+
+def test_the_default_on_portal_is_checked_even_in_development(monkeypatch):
+    """`configuration_problems` runs in every environment. The refusal is right; the sentence
+    it is wrapped in ("refusing to start in production") is wrong for a development run."""
+    s = _portal_default(
+        monkeypatch,
+        environment="development",
+        email_provider="disabled",
+    )
+    with pytest.raises(RuntimeError, match="portal needs an enabled email or browser OIDC"):
+        check_production_runtime(s)

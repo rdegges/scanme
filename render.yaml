@@ -43,6 +43,18 @@ services:
         sync: false
       - key: REFRESH_TOKEN_TTL_SECONDS
         value: "604800"   # reauthenticate at least weekly; offboard in-app for immediate revocation
+      - key: ADMIN_PORTAL_ENABLED
+        value: "true"     # the management portal at /admin (owners and admins only)
+      - key: ADMIN_BASE_URL
+        sync: false       # exact public HTTPS origin of this service, e.g. https://scanme.example.com
+      - key: WEB_OIDC_CLIENT_ID
+        sync: false       # a browser (web) client registration on the same issuer; PKCE, openid profile email
+      - key: WEB_OIDC_REDIRECT_URI
+        sync: false       # exactly <ADMIN_BASE_URL>/admin/auth/oidc/callback
+      - key: WEB_OIDC_TOKEN_AUTH_METHOD
+        value: none       # or client_secret_basic / client_secret_post, matching the registration
+      - key: WEB_OIDC_CLIENT_SECRET
+        sync: false       # only for a secret authentication method; leave empty for none
       - key: ANTHROPIC_API_KEY
         sync: false   # server-side Claude vision extraction; unset -> manual-review fallback
       - key: EXTRACTION_MODEL_ID

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Activity{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<h1>Activity</h1>
+<p class="intro">Administration actions taken in this portal or through the API by owners and admins: what changed and by whom, with field names and counts only. Attendee data is never recorded here. Rows are kept for {{ retention_days }} days.</p>
+{% if rows %}
+<div class="table-scroll">
+<table class="data-table">
+  <thead><tr><th scope="col" class="nowrap">When ({{ zone }})</th><th scope="col">Who</th><th scope="col">Action</th><th scope="col">Record</th><th scope="col">Details</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td data-label="When" class="nowrap">{{ r.when }}</td>
+      <td data-label="Who">{{ r.actor }}</td>
+      <td data-label="Action">{{ r.label }}{% if r.row.outcome != "succeeded" %} <span class="chip review">{{ r.row.outcome }}</span>{% endif %}</td>
+      <td data-label="Record">{% if r.target_href %}<a href="{{ r.target_href }}">{{ r.target }}</a>{% else %}{{ r.target }}{% endif %}</td>
+      <td data-label="Details">{% if r.row.changed_fields %}{{ r.row.changed_fields | join(", ") }}{% endif %}{% if r.row.counts %}{% if r.row.changed_fields %}; {% endif %}{% for k, v in r.row.counts.items() %}{{ k | replace("_", " ") }} {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}{% if not r.row.changed_fields and not r.row.counts %}—{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if next_query %}<p class="actions"><a class="secondary button-link" href="/admin/activity{{ next_query }}" rel="next">Older</a></p>{% endif %}
+{% else %}
+<p class="field-help">No administration activity recorded yet.</p>
+{% endif %}
+{% endblock %}

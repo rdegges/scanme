@@ -396,7 +396,7 @@ async def test_navigation_strip_only_exists_for_a_management_session(browser):
     company_page = await browser.get("/admin/company")
     for body in (home.text, company_page.text):
         assert 'class="portal-nav"' in body
-    assert '<a href="/admin/" aria-current="page">Home</a>' in home.text
+    assert '<a href="/admin/events" aria-current="page">Events</a>' in home.text
     assert 'aria-current="page">Company' not in home.text
     assert '<a href="/admin/company" aria-current="page">Company</a>' in company_page.text
     assert 'aria-current="page">Home' not in company_page.text

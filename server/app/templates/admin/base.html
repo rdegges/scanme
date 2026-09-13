@@ -14,12 +14,17 @@
     <span class="product-label">Management</span>
     {% if user %}
     <nav class="portal-nav" aria-label="Management">
-      <a href="/admin/"{% if request.url.path == "/admin/" %} aria-current="page"{% endif %}>Home</a>
-      <a href="/admin/events"{% if request.url.path.startswith("/admin/events") %} aria-current="page"{% endif %}>Events</a>
+      <a href="/admin/events"{% if request.url.path == "/admin/" or request.url.path.startswith("/admin/events") or request.url.path.startswith("/admin/leads") %} aria-current="page"{% endif %}>Events</a>
       <a href="/admin/company"{% if request.url.path == "/admin/company" %} aria-current="page"{% endif %}>Company</a>
       <a href="/admin/team"{% if request.url.path.startswith("/admin/team") %} aria-current="page"{% endif %}>Team</a>
       <a href="/admin/storage"{% if request.url.path == "/admin/storage" %} aria-current="page"{% endif %}>Storage</a>
+      <a href="/admin/activity"{% if request.url.path == "/admin/activity" %} aria-current="page"{% endif %}>Activity</a>
     </nav>
+    <form action="/admin/auth/logout" method="post" class="sign-out" aria-label="Account">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <span class="who"><span class="who-name">{{ user.full_name or user.email }} · </span>{{ user.role | capitalize }}</span>
+      <button class="secondary small" type="submit">Sign out</button>
+    </form>
     {% endif %}
   </header>
   <main id="main" tabindex="-1" class="{% block main_class %}{% endblock %}">

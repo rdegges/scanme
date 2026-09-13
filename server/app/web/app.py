@@ -176,12 +176,9 @@ async def sign_in(request: Request, db: AsyncSession = Depends(get_db, scope="fu
 
 @web.get("/")
 async def home(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
-    if not session_secret(request):
-        return RedirectResponse("/admin/auth/sign-in", status_code=303)
-    _, user = await sessions.current_session(db, session_secret(request))
-    return page(
-        request, "home.html", user=user, csrf_token=sessions.csrf_token(session_secret(request))
-    )
+    """Events is the default landing page (spec §4); `/admin/` renders it in place so a
+    bookmark, an expiry probe, and the sign-in redirect all land on the same page."""
+    return await events_page(request, db)
 
 
 @web.post("/auth/email/start")
@@ -1880,6 +1877,138 @@ async def event_cleanup_confirm(
     )
 
 
+# --- Activity (spec AUDIT-1) ---------------------------------------------------------------- #
+
+_ACTIVITY_LABELS = {
+    "company.updated": "Company details saved",
+    "event.created": "Event created",
+    "event.updated": "Event updated",
+    "event.duplicated": "Event duplicated",
+    "custom_field.created": "Question added",
+    "custom_field.restored": "Question restored",
+    "custom_field.updated": "Question edited",
+    "custom_field.reordered": "Questions reordered",
+    "custom_field.retired": "Question retired",
+    "user.created": "Teammate added",
+    "user.renamed": "Teammate renamed",
+    "user.role_changed": "Role changed",
+    "user.ownership_transferred": "Ownership transferred",
+    "user.deactivated": "Access removed",
+    "user.reactivated": "Access restored",
+    "lead.corrected": "Lead corrected",
+    "lead.deleted": "Lead deleted",
+    "export.csv_generated": "CSV export generated",
+    "export.json_generated": "JSON export generated",
+    "photo_cleanup.previewed": "Photo cleanup previewed",
+    "photo_cleanup.confirmed": "Photo cleanup confirmed",
+    "photo_cleanup.completed": "Photo cleanup completed",
+}
+
+
+def _activity_target(r, names, fields, event_names) -> str:
+    """The record an action touched, by name when it still exists (spec AUDIT-1)."""
+    if r.target_type == "event":
+        return event_names.get(r.target_id, "Event")
+    if r.target_type == "user":
+        return names.get(r.target_id, "Teammate")
+    if r.target_type == "custom_field":
+        field = fields.get(r.target_id)
+        if field is None:
+            return "Question"
+        return f"{field.label} ({event_names.get(field.event_id, 'event')})"
+    return r.target_type.replace("_", " ").capitalize()
+
+
+def _activity_href(r, names, fields, event_names, live_leads) -> str | None:
+    if r.target_type == "event" and r.target_id in event_names:
+        return f"/admin/events/{r.target_id}"
+    if r.target_type == "lead" and r.target_id in live_leads:
+        return f"/admin/leads/{r.target_id}"
+    if r.target_type == "user" and r.target_id in names:
+        return "/admin/team"
+    if r.target_type == "custom_field":
+        field = fields.get(r.target_id)
+        if field is not None and field.event_id in event_names:
+            return f"/admin/events/{field.event_id}/questions"
+    return None
+
+
+@web.get("/activity")
+async def activity_page(
+    request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    """Administration actions, newest first: who did what to which record, which fields
+    changed, and counts. Never attendee data (spec AUDIT-1)."""
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    from app.core import activity as history
+
+    try:
+        limit = max(1, min(int(request.query_params.get("limit", 50)), 100))
+        rows, next_cursor = await history.list_activity(
+            db, limit=limit, cursor=request.query_params.get("cursor")
+        )
+    except ValueError as exc:
+        raise HTTPException(422) from exc
+    names = await lead_views.user_names(
+        db, [r.actor_id for r in rows] + [r.target_id for r in rows if r.target_type == "user"]
+    )
+    fields = {
+        f.id: f
+        for f in (
+            await db.execute(
+                select(EventCustomField).where(
+                    EventCustomField.id.in_(
+                        [r.target_id for r in rows if r.target_type == "custom_field"]
+                        or [uuid.uuid4()]
+                    )
+                )
+            )
+        ).scalars()
+    }
+    event_ids = [r.target_id for r in rows if r.target_type == "event"] + [
+        f.event_id for f in fields.values()
+    ]
+    event_names = {
+        e.id: e.name
+        for e in (
+            await db.execute(select(Event).where(Event.id.in_(event_ids or [uuid.uuid4()])))
+        ).scalars()
+    }
+    live_leads = set(
+        (
+            await db.execute(
+                select(Lead.id).where(
+                    Lead.id.in_(
+                        [r.target_id for r in rows if r.target_type == "lead"] or [uuid.uuid4()]
+                    )
+                )
+            )
+        ).scalars()
+    )
+    zone = (getattr(request.state, "company", None) or company.fallback()).default_timezone
+    return page(
+        request,
+        "activity.html",
+        user=user,
+        rows=[
+            {
+                "row": r,
+                "when": _local(r.occurred_at, zone),
+                "actor": names.get(r.actor_id, "System") if r.actor_id else "System",
+                "label": _ACTIVITY_LABELS.get(r.action, r.action),
+                "target": _activity_target(r, names, fields, event_names),
+                "target_href": _activity_href(r, names, fields, event_names, live_leads),
+            }
+            for r in rows
+        ],
+        zone=zone,
+        next_query=f"?cursor={next_cursor}&limit={limit}" if next_cursor else None,
+        retention_days=settings.admin_activity_retention_days,
+    )
+
+
 # --- Team (spec USER-1/USER-2) ------------------------------------------------------------- #
 
 
@@ -1921,6 +2050,8 @@ async def _team_page(
 
 @web.get("/team")
 async def team_page(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
     _, user = await sessions.current_session(db, session_secret(request))
     return await _team_page(request, db, user, saved=request.query_params.get("saved") == "1")
 

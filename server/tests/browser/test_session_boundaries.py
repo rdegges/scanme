@@ -17,7 +17,7 @@ from tests.browser.test_sign_in import portal as portal  # noqa: PLC0414
 async def test_session_cookie_is_never_readable_by_page_script(portal, browser_page):
     page = browser_page
     await otp_sign_in(page, portal, "owner@example.com")
-    await expect(page.get_by_role("heading", name="You’re signed in.")).to_be_visible()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
 
     visible = await page.evaluate("document.cookie")
     assert SESSION_COOKIE not in visible, visible
@@ -39,7 +39,7 @@ async def test_history_cannot_restore_the_private_page_after_sign_out(portal, br
     """no-store on private HTML must keep the signed-in page out of the back/forward cache."""
     page = browser_page
     await otp_sign_in(page, portal, "owner@example.com")
-    await expect(page.get_by_role("heading", name="You’re signed in.")).to_be_visible()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
     await page.get_by_role("button", name="Sign out").click()
     await expect(page.get_by_label("Work email")).to_be_visible()
 
@@ -47,7 +47,7 @@ async def test_history_cannot_restore_the_private_page_after_sign_out(portal, br
     # The entry being revisited is the private /admin/ page; it must be re-fetched (and so
     # redirect to sign-in) rather than replayed from history.
     await expect(page.get_by_label("Work email")).to_be_visible()
-    assert "You’re signed in." not in await page.content()
+    assert "Sign out" not in await page.content()
     assert "Owner access" not in await page.content()
 
     await page.goto(portal + "/admin/")

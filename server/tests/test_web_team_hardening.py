@@ -313,7 +313,8 @@ async def test_removing_access_ends_the_portal_session_and_restoring_does_not_re
     assert (
         await client.patch(f"/v1/users/{admin_id}", json={"disabled": False}, headers=owner)
     ).status_code == 200
-    assert (await browser.get("/admin/team")).status_code == 401  # the cookie stays dead
+    # The first refusal cleared the dead cookie; without one the page sends the browser to sign-in.
+    assert (await browser.get("/admin/team")).status_code == 303
 
 
 # --- addresses entered on the page -------------------------------------------------------------- #

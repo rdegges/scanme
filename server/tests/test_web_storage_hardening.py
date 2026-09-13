@@ -22,7 +22,23 @@ from tests.helpers import auth, create_event, otp_login
 from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_auth import web_login
 
-NAV = ("/admin/", "/admin/events", "/admin/company", "/admin/team", "/admin/storage")
+# The tabs in document order, and the page each one marks as current. `/admin/` renders the
+# events list in place (PR 13), so it is a visited page whose current tab is Events.
+NAV = (
+    "/admin/events",
+    "/admin/company",
+    "/admin/team",
+    "/admin/storage",
+    "/admin/activity",
+)
+CURRENT = {
+    "/admin/": "/admin/events",
+    "/admin/events": "/admin/events",
+    "/admin/company": "/admin/company",
+    "/admin/team": "/admin/team",
+    "/admin/storage": "/admin/storage",
+    "/admin/activity": "/admin/activity",
+}
 
 
 async def _photo_lead(client, headers, event, *, key=None, **fields) -> str:
@@ -261,14 +277,14 @@ def test_the_page_copy_matches_the_configured_batch_size():
 async def test_storage_joins_the_navigation_last_and_marks_only_its_own_page(browser, client):
     await otp_login(client, "owner@example.com")
     await web_login(browser, "owner@example.com")
-    for path in NAV:
+    for path, expected in CURRENT.items():
         page = await browser.get(path)
         assert page.status_code == 200, path
         nav = page.text.split('<nav class="portal-nav"')[1].split("</nav>")[0]
         order = [nav.index(f'href="{href}"') for href in NAV]
         assert order == sorted(order), f"navigation order changed on {path}"
         current = nav.split('aria-current="page"')[0].rsplit('href="', 1)[1].split('"')[0]
-        assert current == path, f"{path} marked {current} as current"
+        assert current == expected, f"{path} marked {current} as current"
         assert nav.count('aria-current="page"') == 1
 
 

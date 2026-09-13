@@ -178,6 +178,10 @@ main.wide { max-width: 64rem; }
 .checkbox-group input { width: 1.25rem; height: 1.25rem; min-height: 0; padding: 0; flex: none; accent-color: var(--accent); }
 .answer-grid code.key { text-transform: none; letter-spacing: 0; font-size: .8rem; color: var(--muted); }
 .error-inline { color: var(--error, #b42318); font-weight: 650; }
+.masthead .sign-out { display: inline-flex; align-items: center; gap: .6rem; margin-left: auto; flex-wrap: wrap; }
+.masthead .sign-out .who { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.masthead .sign-out button { width: auto; }
+@media (max-width: 40rem) { .masthead .sign-out .who-name { display: none; } }
 .crumbs { font-size: .875rem; color: var(--muted); margin-bottom: .5rem; overflow-wrap: anywhere; }
 .crumbs a { color: var(--muted); }
 .field-row { display: grid; grid-template-columns: 1fr; gap: 0 1rem; }

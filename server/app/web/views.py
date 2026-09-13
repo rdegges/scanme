@@ -6,7 +6,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.config import settings
 from app.core import company
-from app.core.web_sessions import SESSION_COOKIE, TRANSACTION_COOKIE
+from app.core.web_sessions import SESSION_COOKIE, TRANSACTION_COOKIE, csrf_token
 
 ASSET_ROOT = Path(__file__).resolve().parents[1]
 templates = Jinja2Templates(directory=ASSET_ROOT / "templates" / "admin")
@@ -24,6 +24,9 @@ def page(request: Request, name: str, *, status_code: int = 200, **context):
         valid_privacy = False
     if not valid_privacy:
         privacy = None
+    # The masthead carries a sign-out form on every signed-in page, so each page can derive
+    # the session-bound CSRF token itself (a page that passes one explicitly wins; same value).
+    secret = request.cookies.get(SESSION_COOKIE, "")
     return templates.TemplateResponse(
         request=request,
         name=name,
@@ -32,6 +35,7 @@ def page(request: Request, name: str, *, status_code: int = 200, **context):
             "company_name": current.display_name,
             "privacy_url": privacy,
             "support_email": current.support_email,
+            **({"csrf_token": csrf_token(secret)} if secret else {}),
             **context,
         },
     )

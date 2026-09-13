@@ -108,7 +108,7 @@ async def test_browser_otp_owner_cookies_hashes_and_bearer_boundary(browser, cli
         ).scalar_one() == 0
     home = await browser.get("/admin/")
     assert home.status_code == 200
-    assert "Owner access" in home.text
+    assert "Owner</span>" in home.text and "Sign out" in home.text  # the masthead names the role
     assert "access_token" not in home.text and "refresh_token" not in home.text
     assert (await browser.get("/v1/me")).status_code in {401, 403}
     assert (await client.get("/admin/")).status_code == 303

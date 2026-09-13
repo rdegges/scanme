@@ -151,7 +151,8 @@ async def test_admins_cannot_touch_the_owner_and_members_get_no_page(browser, cl
     # A member never reaches the page.
     await otp_login(client, "member@example.com")
     assert (await web_login(browser, "member@example.com")).status_code == 403
-    assert (await browser.get("/admin/team")).status_code == 401
+    r = await browser.get("/admin/team")  # no session: sign in, like every other page
+    assert r.status_code == 303 and r.headers["location"] == "/admin/auth/sign-in"
 
 
 async def test_web_pre_creation_stores_the_same_normalized_email_as_sign_in(browser, client):

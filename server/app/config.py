@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     oidc_redirect_uri: str = "scanme://oidc/callback"
 
     # Browser registration is explicit and never replaces the native client/callback.
-    admin_portal_enabled: bool = False
+    admin_portal_enabled: bool = True
     # Photo objects measured per worker run (every 10 minutes); 50 keeps a 7-day refresh cycle
     # for roughly 50,000 photos. Raise it for a larger archive.
     storage_measure_batch: int = 50

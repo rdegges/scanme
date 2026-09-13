@@ -86,14 +86,14 @@ async def test_an_event_is_created_edited_and_archived_with_the_keyboard_alone(
     await page.emulate_media(color_scheme=theme)
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     await otp_sign_in(page, portal, "owner@example.com")
-    await expect(page.get_by_role("heading", name="You’re signed in.")).to_be_visible()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
 
     # Masthead order: skip link, wordmark, Home, Events.
     # Scoped to the masthead: the breadcrumb is a navigation landmark with an Events link too.
     events_tab = page.get_by_role("navigation", name="Management").get_by_role(
         "link", name="Events"
     )
-    for _ in range(4):
+    for _ in range(3):
         await page.keyboard.press("Tab")
     await expect(events_tab).to_be_focused()
     await assert_focus_is_visible(events_tab)
@@ -101,8 +101,8 @@ async def test_an_event_is_created_edited_and_archived_with_the_keyboard_alone(
     await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
     await expect(events_tab).to_have_attribute("aria-current", "page")
 
-    # Masthead again (seven stops), then the page's own primary action, first in source order.
-    for _ in range(8):
+    # Masthead again (eight stops), then the page's own primary action, first in source order.
+    for _ in range(9):
         await page.keyboard.press("Tab")
     new_event = page.get_by_role("link", name="New event")
     await expect(new_event).to_be_focused()
@@ -112,7 +112,7 @@ async def test_an_event_is_created_edited_and_archived_with_the_keyboard_alone(
     await expect(events_tab).to_have_attribute("aria-current", "page")
 
     # Masthead, then the breadcrumb's Events link, then the form in source order.
-    for _ in range(9):
+    for _ in range(10):
         await page.keyboard.press("Tab")
     name_field = page.get_by_label("Event name")
     await expect(name_field).to_be_focused()

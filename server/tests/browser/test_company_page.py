@@ -84,10 +84,10 @@ async def test_company_page_is_reachable_and_saveable_with_the_keyboard_alone(
     await page.emulate_media(color_scheme=theme)
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     await otp_sign_in(page, portal, "owner@example.com")
-    await expect(page.get_by_role("heading", name="You’re signed in.")).to_be_visible()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
 
-    # Masthead order from the top of the document: skip link, wordmark, Home, Events, Company.
-    for _ in range(5):
+    # Masthead order from the top of the document: skip link, wordmark, Events, Company.
+    for _ in range(4):
         await page.keyboard.press("Tab")
     company_link = page.get_by_role("navigation").get_by_role("link", name="Company")
     await expect(company_link).to_be_focused()
@@ -101,11 +101,12 @@ async def test_company_page_is_reachable_and_saveable_with_the_keyboard_alone(
     for stop in (
         page.get_by_role("link", name="Skip to content"),
         page.get_by_role("link", name="scanme management home"),
-        page.get_by_role("navigation").get_by_role("link", name="Home"),
         page.get_by_role("navigation").get_by_role("link", name="Events"),
         company_link,
         page.get_by_role("navigation").get_by_role("link", name="Team"),
         page.get_by_role("navigation").get_by_role("link", name="Storage"),
+        page.get_by_role("navigation").get_by_role("link", name="Activity"),
+        page.get_by_role("button", name="Sign out"),
     ):
         await page.keyboard.press("Tab")
         await expect(stop).to_be_focused()

@@ -55,7 +55,7 @@ async def test_real_oidc_navigation_and_logout(portal, browser_page, javascript_
     await page.get_by_role("button", name="Continue with SSO").click()
     if not javascript_enabled:
         await page.get_by_role("link", name="Continue with SSO").click()
-    await expect(page.get_by_role("heading", name="You’re signed in.")).to_be_visible()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
     assert page.url == portal + "/admin/"
     await page.get_by_role("button", name="Sign out").click()
     await expect(page.get_by_label("Work email")).to_be_visible()
@@ -100,7 +100,7 @@ async def test_otp_keyboard_errors_roles_and_layout(
     await page.screenshot(path=str(ARTIFACTS / f"code-error-{width}-{theme}.png"), full_page=True)
     await page.get_by_label("Sign-in code", exact=True).fill(good_code)
     await page.get_by_role("button", name="Sign in", exact=True).click()
-    await expect(page.get_by_role("heading", name="You’re signed in.")).to_be_visible()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
     await page.screenshot(path=str(ARTIFACTS / f"signed-in-{width}-{theme}.png"), full_page=True)
     assert not await page.evaluate(
         "Object.keys(localStorage).length || Object.keys(sessionStorage).length"
@@ -132,7 +132,7 @@ async def test_company_page_save_and_conflict(portal, browser_page, width):
     await page.set_viewport_size({"width": width, "height": 900})
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     await otp_sign_in(page, portal, "owner@example.com")
-    await expect(page.get_by_role("heading", name="You’re signed in.")).to_be_visible()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
     await page.get_by_role("link", name="Company").first.click()
     await expect(page.get_by_role("heading", name="Company")).to_be_visible()
     await page.get_by_label("Company name").fill("Acme Events")
@@ -284,11 +284,12 @@ async def test_team_table_layout_focus_order_and_long_content(
     expected_focus = [
         page.get_by_role("link", name="Skip to content"),
         page.get_by_role("link", name="scanme management home"),
-        page.get_by_role("link", name="Home", exact=True),
         page.get_by_role("navigation").get_by_role("link", name="Events"),
         page.get_by_role("navigation").get_by_role("link", name="Company"),
         page.get_by_role("navigation").get_by_role("link", name="Team"),
         page.get_by_role("navigation", name="Management").get_by_role("link", name="Storage"),
+        page.get_by_role("navigation", name="Management").get_by_role("link", name="Activity"),
+        page.get_by_role("button", name="Sign out"),
         page.locator("#email"),
         page.locator("#full_name"),
         page.locator("#role"),
@@ -626,4 +627,25 @@ async def test_photo_cleanup_preview_page(portal, browser_page, width):
     await page.get_by_role("button", name="Preview removable photos").click()
     await expect(page.get_by_role("heading", name="No eligible photos")).to_be_visible()
     await page.screenshot(path=str(ARTIFACTS / f"cleanup-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+
+
+@pytest.mark.parametrize("width", [1280, 375])
+async def test_activity_page_lists_administration_actions(portal, browser_page, width):
+    """After an admin renames the company, Activity shows who did what, without the values."""
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    await otp_sign_in(page, portal, "owner@example.com")
+    await page.get_by_role("link", name="Company").click()
+    await page.get_by_label("Company name").fill("Acme Events Secret Name")
+    await page.get_by_role("button", name="Save").click()
+    await expect(page.get_by_role("status")).to_contain_text("Saved.")
+    await page.get_by_role("link", name="Activity").click()
+    await expect(page.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
+    await expect(page.get_by_text("Company details saved")).to_be_visible()
+    await expect(page.get_by_text("display_name")).to_be_visible()
+    table = (await page.content()).split("<table")[1]
+    assert "Secret Name" not in table  # field names and counts only, never the values
+    await page.screenshot(path=str(ARTIFACTS / f"activity-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)

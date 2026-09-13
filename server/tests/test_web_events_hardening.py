@@ -589,7 +589,8 @@ async def test_the_events_tab_is_current_on_nested_event_paths_only(browser, cli
         assert nav.count('aria-current="page"') == 1, (path, nav)
         assert '<a href="/admin/events" aria-current="page">Events</a>' in nav, path
 
-    for path, tab in (("/admin/", "Home"), ("/admin/company", "Company"), ("/admin/team", "Team")):
+    pages = (("/admin/", "Events"), ("/admin/company", "Company"), ("/admin/team", "Team"))
+    for path, tab in pages:
         page = await browser.get(path)
         nav = page.text.split('class="portal-nav"')[1].split("</nav>")[0]
         assert nav.count('aria-current="page"') == 1, path

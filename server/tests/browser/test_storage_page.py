@@ -164,8 +164,11 @@ async def test_the_storage_page_survives_200_percent_text(portal, browser_page, 
     await assert_no_horizontal_overflow(page)
 
 
-async def test_storage_is_the_last_navigation_stop_and_reachable_by_keyboard(portal, browser_page):
-    """The new link must sit after Team in the focus order and open with the keyboard alone."""
+async def test_storage_follows_team_in_the_focus_order_and_is_reachable_by_keyboard(
+    portal, browser_page
+):
+    """The link must sit after Team in the focus order and open with the keyboard alone. PR 13
+    removed Home and put Activity after Storage, so Storage is no longer the last stop."""
     page = browser_page
     await seed(portal)
     await otp_sign_in(page, portal, "owner@example.com")
@@ -173,7 +176,7 @@ async def test_storage_is_the_last_navigation_stop_and_reachable_by_keyboard(por
     nav = page.get_by_role("navigation", name="Management")
     await page.keyboard.press("Tab")  # skip link
     await page.keyboard.press("Tab")  # brand
-    for name in ("Home", "Events", "Company", "Team", "Storage"):
+    for name in ("Events", "Company", "Team", "Storage"):
         await page.keyboard.press("Tab")
         await expect(nav.get_by_role("link", name=name)).to_be_focused()
     outline = await nav.get_by_role("link", name="Storage").evaluate(
@@ -183,3 +186,10 @@ async def test_storage_is_the_last_navigation_stop_and_reachable_by_keyboard(por
     assert outline[0] != "none" and outline[1] >= 2, outline
     await page.keyboard.press("Enter")
     await expect(page.get_by_role("heading", name="Storage", exact=True)).to_be_visible()
+
+    # The two stops PR 13 added after it, still in the masthead of the page Storage opened.
+    for _ in range(7):
+        await page.keyboard.press("Tab")
+    await expect(nav.get_by_role("link", name="Activity")).to_be_focused()
+    await page.keyboard.press("Tab")
+    await expect(page.get_by_role("button", name="Sign out")).to_be_focused()
