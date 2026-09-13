@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == "new" %}New event{% elif mode == "duplicate" %}Duplicate event{% else %}Event settings{% endif %}{% endblock %}
+{% block content %}
+{% if mode == "settings" %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › Settings</nav>
+<h1>Settings</h1>
+{% elif mode == "duplicate" %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ source.id }}">{{ source.name }}</a> › Duplicate</nav>
+<h1>Duplicate event</h1>
+<p class="intro">A new event with the setup of <strong>{{ source.name }}</strong>: location, description, time zone, leaderboard switch, and its current questions. Leads, photos, retired questions, and the campaign name are not copied. Review the name and dates.</p>
+{% else %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › New</nav>
+<h1>New event</h1>
+{% endif %}
+{% if saved %}<p class="status" role="status">Saved. Revision {{ event.configuration_revision }}.</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if conflict %}
+<section class="conflict" role="alert" aria-labelledby="conflict-title">
+  <h2 id="conflict-title">Someone else changed this event first.</h2>
+  <p>Your entries are kept below and were not saved. Compare them with the current values, then save again to replace them, or <a href="{% if mode == 'duplicate' %}/admin/events/{{ source.id }}/duplicate{% else %}/admin/events/{{ event.id }}/settings{% endif %}">reload the current values</a>.</p>
+  <dl>
+    <div class="{% if 'name' in differs %}differs{% endif %}"><dt>Name</dt><dd>{{ conflict.name }}</dd></div>
+    <div class="{% if 'dates' in differs %}differs{% endif %}"><dt>Dates</dt><dd>{{ conflict.starts_at.isoformat() }}{% if conflict.ends_at %} → {{ conflict.ends_at.isoformat() }}{% endif %} ({{ conflict.timezone }})</dd></div>
+    <div class="{% if 'location' in differs %}differs{% endif %}"><dt>Location</dt><dd>{{ conflict.location or "—" }}</dd></div>
+    <div class="{% if 'description' in differs %}differs{% endif %}"><dt>Description</dt><dd>{{ conflict.description or "—" }}</dd></div>
+    <div class="{% if 'campaign_name' in differs %}differs{% endif %}"><dt>Campaign name</dt><dd>{{ conflict.campaign_name or "—" }}</dd></div>
+    <div class="{% if 'leaderboard_enabled' in differs %}differs{% endif %}"><dt>Leaderboard</dt><dd>{{ "On" if conflict.leaderboard_enabled else "Off" }}</dd></div>
+    <div><dt>Status</dt><dd>{{ conflict.status | capitalize }}</dd></div>
+  </dl>
+</section>
+{% endif %}
+<form class="card" action="{% if mode == 'new' %}/admin/events/new{% elif mode == 'duplicate' %}/admin/events/{{ source.id }}/duplicate{% else %}/admin/events/{{ event.id }}/settings{% endif %}" method="post" data-warn-unsaved="{{ 'dirty' if dirty else '' }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if expected_revision is not none %}<input type="hidden" name="expected_revision" value="{{ expected_revision }}">{% endif %}
+  {% if mode in ("new", "duplicate") %}<input type="hidden" name="form_token" value="{{ form_token }}">{% endif %}
+  <div class="field">
+    <label for="name">Event name</label>
+    <input id="name" name="name" type="text" maxlength="200" required value="{{ values.name }}">
+  </div>
+  <div class="field-row">
+    <div class="field">
+      <label for="starts_at">Start date</label>
+      <input id="starts_at" name="starts_at" type="date" required value="{{ values.starts_at }}">
+    </div>
+    <div class="field">
+      <label for="ends_at">End date <span class="field-help inline">optional, inclusive</span></label>
+      <input id="ends_at" name="ends_at" type="date" value="{{ values.ends_at }}">
+    </div>
+  </div>
+  <div class="field">
+    <label for="timezone">Time zone</label>
+    <input id="timezone" name="timezone" list="timezones" maxlength="64" required value="{{ values.timezone }}" aria-describedby="tz-help">
+    <datalist id="timezones">{% for zone in timezones %}<option value="{{ zone }}">{% endfor %}</datalist>
+    <p id="tz-help" class="field-help">Sets the reporting day boundaries. Dates stay calendar days.</p>
+  </div>
+  <div class="field">
+    <label for="location">Location <span class="field-help inline">optional</span></label>
+    <input id="location" name="location" type="text" maxlength="200" value="{{ values.location }}">
+  </div>
+  <div class="field">
+    <label for="description">Description <span class="field-help inline">optional</span></label>
+    <textarea id="description" name="description" maxlength="4000" rows="3">{{ values.description }}</textarea>
+  </div>
+  <div class="field">
+    <label for="campaign_name">Campaign name <span class="field-help inline">optional</span></label>
+    <input id="campaign_name" name="campaign_name" type="text" maxlength="200" value="{{ values.campaign_name }}" aria-describedby="campaign-help">
+    <p id="campaign-help" class="field-help">Included in exports for downstream upload workflows.{% if mode == "duplicate" %} Cleared for the copy.{% endif %}</p>
+  </div>
+  <div class="field checkbox">
+    <input id="leaderboard_enabled" name="leaderboard_enabled" type="checkbox" {% if values.leaderboard_enabled %}checked{% endif %}>
+    <label for="leaderboard_enabled">Show the leaderboard to teammates</label>
+  </div>
+  <div class="readonly-block">
+    <span class="field-help">Consent basis: <strong>{{ (event.consent_basis if mode == "settings" else consent_basis) | replace("_", " ") }}</strong> · Notice version: <strong>{{ event.notice_version if mode == "settings" else notice_version }}</strong>. {% if mode == "settings" %}Set when the event was created; not editable here.{% else %}Server defaults for a new event; not copied from another event.{% endif %}</span>
+  </div>
+  <div class="actions">
+    <button class="primary" type="submit" name="action" value="save">{% if mode == "new" %}Create event{% elif mode == "duplicate" %}Create copy{% else %}Save{% endif %}</button>
+    <a class="secondary button-link" href="{% if mode == 'settings' %}/admin/events/{{ event.id }}{% elif mode == 'duplicate' %}/admin/events/{{ source.id }}{% else %}/admin/events{% endif %}">Cancel</a>
+  </div>
+</form>
+{% if mode == "settings" %}
+<section class="card" aria-labelledby="lifecycle-title">
+  <h2 id="lifecycle-title" class="card-title">Lifecycle</h2>
+  {% if event.status == "active" %}
+  <p>Archiving moves <strong>{{ event.name }}</strong> out of the booth list on every phone. Leads and photos stay; late captures and queued edits still sync. You can restore it later.</p>
+  <form action="/admin/events/{{ event.id }}/settings" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ event.configuration_revision }}">
+    <button class="secondary" type="submit" name="action" value="archive">Archive event</button>
+  </form>
+  {% else %}
+  <p><strong>{{ event.name }}</strong> is archived. Restoring returns it to the booth list; its leads were never removed.</p>
+  <form action="/admin/events/{{ event.id }}/settings" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ event.configuration_revision }}">
+    <button class="secondary" type="submit" name="action" value="restore">Restore event</button>
+  </form>
+  {% endif %}
+  <p class="field-help">There is no delete. A mistaken empty event can be archived.</p>
+  <p><a href="/admin/events/{{ event.id }}/duplicate">Duplicate this event’s setup</a></p>
+</section>
+{% endif %}
+<script src="/admin/static/forms.js" defer></script>
+{% endblock %}

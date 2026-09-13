@@ -285,6 +285,7 @@ async def test_team_table_layout_focus_order_and_long_content(
         page.get_by_role("link", name="Skip to content"),
         page.get_by_role("link", name="scanme management home"),
         page.get_by_role("link", name="Home", exact=True),
+        page.get_by_role("navigation").get_by_role("link", name="Events"),
         page.get_by_role("navigation").get_by_role("link", name="Company"),
         page.get_by_role("navigation").get_by_role("link", name="Team"),
         page.locator("#email"),
@@ -374,3 +375,34 @@ async def test_team_table_columns_are_wide_enough_to_read(portal, browser_page, 
     # rendered width at this page's .95rem table font.
     assert scrolls or min(widths[1], widths[2]) >= 56, (widths, scrolls)
     assert scrolls or widths[0] >= 120, (widths, scrolls)
+
+
+@pytest.mark.parametrize("width", [1280, 375])
+async def test_event_create_edit_and_archive(portal, browser_page, width):
+    """An owner creates an event from the portal, edits it, and archives it in a real browser."""
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    await otp_sign_in(page, portal, "owner@example.com")
+    await page.get_by_role("link", name="Events").first.click()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
+    await page.get_by_role("link", name="New event").click()
+    await page.get_by_label("Event name").fill("RSAC 2027")
+    await page.get_by_label("Start date").fill("2027-05-03")
+    await page.get_by_label("Location", exact=False).fill("Moscone")
+    await page.screenshot(path=str(ARTIFACTS / f"event-new-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+    await page.get_by_role("button", name="Create event").click()
+    await expect(page.get_by_role("heading", name="RSAC 2027")).to_be_visible()
+    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await page.screenshot(path=str(ARTIFACTS / f"event-overview-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+    await page.get_by_role("link", name="Settings").click()
+    await page.get_by_label("Event name").fill("RSAC 2027 (Booth 4)")
+    await page.get_by_role("button", name="Save", exact=True).click()
+    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 2.")
+    await page.get_by_role("button", name="Archive event").click()
+    await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
+    await expect(page.get_by_text("No active events")).to_be_visible()
+    await expect(page.get_by_text("RSAC 2027 (Booth 4)")).to_be_visible()
+    await page.screenshot(path=str(ARTIFACTS / f"events-archived-{width}.png"), full_page=True)

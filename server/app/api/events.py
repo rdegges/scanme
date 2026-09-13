@@ -1,7 +1,5 @@
 import uuid
-from datetime import date, datetime
 from typing import Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse
@@ -54,19 +52,6 @@ async def _lock_for_change(db: AsyncSession, event_id: uuid.UUID, expected: int 
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found") from exc
 
 
-def _check_timezone(name: str) -> None:
-    try:
-        ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise HTTPException(422, "invalid IANA timezone") from exc
-
-
-def _calendar_day(value: date | datetime | None, timezone: str) -> date | None:
-    if isinstance(value, datetime):
-        return value.astimezone(ZoneInfo(timezone)).date()
-    return value
-
-
 @router.get("", response_model=list[EventOut])
 async def list_events(
     status_filter: Literal["active", "archived"] | None = Query(default=None, alias="status"),
@@ -87,37 +72,25 @@ async def create_event(
     db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
-    _check_timezone(body.timezone)
-    starts = _calendar_day(body.starts_at, body.timezone)
-    ends = _calendar_day(body.ends_at, body.timezone)
-    if ends is not None and ends < starts:
-        raise HTTPException(422, "ends_at must not be before starts_at")
-
-    event = Event(
-        name=body.name,
-        timezone=body.timezone,
-        starts_at=starts,
-        ends_at=ends,
-        location=body.location,
-        description=body.description,
-        campaign_name=body.campaign_name,
-        consent_basis=body.consent_basis or configuration.DEFAULT_CONSENT_BASIS,
-        notice_version=body.notice_version or configuration.DEFAULT_NOTICE_VERSION,
-        leaderboard_enabled=body.leaderboard_enabled,
-        created_by=user.id,
-    )
-    db.add(event)
-    await db.flush()
-    await db.refresh(event)
-    await activity.record(
-        db,
-        actor_id=user.id,
-        action="event.created",
-        target_type="event",
-        target_id=event.id,
-        request_id=request_id,
-        changed_fields=body.model_dump(exclude_unset=True).keys(),
-    )
+    try:
+        event = await configuration.create(
+            db,
+            actor=user,
+            request_id=request_id,
+            name=body.name,
+            timezone=body.timezone,
+            starts_at=body.starts_at,
+            ends_at=body.ends_at,
+            location=body.location,
+            description=body.description,
+            campaign_name=body.campaign_name,
+            leaderboard_enabled=body.leaderboard_enabled,
+            consent_basis=body.consent_basis,
+            notice_version=body.notice_version,
+            changed_fields=list(body.model_dump(exclude_unset=True).keys()),
+        )
+    except configuration.EventInvalid as exc:
+        raise HTTPException(422, str(exc)) from exc
     return EventOut.model_validate(event)
 
 
@@ -155,34 +128,20 @@ async def patch_event(
     data = body.model_dump(exclude_unset=True)
     expected = data.pop("expected_revision", None)
     try:
-        event = await _lock_for_change(db, event_id, expected)
+        event = await configuration.update(
+            db,
+            actor=user,
+            request_id=request_id,
+            event_id=event_id,
+            expected_revision=expected,
+            changes=data,
+        )
+    except configuration.EventNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found") from exc
     except configuration.EventChanged as exc:
         return _configuration_changed(exc)
-    if "timezone" in data:
-        _check_timezone(data["timezone"])
-    for field in ("starts_at", "ends_at"):
-        if field in data:
-            data[field] = _calendar_day(data[field], data.get("timezone", event.timezone))
-    starts = data.get("starts_at", event.starts_at)
-    ends = data.get("ends_at", event.ends_at)
-    if ends is not None and ends < starts:
-        raise HTTPException(422, "ends_at must not be before starts_at")
-    for field, value in data.items():
-        setattr(event, field, value)
-    if data:
-        configuration.bump(event)
-    await db.flush()
-    await db.refresh(event)
-    if data:  # an empty PATCH changes nothing and records nothing
-        await activity.record(
-            db,
-            actor_id=user.id,
-            action="event.updated",
-            target_type="event",
-            target_id=event.id,
-            request_id=request_id,
-            changed_fields=data.keys(),
-        )
+    except configuration.EventInvalid as exc:
+        raise HTTPException(422, str(exc)) from exc
     return EventOut.model_validate(event)
 
 
@@ -266,19 +225,19 @@ async def add_custom_field(
     db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
+    # Lock first (404 for a missing event beats 422 for a bad body), and serialize additions
+    # for an event, including keys without a row to lock yet: a double tap or two admins
+    # adding the same key must produce a conflict, not a 500.
+    try:
+        event = await _lock_for_change(db, event_id, body.expected_revision)
+    except configuration.EventChanged as exc:
+        return _configuration_changed(exc)
     if body.field_type not in FIELD_TYPES:
         raise HTTPException(422, "invalid field_type")
     if body.scope not in FIELD_SCOPES:
         raise HTTPException(422, "invalid scope")
     if body.field_type in ("single_select", "multi_select") and not body.options:
         raise HTTPException(422, "select fields require options")
-
-    # Serialize additions for an event, including keys without a row to lock yet.
-    # A double tap or two admins adding the same key must produce a conflict, not a 500.
-    try:
-        event = await _lock_for_change(db, event_id, body.expected_revision)
-    except configuration.EventChanged as exc:
-        return _configuration_changed(exc)
     # Removed fields keep their identity and historical answers. Restoring a key must not
     # reinterpret those answers or the values still queued on offline phones.
     field = (
@@ -360,29 +319,16 @@ async def duplicate_event(
         if claimed.is_replay:
             return JSONResponse(claimed.replay_body, status_code=claimed.replay_status)
         receipt = claimed.receipt_id
-    timezone = body.timezone
-    if timezone is not None:
-        _check_timezone(timezone)
     try:
-        source_tz = (
-            await db.execute(select(Event.timezone).where(Event.id == event_id))
-        ).scalar_one_or_none()
-        if source_tz is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
-        zone = timezone or source_tz
-        starts = _calendar_day(body.starts_at, zone)
-        ends = _calendar_day(body.ends_at, zone)
-        if ends is not None and ends < starts:
-            raise HTTPException(422, "ends_at must not be before starts_at")
         event, fields = await configuration.duplicate(
             db,
             actor=user,
             source_id=event_id,
             source_revision=body.source_revision,
             name=body.name,
-            starts_at=starts,
-            ends_at=ends,
-            timezone=timezone,
+            starts_at=body.starts_at,
+            ends_at=body.ends_at,
+            timezone=body.timezone,
             campaign_name=body.campaign_name,
             consent_basis=configuration.DEFAULT_CONSENT_BASIS,
             notice_version=configuration.DEFAULT_NOTICE_VERSION,
@@ -399,6 +345,8 @@ async def duplicate_event(
             # retry (or the corrected revision) under the same key is not "in flight" forever.
             await idempotency.release(db, receipt)
         return _configuration_changed(exc)
+    except configuration.EventInvalid as exc:
+        raise HTTPException(422, str(exc)) from exc
     detail = EventDetail.model_validate(event)
     detail.custom_fields = [CustomFieldOut.model_validate(f) for f in fields]
     if receipt is not None:

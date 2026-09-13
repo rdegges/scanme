@@ -42,7 +42,7 @@
   <h2 id="people-title" class="card-title">People</h2>
   <div class="table-scroll">
   <table class="data-table">
-    <thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col">Actions</th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col" class="nowrap">Role</th><th scope="col" class="nowrap">Access</th><th scope="col">Actions</th></tr></thead>
     <tbody>
     {% for person in users %}
     {% set is_me = person.id == user.id %}
@@ -52,8 +52,8 @@
         <span class="person-name">{{ display_name(person.full_name, person.email) }}</span>{% if is_me %} <span class="badge">You</span>{% endif %}
         <span class="person-email">{{ person.email }}</span>
       </td>
-      <td data-label="Role">{{ person.role | capitalize }}</td>
-      <td data-label="Access">{% if person.disabled_at %}<span class="access-removed">Removed</span>{% else %}Active{% endif %}</td>
+      <td data-label="Role" class="nowrap">{{ person.role | capitalize }}</td>
+      <td data-label="Access" class="nowrap">{% if person.disabled_at %}<span class="access-removed">Removed</span>{% else %}Active{% endif %}</td>
       <td data-label="Actions" class="row-actions">
         {% if can_manage and person.role != "owner" %}
         <form action="/admin/team/{{ person.id }}" method="post" class="inline-form">

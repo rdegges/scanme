@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block main_class %}wide{% endblock %}
+{% block title %}Events{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Events</h1>
+  <a class="primary button-link" href="/admin/events/new">New event</a>
+</div>
+<p class="intro">Active events appear in the booth list on every teammate’s phone. Archived events keep their leads and still accept late syncs.</p>
+{% if saved %}<p class="status" role="status">Saved.</p>{% endif %}
+{% macro event_rows(rows) %}
+<div class="table-scroll">
+<table class="data-table">
+  <thead><tr><th scope="col">Event</th><th scope="col" class="nowrap">Dates</th><th scope="col">Location</th><th scope="col">To review</th><th scope="col">Actions</th></tr></thead>
+  <tbody>
+  {% for e in rows %}
+  <tr>
+    <td data-label="Event"><a class="person-name" href="/admin/events/{{ e.id }}">{{ e.name }}</a>{% if e.campaign_name %}<span class="person-email">{{ e.campaign_name }}</span>{% endif %}</td>
+    <td data-label="Dates" class="nowrap">{{ e.starts_at.isoformat() }}{% if e.ends_at and e.ends_at != e.starts_at %} → {{ e.ends_at.isoformat() }}{% endif %}<span class="person-email">{{ e.timezone }}</span></td>
+    <td data-label="Location">{{ e.location or "—" }}</td>
+    <td data-label="To review">{% if reviews[e.id] %}<a href="/admin/events/{{ e.id }}">{{ reviews[e.id] }} lead{{ "s" if reviews[e.id] != 1 }}</a>{% else %}0{% endif %}</td>
+    <td data-label="Actions" class="row-actions"><a class="secondary small button-link" href="/admin/events/{{ e.id }}/settings">Settings</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}
+<section class="card" aria-labelledby="active-title">
+  <h2 id="active-title" class="card-title">Active</h2>
+  {% if active %}{{ event_rows(active) }}{% else %}<p class="field-help">No active events. Create one to start capturing leads.</p>{% endif %}
+</section>
+<section class="card" aria-labelledby="archived-title">
+  <h2 id="archived-title" class="card-title">Archived</h2>
+  {% if archived %}{{ event_rows(archived) }}{% else %}<p class="field-help">Nothing archived yet.</p>{% endif %}
+</section>
+{% endblock %}

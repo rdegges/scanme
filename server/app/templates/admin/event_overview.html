@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block main_class %}wide{% endblock %}
+{% block title %}{{ event.name }}{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › {{ event.name }}</nav>
+<div class="page-head">
+  <h1>{{ event.name }}</h1>
+  <a class="secondary button-link" href="/admin/events/{{ event.id }}/settings">Settings</a>
+</div>
+{% if saved %}<p class="status" role="status">Saved.</p>{% endif %}
+<p class="intro">{{ event.starts_at.isoformat() }}{% if event.ends_at and event.ends_at != event.starts_at %} → {{ event.ends_at.isoformat() }}{% endif %} · {{ event.timezone }}{% if event.location %} · {{ event.location }}{% endif %} · <span class="badge">{{ event.status | capitalize }}</span></p>
+{% if event.description %}<p>{{ event.description }}</p>{% endif %}
+<section class="card" aria-labelledby="totals-title">
+  <h2 id="totals-title" class="card-title">Totals</h2>
+  <dl class="stat-grid">
+    <div><dt>Leads</dt><dd>{{ summary.total_leads }}</dd></div>
+    <div><dt>Hot leads</dt><dd>{{ summary.hot_leads }}</dd></div>
+    <div><dt>Teammates capturing</dt><dd>{{ summary.unique_reps }}</dd></div>
+    <div><dt>Awaiting review</dt><dd>{{ review_count }}</dd></div>
+  </dl>
+  <p class="field-help">Counts as of {{ summary.computed_at.strftime("%Y-%m-%d %H:%M UTC") }}. Leads still on phones are not included until they sync.</p>
+</section>
+<section class="card" aria-labelledby="team-title">
+  <h2 id="team-title" class="card-title">By teammate</h2>
+  {% if summary.by_teammate %}
+  <div class="table-scroll">
+  <table class="data-table">
+    <thead><tr><th scope="col">Teammate</th><th scope="col">Leads</th><th scope="col">Hot</th><th scope="col">With notes</th></tr></thead>
+    <tbody>
+    {% for t in summary.by_teammate %}
+    <tr><td data-label="Teammate">{{ t.display_name }}</td><td data-label="Leads">{{ t.total_leads }}</td><td data-label="Hot">{{ t.hot_leads }}</td><td data-label="With notes">{{ t.leads_with_notes }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="field-help">No leads yet.</p>{% endif %}
+</section>
+<section class="card" aria-labelledby="questions-title">
+  <h2 id="questions-title" class="card-title">Questions</h2>
+  {% if fields %}
+  <ol class="question-list">
+    {% for f in fields %}<li><strong>{{ f.label }}</strong> <span class="field-help inline">{{ f.field_type | replace("_", " ") }}{% if f.required %} · required{% endif %}</span></li>{% endfor %}
+  </ol>
+  {% else %}<p class="field-help">No custom questions. Reps capture the core contact fields, notes, and the hot-lead flag.</p>{% endif %}
+  <p class="field-help">Editing questions in the browser arrives in a later slice; the iPhone app manages them today.</p>
+</section>
+<section class="card" aria-labelledby="consent-title">
+  <h2 id="consent-title" class="card-title">Consent</h2>
+  <p>Basis: <strong>{{ event.consent_basis | replace("_", " ") }}</strong> · Notice version: <strong>{{ event.notice_version }}</strong>. Read-only: these describe what reps showed attendees at capture time.</p>
+</section>
+{% endblock %}

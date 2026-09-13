@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import logging
 import uuid
+from datetime import date
 from urllib.parse import parse_qsl, urlencode
 from zoneinfo import available_timezones
 
@@ -17,13 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import settings
-from app.core import auth, company, oidc, security
+from app.core import auth, company, idempotency, oidc, security, stats
+from app.core import events as configuration
 from app.core import users as team
 from app.core import web_sessions as sessions
 from app.core.request_id import get_request_id
 from app.database import get_db
 from app.deps import CurrentUser
-from app.models import User
+from app.models import Event, User
 from app.schemas import EmailStartRequest
 from app.web.views import ASSET_ROOT, clear_cookie, error_page, page, set_cookie
 
@@ -443,6 +445,445 @@ async def company_save(
             conflict=current,
         )
     return RedirectResponse(f"/admin/company?saved={saved.revision}", status_code=303)
+
+
+# --- Events (spec EVT-1/EVT-2/EVT-3) ------------------------------------------------------- #
+
+_EVENT_FORM_FIELDS = (
+    "name",
+    "starts_at",
+    "ends_at",
+    "timezone",
+    "location",
+    "description",
+    "campaign_name",
+)
+
+
+async def _manager(request: Request, db: AsyncSession) -> User:
+    _, user = await sessions.current_session(db, session_secret(request))
+    return user
+
+
+async def _event_or_404(db: AsyncSession, event_id: uuid.UUID) -> Event:
+    event = (await db.execute(select(Event).where(Event.id == event_id))).scalar_one_or_none()
+    if event is None:
+        raise HTTPException(404)
+    return event
+
+
+def _event_changes(data: dict) -> dict:
+    """Form fields to a change set: blank optional text clears; dates are calendar days."""
+    changes: dict = {}
+    for field in _EVENT_FORM_FIELDS:
+        value = (data.get(field) or "").strip()
+        if field in ("ends_at", "location", "description", "campaign_name"):
+            changes[field] = value or None
+        else:
+            changes[field] = value
+    for field in ("starts_at", "ends_at"):
+        if changes.get(field):
+            try:
+                changes[field] = date.fromisoformat(changes[field])
+            except ValueError as exc:
+                raise configuration.EventInvalid(f"{field} must be a date (YYYY-MM-DD)") from exc
+    if not changes["starts_at"]:
+        raise configuration.EventInvalid("Enter a start date.")
+    changes["leaderboard_enabled"] = data.get("leaderboard_enabled") == "on"
+    return changes
+
+
+def _event_differs(values: dict, current: Event) -> set[str]:
+    """Which of the admin's entries differ from the row a colleague saved, so the conflict
+    panel can point at them instead of leaving six values to eyeball (spec EVT-3)."""
+    def text(value):
+        return (value or "").strip() or None
+
+    differs = set()
+    if text(values.get("name")) != current.name:
+        differs.add("name")
+    dates = (
+        text(values.get("starts_at")),
+        text(values.get("ends_at")),
+        text(values.get("timezone")) or current.timezone,
+    )
+    if dates != (
+        current.starts_at.isoformat(),
+        current.ends_at.isoformat() if current.ends_at else None,
+        current.timezone,
+    ):
+        differs.add("dates")
+    for field in ("location", "description", "campaign_name"):
+        if text(values.get(field)) != getattr(current, field):
+            differs.add(field)
+    if bool(values.get("leaderboard_enabled")) != current.leaderboard_enabled:
+        differs.add("leaderboard_enabled")
+    return differs
+
+
+def _event_form(
+    request: Request,
+    user: User,
+    *,
+    mode: str,
+    values: dict,
+    event: Event | None = None,
+    source: Event | None = None,
+    expected_revision: int | None = None,
+    status_code: int = 200,
+    error: str | None = None,
+    conflict: Event | None = None,
+    saved: bool = False,
+):
+    return page(
+        request,
+        "event_form.html",
+        status_code=status_code,
+        user=user,
+        csrf_token=sessions.csrf_token(session_secret(request)),
+        mode=mode,
+        values=values,
+        event=event,
+        source=source,
+        expected_revision=expected_revision,
+        error=error,
+        conflict=conflict,
+        differs=_event_differs(values, conflict) if conflict is not None else set(),
+        saved=saved,
+        # A re-rendered form (conflict or error) holds unsaved entries: arm the warning.
+        dirty=conflict is not None or error is not None,
+        timezones=_TIMEZONES,
+        consent_basis=configuration.DEFAULT_CONSENT_BASIS,
+        notice_version=configuration.DEFAULT_NOTICE_VERSION,
+        form_token=uuid.uuid4(),
+    )
+
+
+def _event_values(event: Event) -> dict:
+    return {
+        "name": event.name,
+        "starts_at": event.starts_at.isoformat(),
+        "ends_at": event.ends_at.isoformat() if event.ends_at else "",
+        "timezone": event.timezone,
+        "location": event.location or "",
+        "description": event.description or "",
+        "campaign_name": event.campaign_name or "",
+        "leaderboard_enabled": event.leaderboard_enabled,
+    }
+
+
+@web.get("/events")
+async def events_page(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    rows = (await db.execute(select(Event).order_by(Event.starts_at.desc()))).scalars().all()
+    counts = await configuration.review_counts(db)
+    reviews = {e.id: counts.get(e.id, 0) for e in rows}
+    return page(
+        request,
+        "events.html",
+        user=user,
+        active=[e for e in rows if e.status == "active"],
+        archived=[e for e in rows if e.status == "archived"],
+        reviews=reviews,
+        saved=request.query_params.get("saved") == "1",
+    )
+
+
+@web.get("/events/new")
+async def event_new(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    defaults = await company.effective(db)
+    values = {
+        "name": "",
+        "starts_at": "",
+        "ends_at": "",
+        "timezone": defaults.default_timezone,
+        "location": "",
+        "description": "",
+        "campaign_name": "",
+        "leaderboard_enabled": defaults.default_leaderboard_enabled,
+    }
+    return _event_form(request, user, mode="new", values=values)
+
+
+@web.post("/events/new")
+async def event_create(
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    user = await _manager(request, db)
+    values = {f: data.get(f, "") for f in _EVENT_FORM_FIELDS}
+    values["leaderboard_enabled"] = data.get("leaderboard_enabled") == "on"
+    try:
+        form_token = uuid.UUID(data.get("form_token", ""))
+    except ValueError as exc:
+        raise HTTPException(400) from exc
+    # A one-shot token: a double click or a browser retry lands on the first event instead of
+    # creating a second (the same table lead ingest uses).
+    try:
+        claimed = await idempotency.claim(
+            db, form_token, "create:" + "|".join(f"{f}={values[f]}" for f in values)
+        )
+    except idempotency.IdempotencyConflict as exc:
+        raise HTTPException(exc.status_code) from exc
+    if claimed.is_replay:
+        return RedirectResponse(
+            f"/admin/events/{claimed.replay_body['event_id']}?saved=1", status_code=303
+        )
+    try:
+        changes = _event_changes(data)
+        event = await configuration.create(
+            db,
+            actor=CurrentUser(id=user.id, role=user.role),
+            request_id=request_id,
+            changed_fields=list(changes),
+            **changes,
+        )
+    except configuration.EventInvalid as exc:
+        await idempotency.release(db, claimed.receipt_id)
+        return _event_form(
+            request, user, mode="new", values=values, status_code=422, error=str(exc)
+        )
+    await idempotency.finish(db, claimed.receipt_id, 303, {"event_id": str(event.id)})
+    return RedirectResponse(f"/admin/events/{event.id}?saved=1", status_code=303)
+
+
+@web.get("/events/{event_id}")
+async def event_overview(
+    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    summary = await stats.event_stats(db, event, stats.weights_from_settings())
+    fields = await configuration.active_fields(db, event.id)  # one ordering rule everywhere
+    return page(
+        request,
+        "event_overview.html",
+        user=user,
+        event=event,
+        summary=summary,
+        review_count=await configuration.review_count(db, event.id),
+        fields=fields,
+        saved=request.query_params.get("saved") == "1",
+    )
+
+
+@web.get("/events/{event_id}/settings")
+async def event_settings(
+    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    return _event_form(
+        request,
+        user,
+        mode="settings",
+        values=_event_values(event),
+        event=event,
+        expected_revision=event.configuration_revision,
+        saved=request.query_params.get("saved") == str(event.configuration_revision),
+    )
+
+
+@web.post("/events/{event_id}/settings")
+async def event_settings_save(
+    event_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    try:
+        expected = int(data.get("expected_revision", ""))
+    except ValueError as exc:
+        raise HTTPException(400) from exc
+    action = data.get("action", "save")
+    actor = CurrentUser(id=user.id, role=user.role)
+    values = {f: data.get(f, "") for f in _EVENT_FORM_FIELDS}
+    values["leaderboard_enabled"] = data.get("leaderboard_enabled") == "on"
+    try:
+        if action == "archive":
+            changes = {"status": "archived"}
+        elif action == "restore":
+            changes = {"status": "active"}
+        elif action == "save":
+            try:
+                changes = _event_changes(data)
+            except configuration.EventInvalid:
+                # Staleness is reported before validation on both transports (PR 4 rule):
+                # the lock raises EventChanged first when a colleague saved in between.
+                await configuration.lock_event(db, event.id, expected_revision=expected)
+                raise
+        else:
+            raise HTTPException(422)
+        updated = await configuration.update(
+            db,
+            actor=actor,
+            request_id=request_id,
+            event_id=event.id,
+            expected_revision=expected,
+            changes=changes,
+        )
+    except configuration.EventChanged:
+        current = await _event_or_404(db, event_id)
+        return _event_form(
+            request,
+            user,
+            mode="settings",
+            values=values if action == "save" else _event_values(current),
+            event=current,
+            expected_revision=current.configuration_revision,
+            status_code=409,
+            conflict=current,
+        )
+    except configuration.EventInvalid as exc:
+        return _event_form(
+            request,
+            user,
+            mode="settings",
+            values=values,
+            event=event,
+            expected_revision=expected,
+            status_code=422,
+            error=str(exc),
+        )
+    if action in ("archive", "restore"):
+        return RedirectResponse("/admin/events?saved=1", status_code=303)
+    return RedirectResponse(
+        f"/admin/events/{event.id}/settings?saved={updated.configuration_revision}", status_code=303
+    )
+
+
+@web.get("/events/{event_id}/duplicate")
+async def event_duplicate_form(
+    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    source = await _event_or_404(db, event_id)
+    values = {
+        "name": "",
+        "starts_at": "",
+        "ends_at": "",
+        "timezone": source.timezone,
+        "location": source.location or "",
+        "description": source.description or "",
+        "campaign_name": "",  # cleared by default: a new event is usually a new campaign
+        "leaderboard_enabled": source.leaderboard_enabled,
+    }
+    return _event_form(
+        request,
+        user,
+        mode="duplicate",
+        values=values,
+        source=source,
+        expected_revision=source.configuration_revision,
+    )
+
+
+@web.post("/events/{event_id}/duplicate")
+async def event_duplicate(
+    event_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    user = await _manager(request, db)
+    source = await _event_or_404(db, event_id)
+    try:
+        expected = int(data.get("expected_revision", ""))
+    except ValueError as exc:
+        raise HTTPException(400) from exc
+    values = {f: data.get(f, "") for f in _EVENT_FORM_FIELDS}
+    values["leaderboard_enabled"] = data.get("leaderboard_enabled") == "on"
+    try:
+        form_token = uuid.UUID(data.get("form_token", ""))
+    except ValueError as exc:
+        raise HTTPException(400) from exc
+    # A one-shot token: a double click or a browser retry replays the first result instead of
+    # creating a second event (the same table lead ingest uses).
+    payload = f"duplicate:{source.id}:" + "|".join(f"{f}={values[f]}" for f in values)
+    try:
+        claimed = await idempotency.claim(db, form_token, payload)
+    except idempotency.IdempotencyConflict as exc:
+        raise HTTPException(exc.status_code) from exc
+    if claimed.is_replay:
+        return RedirectResponse(
+            f"/admin/events/{claimed.replay_body['event_id']}?saved=1", status_code=303
+        )
+    try:
+        try:
+            changes = _event_changes(data)
+        except configuration.EventInvalid:
+            # Staleness first, as on the settings form: a colleague's newer setup is the
+            # thing to show, not a date typo on a copy of the old one.
+            await configuration.lock_event(db, source.id, expected_revision=expected)
+            raise
+        timezone = changes["timezone"] or None
+        # The form shows location, description, and the leaderboard switch pre-filled from the
+        # source; whatever the admin submits is what the copy gets.
+        event, _ = await configuration.duplicate(
+            db,
+            actor=CurrentUser(id=user.id, role=user.role),
+            source_id=source.id,
+            source_revision=expected,
+            name=changes["name"],
+            starts_at=changes["starts_at"],
+            ends_at=changes["ends_at"],
+            timezone=timezone,
+            campaign_name=changes["campaign_name"],
+            location=changes["location"],
+            description=changes["description"],
+            leaderboard_enabled=changes["leaderboard_enabled"],
+            consent_basis=configuration.DEFAULT_CONSENT_BASIS,
+            notice_version=configuration.DEFAULT_NOTICE_VERSION,
+            request_id=request_id,
+            changed_fields=[f for f in _EVENT_FORM_FIELDS] + ["leaderboard_enabled"],
+        )
+    except configuration.EventChanged:
+        await idempotency.release(db, claimed.receipt_id)
+        current = await _event_or_404(db, event_id)
+        return _event_form(
+            request,
+            user,
+            mode="duplicate",
+            values=values,
+            source=current,
+            expected_revision=current.configuration_revision,
+            status_code=409,
+            conflict=current,
+        )
+    except configuration.EventInvalid as exc:
+        await idempotency.release(db, claimed.receipt_id)
+        return _event_form(
+            request,
+            user,
+            mode="duplicate",
+            values=values,
+            source=source,
+            expected_revision=expected,
+            status_code=422,
+            error=str(exc),
+        )
+    await idempotency.finish(db, claimed.receipt_id, 303, {"event_id": str(event.id)})
+    return RedirectResponse(f"/admin/events/{event.id}?saved=1", status_code=303)
 
 
 # --- Team (spec USER-1/USER-2) ------------------------------------------------------------- #

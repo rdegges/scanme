@@ -5,7 +5,8 @@
 <p class="intro">Welcome, {{ user.full_name or user.email }}.</p>
 <section class="card" aria-label="Management access">
   <span class="badge">{{ user.role | capitalize }} access</span>
-  <p>Your company account has management access. Event management pages are coming next.</p>
+  <p>Your company account has management access.</p>
+  <p><a href="/admin/events">Events: create, edit, archive, duplicate</a></p>
   <p><a href="/admin/company">Company details and new-event defaults</a></p>
   <p><a href="/admin/team">Team: teammates, roles, and access</a></p>
   <form action="/admin/auth/logout" method="post">

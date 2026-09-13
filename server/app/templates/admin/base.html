@@ -15,6 +15,7 @@
     {% if user %}
     <nav class="portal-nav" aria-label="Management">
       <a href="/admin/"{% if request.url.path == "/admin/" %} aria-current="page"{% endif %}>Home</a>
+      <a href="/admin/events"{% if request.url.path.startswith("/admin/events") %} aria-current="page"{% endif %}>Events</a>
       <a href="/admin/company"{% if request.url.path == "/admin/company" %} aria-current="page"{% endif %}>Company</a>
       <a href="/admin/team"{% if request.url.path.startswith("/admin/team") %} aria-current="page"{% endif %}>Team</a>
     </nav>

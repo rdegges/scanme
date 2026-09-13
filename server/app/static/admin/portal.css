@@ -105,6 +105,7 @@ footer {
 .conflict .differs dd, .conflict .differs dt { font-weight: 650; color: var(--ink); }
 .conflict .differs dd::after { content: " — differs from your entry"; font-weight: 400; color: var(--muted); font-size: .85em; }
 .actions { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; margin-top: .5rem; }
+.actions button, .actions .button-link { width: auto; flex: 1 1 10rem; }
 .button-link { display: inline-flex; align-items: center; justify-content: center; min-height: 3rem; padding: .75rem 1rem; border-radius: .5rem; border: 1px solid var(--accent); font-weight: 650; text-decoration: none; box-sizing: border-box; }
 .button-link.small { min-height: 2.5rem; padding: .45rem .8rem; font-size: .875rem; }
 
@@ -129,15 +130,14 @@ button.small { padding: .45rem .8rem; font-size: .875rem; }
 button.danger { background: transparent; color: var(--error, #b42318); border: 1px solid currentColor; }
 button.danger:hover { background: rgba(180, 35, 24, .08); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.data-table th:nth-child(2), .data-table td:nth-child(2),
-.data-table th:nth-child(3), .data-table td:nth-child(3) { white-space: nowrap; }
+.data-table .nowrap { white-space: nowrap; }
 .data-table td:first-child { min-width: 12rem; overflow-wrap: anywhere; }
 /* Phones: one card per person instead of a squeezed grid. */
 @media (max-width: 40rem) {
   .data-table thead { display: none; }
   .data-table, .data-table tbody, .data-table tr, .data-table td { display: block; width: 100%; box-sizing: border-box; }
   .data-table tr { padding: .75rem 0; border-bottom: 1px solid var(--border); }
-  .data-table td { border: 0; padding: .25rem 0; min-width: 0; white-space: normal; }
+  .data-table td, .data-table td.nowrap { border: 0; padding: .25rem 0; min-width: 0; white-space: normal; }
   .data-table td::before { content: attr(data-label); display: block; color: var(--muted); font-size: .75rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; margin-bottom: .1rem; }
   .data-table td.row-actions { min-width: 0; padding-top: .5rem; }
   .data-table td.row-actions::before { content: none; }
@@ -151,3 +151,21 @@ main.wide { max-width: 64rem; }
   /* Wide enough that Role/Access never wrap mid-word; narrower viewports scroll the region. */
   .data-table { min-width: 40rem; }
 }
+
+/* --- Events pages --- */
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.page-head h1 { margin-bottom: .5rem; flex: 1 1 16rem; min-width: 0; }
+.page-head > :last-child:not(h1) { margin-left: auto; }
+.crumbs { font-size: .875rem; color: var(--muted); margin-bottom: .5rem; overflow-wrap: anywhere; }
+.crumbs a { color: var(--muted); }
+.field-row { display: grid; grid-template-columns: 1fr; gap: 0 1rem; }
+@media (min-width: 30rem) { .field-row { grid-template-columns: 1fr 1fr; } }
+textarea { width: 100%; box-sizing: border-box; font: inherit; padding: .7rem .85rem; border-radius: .5rem; border: 1px solid var(--border); background: var(--background); color: var(--ink); resize: vertical; }
+.readonly-block { margin: .5rem 0 1rem; }
+.stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem 1rem; margin: 0; }
+@media (min-width: 40rem) { .stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.stat-grid > div { display: flex; flex-direction: column; justify-content: space-between; }
+.stat-grid dt { color: var(--muted); font-size: .8rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
+.stat-grid dd { margin: 0; font-size: 1.6rem; font-weight: 700; }
+.question-list { padding-left: 1.25rem; }
+.question-list li { margin: .35rem 0; }
