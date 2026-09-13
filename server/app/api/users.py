@@ -11,6 +11,8 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import activity
+from app.core.request_id import get_request_id
 from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, require_role
@@ -37,7 +39,11 @@ async def patch_user(
     body: UserPatch,
     actor: CurrentUser = Depends(require_role(*_ADMINS)),
     db: AsyncSession = Depends(get_db),
+    request_id: str = Depends(get_request_id),
 ):
+    # One activity row per effect (a single PATCH may both promote and deactivate); written
+    # after the flush below so a rejected change leaves no record.
+    effects: list[tuple[str, list[str], dict[str, int]]] = []
     # Lock the target row so two admins cannot race a demotion or a deactivation (the lock
     # is held until this request's transaction commits). A transfer also locks the actor's
     # row below, and the database enforces one owner with a partial unique index.
@@ -75,6 +81,7 @@ async def patch_user(
             # Transfer: exactly one owner, always. The previous owner keeps admin rights.
             await db.execute(update(User).where(User.id == actor.id).values(role="admin"))
             target.role = "owner"
+            effects.append(("user.ownership_transferred", ["role"], {}))
         elif target.role == "owner":
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
@@ -82,24 +89,37 @@ async def patch_user(
             )
         else:
             target.role = body.role
+            effects.append(("user.role_changed", ["role"], {}))
 
     if body.disabled is not None:
         if body.disabled and target.role == "owner":
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "the owner cannot be deactivated")
         if body.disabled and target.disabled_at is None:
             target.disabled_at = now()
-            await db.execute(
+            sessions = await db.execute(
                 update(WebSession)
                 .where(WebSession.user_id == target.id, WebSession.revoked_at.is_(None))
                 .values(revoked_at=now())
             )
             # Every device signs out: refresh tokens die with the account.
-            await db.execute(
+            tokens = await db.execute(
                 update(RefreshToken)
                 .where(RefreshToken.user_id == target.id, RefreshToken.revoked_at.is_(None))
                 .values(revoked_at=now())
             )
+            effects.append(
+                (
+                    "user.deactivated",
+                    ["disabled_at"],
+                    {
+                        "web_sessions_revoked": sessions.rowcount,
+                        "refresh_tokens_revoked": tokens.rowcount,
+                    },
+                )
+            )
         elif not body.disabled:
+            if target.disabled_at is not None:
+                effects.append(("user.reactivated", ["disabled_at"], {}))
             target.disabled_at = None
 
     try:
@@ -109,4 +129,15 @@ async def patch_user(
         if "app_user_one_owner" in str(exc.orig):
             raise HTTPException(status.HTTP_409_CONFLICT, "there is already an owner") from exc
         raise
+    for action, fields, counts in effects:
+        await activity.record(
+            db,
+            actor_id=actor.id,
+            action=action,
+            target_type="user",
+            target_id=target.id,
+            request_id=request_id,
+            changed_fields=fields,
+            counts=counts,
+        )
     return UserOut.model_validate(target)

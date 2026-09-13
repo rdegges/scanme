@@ -12,11 +12,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import storage
+from app.core import activity, storage
 from app.core.capture_images import lock_image
 from app.core.extraction import review_reasons
 from app.core.lead_views import lead_out, lead_outs
 from app.core.qualifiers import missing_required
+from app.core.request_id import get_request_id
 from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
@@ -33,6 +34,8 @@ from app.worker import arq_job_id
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["leads"])
+
+_ADMINS = ("admin", "owner")
 
 
 async def _enqueue_extraction(request: Request, enqueue: dict | None) -> None:
@@ -484,6 +487,7 @@ async def patch_lead(
     body: LeadPatch,
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    request_id: str = Depends(get_request_id),
 ):
     lead = await _load_lead(db, lead_id, for_update=True)
     data = body.model_dump(exclude_unset=True)
@@ -518,10 +522,12 @@ async def patch_lead(
         lead.needs_review = _needs_review_no_extraction(lead.email, lead.last_name, lead.company)
     if missing_answers:
         lead.needs_review = True
+    custom_count: int | None = None
     if custom_values is not None:
         # Last-wins de-dupe by field_id so a repeated field_id can't violate the unique
         # constraint and 500 (B4); the key is looked up server-side, not taken from client (B9).
         deduped = {cv["field_id"]: cv for cv in custom_values}
+        custom_count = len(deduped)
         field_keys = await _custom_field_keys(db, lead.event_id, set(deduped))
         # Replace the values of fields that are still on the form; values of removed fields
         # are history and stay.
@@ -555,6 +561,20 @@ async def patch_lead(
             ) from exc
         raise
     await db.refresh(lead)
+    # An administrator's correction is administration history; a rep's booth edit is capture
+    # and stays out of it (and off the offline sync path's failure modes). Field names and a
+    # count only: the correction's values are attendee data (AUDIT-1).
+    if user.role in _ADMINS and (data or custom_values is not None):
+        await activity.record(
+            db,
+            actor_id=user.id,
+            action="lead.corrected",
+            target_type="lead",
+            target_id=lead.id,
+            request_id=request_id,
+            changed_fields=set(data) | ({"custom_values"} if custom_values is not None else set()),
+            counts={"custom_values": custom_count} if custom_count is not None else None,
+        )
     return await lead_out(db, lead)
 
 
@@ -563,10 +583,21 @@ async def delete_lead(
     lead_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    request_id: str = Depends(get_request_id),
 ):
     lead = await _load_lead_for_delete(db, lead_id, user)
     if lead.image_object_key:
         image = await lock_image(db, lead.image_object_key)
         # Don't let a still-valid PUT recreate an object after its final delete.
         image.delete_after = max(now(), image.upload_expires_at + timedelta(minutes=5))
+    if user.role in _ADMINS:
+        await activity.record(
+            db,
+            actor_id=user.id,
+            action="lead.deleted",
+            target_type="lead",
+            target_id=lead.id,
+            request_id=request_id,
+            counts={"photos_scheduled_for_deletion": 1 if lead.image_object_key else 0},
+        )
     await db.delete(lead)

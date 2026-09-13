@@ -413,3 +413,22 @@ class LeaderboardResponse(BaseModel):
     best_notes: list[LeaderboardStanding]
     most_hot: list[LeaderboardStanding]
     computed_at: datetime
+
+
+# --- administration activity (spec AUDIT-1) ---
+class AdminActivityOut(ORMModel):
+    id: uuid.UUID
+    occurred_at: datetime
+    actor_id: uuid.UUID | None
+    action: str
+    target_type: str
+    target_id: uuid.UUID | None
+    request_id: str | None
+    changed_fields: list[str]
+    outcome: str
+    counts: dict[str, int]
+
+
+class AdminActivityPage(BaseModel):
+    items: list[AdminActivityOut]
+    next_cursor: str | None

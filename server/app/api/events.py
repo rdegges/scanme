@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import activity
+from app.core.request_id import get_request_id
 from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user, require_role
@@ -61,6 +63,7 @@ async def create_event(
     body: EventCreate,
     user: CurrentUser = Depends(require_role("admin", "owner")),
     db: AsyncSession = Depends(get_db),
+    request_id: str = Depends(get_request_id),
 ):
     _check_timezone(body.timezone)
     starts = _calendar_day(body.starts_at, body.timezone)
@@ -84,6 +87,15 @@ async def create_event(
     db.add(event)
     await db.flush()
     await db.refresh(event)
+    await activity.record(
+        db,
+        actor_id=user.id,
+        action="event.created",
+        target_type="event",
+        target_id=event.id,
+        request_id=request_id,
+        changed_fields=body.model_dump(exclude_unset=True).keys(),
+    )
     return EventOut.model_validate(event)
 
 
@@ -116,6 +128,7 @@ async def patch_event(
     body: EventPatch,
     user: CurrentUser = Depends(require_role("admin", "owner")),
     db: AsyncSession = Depends(get_db),
+    request_id: str = Depends(get_request_id),
 ):
     event = await _get_event(db, event_id)
     data = body.model_dump(exclude_unset=True)
@@ -132,6 +145,16 @@ async def patch_event(
         setattr(event, field, value)
     await db.flush()
     await db.refresh(event)
+    if data:  # an empty PATCH changes nothing and records nothing
+        await activity.record(
+            db,
+            actor_id=user.id,
+            action="event.updated",
+            target_type="event",
+            target_id=event.id,
+            request_id=request_id,
+            changed_fields=data.keys(),
+        )
     return EventOut.model_validate(event)
 
 
@@ -141,6 +164,7 @@ async def delete_custom_field(
     field_id: uuid.UUID,
     user: CurrentUser = Depends(require_role("admin", "owner")),
     db: AsyncSession = Depends(get_db),
+    request_id: str = Depends(get_request_id),
 ):
     """Soft delete: existing lead values keep their history and the export keeps its column;
     the field stops appearing on the capture form and is rejected on new writes."""
@@ -157,6 +181,15 @@ async def delete_custom_field(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "custom field not found")
     field.deleted_at = now()
     await db.flush()
+    await activity.record(
+        db,
+        actor_id=user.id,
+        action="custom_field.retired",
+        target_type="custom_field",
+        target_id=field.id,
+        request_id=request_id,
+        changed_fields=["deleted_at"],
+    )
 
 
 @router.get("/{event_id}/custom-fields", response_model=list[CustomFieldOut])
@@ -188,6 +221,7 @@ async def add_custom_field(
     body: CustomFieldCreate,
     user: CurrentUser = Depends(require_role("admin", "owner")),
     db: AsyncSession = Depends(get_db),
+    request_id: str = Depends(get_request_id),
 ):
     await _get_event(db, event_id)
     if body.field_type not in FIELD_TYPES:
@@ -221,6 +255,7 @@ async def add_custom_field(
             "restoring a custom field must keep its type, scope, and existing options; "
             "use a new key for a different definition",
         )
+    restored = field is not None
     if field is None:
         field = EventCustomField(event_id=event_id, key=body.key)
         db.add(field)
@@ -233,4 +268,13 @@ async def add_custom_field(
     field.deleted_at = None
     await db.flush()
     await db.refresh(field)
+    await activity.record(
+        db,
+        actor_id=user.id,
+        action="custom_field.restored" if restored else "custom_field.created",
+        target_type="custom_field",
+        target_id=field.id,
+        request_id=request_id,
+        changed_fields=body.model_dump(exclude_unset=True).keys(),
+    )
     return CustomFieldOut.model_validate(field)

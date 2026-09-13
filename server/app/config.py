@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     web_oidc_redirect_uri: str = ""
     web_oidc_client_secret: str = ""
     web_oidc_token_auth_method: str = "none"  # none | client_secret_basic | client_secret_post
+    # How long administration activity rows (who changed what; never the contents) are kept
+    # before the worker expires them in bounded batches. Operator policy; 90 days by default.
+    admin_activity_retention_days: int = 90
 
     # Local development only: POST /v1/auth/dev signs in any (allowlisted) email with no code
     # and no identity provider. Ignored unless ENVIRONMENT is development or test, and refused
@@ -135,6 +138,13 @@ class Settings(BaseSettings):
             v = "production"
         if v not in ENVIRONMENTS:
             raise ValueError(f"ENVIRONMENT must be one of {sorted(ENVIRONMENTS)}, got {v!r}")
+        return v
+
+    @field_validator("admin_activity_retention_days")
+    @classmethod
+    def _positive_retention(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("ADMIN_ACTIVITY_RETENTION_DAYS must be at least 1")
         return v
 
     @field_validator("email_provider")

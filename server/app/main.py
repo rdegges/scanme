@@ -4,10 +4,13 @@ from contextlib import asynccontextmanager
 from arq import create_pool
 from arq.connections import RedisSettings
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
-from app.api import auth, events, export, health, leads, me, stats, uploads, users
+from app.api import admin_activity, auth, events, export, health, leads, me, stats, uploads, users
 from app.config import settings
 from app.core.guardrails import check_production_runtime
+from app.core.request_id import HEADER as REQUEST_ID_HEADER
+from app.core.request_id import get_request_id, request_id_middleware
 from app.web.app import web
 from app.web.security import ApiOnlyCORS, browser_boundary
 
@@ -44,6 +47,22 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.middleware("http")(browser_boundary)
+app.middleware("http")(request_id_middleware)
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception):
+    """Starlette builds the 500 outside the middleware stack, so the correlation ID and the
+    no-store rule are re-applied here. The exception is still re-raised to the server log."""
+    return JSONResponse(
+        {"detail": "internal server error"},
+        status_code=500,
+        headers={
+            REQUEST_ID_HEADER: get_request_id(request),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.middleware("http")
@@ -76,7 +95,7 @@ if settings.cors_origins:
 # /health is unversioned (infra); everything else is mounted under /v1.
 app.include_router(health.router)
 for r in (auth.router, me.router, users.router, events.router, leads.router, stats.router,
-          export.router, uploads.router):
+          export.router, uploads.router, admin_activity.router):
     app.include_router(r, prefix="/v1")
 
 app.mount("/admin", web)

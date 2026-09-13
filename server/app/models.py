@@ -130,6 +130,29 @@ class WebAuthTransaction(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class AdminActivity(Base):
+    """Who did what to which object, never the object's contents (spec AUDIT-1)."""
+
+    __tablename__ = "admin_activity"
+
+    id: Mapped[uuid.UUID] = _pk()
+    # clock_timestamp(), not now(): several rows from one request must order as recorded, and a
+    # slow mutation should be stamped when it took effect rather than when its transaction began.
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False
+    )
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    changed_fields: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False, default="succeeded")
+    counts: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+
+
 # --------------------------------------------------------------------------- #
 # Domain (global to the deployment — one company)
 # --------------------------------------------------------------------------- #

@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import export
+from app.core import activity, export
 from app.core.lead_views import custom_values_by_lead
+from app.core.request_id import get_request_id
 from app.database import get_db
 from app.deps import CurrentUser, require_role
 from app.models import Event, Lead
@@ -26,6 +27,7 @@ async def export_leads(
     fmt: str = Query(default="csv", alias="format"),
     user: CurrentUser = Depends(require_role("admin", "owner")),
     db: AsyncSession = Depends(get_db),
+    request_id: str = Depends(get_request_id),
 ):
     """Export an event's leads (BUILD_PLAN §19/§20). `format=csv` → Marketo-template CSV
     (email-gated rows, the booth handoff); `format=json` → the lossless full record of every
@@ -55,6 +57,18 @@ async def export_leads(
         for lead_id, cvs in (await custom_values_by_lead(db, (lead.id for lead in leads))).items()
     }
 
+    # A bulk PII extract is worth a line in the activity history: counts only, never rows.
+    await activity.record(
+        db,
+        actor_id=user.id,
+        action=f"export.{fmt}_generated",
+        target_type="event",
+        target_id=event_id,
+        request_id=request_id,
+        counts={"leads": len(leads), "rows": sum(1 for lead in leads if export.exportable(lead))}
+        if fmt == "csv"
+        else {"leads": len(leads)},
+    )
     if fmt == "json":
         return {
             "event_id": str(event_id),

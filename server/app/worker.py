@@ -369,12 +369,37 @@ async def sweep_browser_credentials(ctx: dict) -> int:
         return await expire_browser_credentials(db)
 
 
+# Per hourly run: up to 25 batches of 200 rows, each its own short transaction, stopping early
+# once a batch comes back short. 5,000 rows/hour clears any plausible administration volume,
+# so retention converges instead of trailing a busy day forever.
+ACTIVITY_EXPIRY_BATCH = 200
+ACTIVITY_EXPIRY_MAX_BATCHES = 25
+
+
+async def sweep_admin_activity(ctx: dict) -> int:
+    from app.core.activity import expire_activity
+
+    total = 0
+    for _ in range(ACTIVITY_EXPIRY_MAX_BATCHES):
+        async with _session() as db:
+            removed = await expire_activity(
+                db,
+                retention_days=settings.admin_activity_retention_days,
+                batch_size=ACTIVITY_EXPIRY_BATCH,
+            )
+        total += removed
+        if removed < ACTIVITY_EXPIRY_BATCH:
+            break
+    return total
+
+
 class WorkerSettings:
     functions = [ping, extract_vision]
     cron_jobs = [
         cron(sweep_stuck_jobs, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}),
         cron(sweep_capture_images, minute=set(range(60)), second=30),
         cron(sweep_browser_credentials, minute=set(range(0, 60, 5)), second=45),
+        cron(sweep_admin_activity, minute={12}, second=30),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_tries = settings.extraction_max_tries

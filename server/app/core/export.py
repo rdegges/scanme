@@ -87,13 +87,18 @@ def csv_row(lead: Lead, custom: dict[str, Any]) -> dict[str, str]:
     return {k: _csv_safe(v) for k, v in row.items()}
 
 
+def exportable(lead: Lead) -> bool:
+    """Email is the hard exportability gate for the Marketo CSV (§20)."""
+    return bool(lead.email and lead.email.strip())
+
+
 def to_csv(leads: list[Lead], custom_by_lead: dict, *, only_with_email: bool = True) -> str:
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=MARKETO_COLUMNS, extrasaction="ignore")
     writer.writeheader()
     for lead in leads:
-        if only_with_email and not (lead.email and lead.email.strip()):
-            continue  # email is the hard exportability gate for the Marketo CSV (§20)
+        if only_with_email and not exportable(lead):
+            continue
         writer.writerow(csv_row(lead, custom_by_lead.get(lead.id, {})))
     return buf.getvalue()
 
