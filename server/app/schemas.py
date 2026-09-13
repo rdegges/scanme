@@ -211,6 +211,7 @@ class CustomFieldOut(ORMModel):
     required: bool
     scope: str
     sort_order: int
+    deleted_at: datetime | None = None  # set for retired questions (admin listing only)
 
 
 class EventOut(ORMModel):
@@ -492,3 +493,32 @@ class ConfigurationChanged(BaseModel):
 
     detail: Literal["configuration_changed"] = "configuration_changed"
     current_revision: int
+
+
+class CustomFieldPatch(BaseModel):
+    """Edit a question (spec FORM-1). Key, type, and scope are immutable; use a new key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str | None = Field(default=None, min_length=1, max_length=120)
+    required: bool | None = None
+    options: list[str] | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _nothing_can_be_cleared(self) -> "CustomFieldPatch":
+        # Omitting a field means "leave it". None of these can be cleared, so an explicit null
+        # is a client error rather than a silent no-op that the caller would read as "saved".
+        for name in ("label", "required", "options"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
+class CustomFieldOrder(BaseModel):
+    """The complete order of active questions, saved atomically under the event revision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+    field_ids: list[uuid.UUID]

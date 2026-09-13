@@ -33,6 +33,8 @@ ACTIONS = frozenset(
         "event.duplicated",
         "custom_field.created",
         "custom_field.restored",
+        "custom_field.updated",
+        "custom_field.reordered",
         "custom_field.retired",
         "user.created",
         "user.renamed",

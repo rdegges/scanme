@@ -12,6 +12,7 @@ status, capture attribution, activity, and the campaign name are not copied; con
 come from the server defaults, not the source. Everything happens in one transaction.
 """
 
+import unicodedata
 import uuid
 from datetime import date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -20,8 +21,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import activity
+from app.core.security import now
 from app.deps import CurrentUser
-from app.models import Event, EventCustomField, Lead
+from app.models import FIELD_SCOPES, FIELD_TYPES, Event, EventCustomField, Lead
 
 METADATA_FIELDS = (
     "name",
@@ -38,6 +40,10 @@ METADATA_FIELDS = (
 
 class EventInvalid(Exception):
     """A refused event change with a user-facing message (422 on the API)."""
+
+
+class FieldConflict(Exception):
+    """A question key already exists, or a restore would change an immutable definition (409)."""
 
 
 def check_timezone(name: str) -> None:
@@ -365,3 +371,268 @@ async def duplicate(
         counts={"custom_fields": len(copies)},
     )
     return event, copies
+
+
+# --- questions (spec FORM-1) --------------------------------------------------------------- #
+
+MAX_LABEL = 120
+
+
+def _clean_label(label: str) -> str:
+    """Trim, bound, and refuse control characters (a NUL byte would 500 in Postgres)."""
+    text_label = (label or "").strip()
+    if any(ch < " " or ch == "\x7f" for ch in text_label):
+        raise EventInvalid("label contains unsupported control characters")
+    if not 1 <= len(text_label) <= MAX_LABEL:
+        raise EventInvalid(f"label must be 1-{MAX_LABEL} characters")
+    return text_label
+
+
+def _clean_options(options: list[str] | None, *, field_type: str) -> list[str] | None:
+    if options is None:
+        return None
+    cleaned = [str(o).strip() for o in options]
+    if any(not o for o in cleaned):
+        raise EventInvalid("options must be non-empty text")
+    if any(unicodedata.category(ch) in ("Cc", "Cf") for o in cleaned for ch in o):
+        raise EventInvalid("options cannot contain control characters")
+    if len(set(cleaned)) != len(cleaned):
+        raise EventInvalid("options must be distinct")
+    if field_type == "multi_select" and any("," in o for o in cleaned):
+        # The current iOS multi-select encoding joins selections with commas.
+        raise EventInvalid("multi-select options cannot contain commas")
+    return cleaned
+
+
+async def add_field(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    event_id: uuid.UUID,
+    expected_revision: int | None,
+    key: str,
+    label: str,
+    field_type: str,
+    options: list[str] | None,
+    required: bool,
+    scope: str,
+    sort_order: int,
+    changed_fields: list[str] | None = None,
+) -> tuple[EventCustomField, bool]:
+    """Add a question, or restore a retired one by the same key (spec FORM-1).
+
+    Locks the event first, so two admins adding the same key serialize and the second sees a
+    conflict, not a 500. A restore keeps the retired definition's identity: same UUID, key,
+    type, and scope, and it must preserve every old select option, so historical answers keep
+    their meaning. Returns (field, restored)."""
+    event = await lock_event(db, event_id, expected_revision=expected_revision)
+    if field_type not in FIELD_TYPES:
+        raise EventInvalid("invalid field_type")
+    if scope not in FIELD_SCOPES:
+        raise EventInvalid("invalid scope")
+    is_select = field_type in ("single_select", "multi_select")
+    if is_select and not options:
+        raise EventInvalid("select fields require options")
+    options = _clean_options(options or None, field_type=field_type) if is_select else options
+    label = _clean_label(label)
+    field = (
+        await db.execute(
+            select(EventCustomField).where(
+                EventCustomField.event_id == event_id, EventCustomField.key == key
+            )
+        )
+    ).scalar_one_or_none()
+    if field is not None and field.deleted_at is None:
+        raise FieldConflict("a custom field with this key already exists")
+    if field is not None and (
+        field.field_type != field_type
+        or field.scope != scope
+        or not {o.strip() for o in field.options or []}.issubset(options or [])
+    ):
+        raise FieldConflict(
+            "restoring a custom field must keep its type, scope, and existing options; "
+            "use a new key for a different definition"
+        )
+    if not is_select and options:
+        # Options on a text, number, or boolean question would be stored but never shown, and
+        # the editor could never change them ("only select questions have options"). Checked
+        # after the restore rules so a type change on a retired key reports the real conflict.
+        raise EventInvalid("only select questions have options")
+    if not is_select:
+        options = None
+    restored = field is not None
+    if field is None:
+        field = EventCustomField(event_id=event_id, key=key)
+        db.add(field)
+    field.label = label
+    field.field_type = field_type
+    field.options = options
+    field.required = required
+    field.scope = scope
+    field.sort_order = sort_order
+    field.deleted_at = None
+    bump(event)
+    await db.flush()
+    await db.refresh(field)
+    await activity.record(
+        db,
+        actor_id=actor.id,
+        action="custom_field.restored" if restored else "custom_field.created",
+        target_type="custom_field",
+        target_id=field.id,
+        request_id=request_id,
+        changed_fields=changed_fields
+        if changed_fields is not None
+        else ["key", "label", "field_type", "required", "scope", "sort_order"]
+        + (["options"] if options is not None else []),
+    )
+    return field, restored
+
+
+async def retire_field(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    event_id: uuid.UUID,
+    field_id: uuid.UUID,
+    expected_revision: int | None,
+) -> EventCustomField:
+    """Soft-retire a question: existing answers keep their history and the export keeps its
+    column; the question stops appearing on the capture form (spec FORM-1 "Retire"). Answers
+    that queued phone edits still supply explicitly are accepted (spec FORM-2)."""
+    event = await lock_event(db, event_id, expected_revision=expected_revision)
+    field = (
+        await db.execute(
+            select(EventCustomField).where(
+                EventCustomField.id == field_id,
+                EventCustomField.event_id == event_id,
+                EventCustomField.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if field is None:
+        raise EventNotFound()
+    field.deleted_at = now()
+    bump(event)
+    await db.flush()
+    await activity.record(
+        db,
+        actor_id=actor.id,
+        action="custom_field.retired",
+        target_type="custom_field",
+        target_id=field.id,
+        request_id=request_id,
+        changed_fields=["deleted_at"],
+    )
+    return field
+
+
+async def update_field(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    event_id: uuid.UUID,
+    field_id: uuid.UUID,
+    expected_revision: int | None,
+    label: str | None = None,
+    required: bool | None = None,
+    options: list[str] | None = None,
+) -> EventCustomField:
+    """Edit a question within the immutable-definition rules: label and required are free;
+    options may be appended or reordered, never removed or renamed; key, type, and scope never
+    change (use a new key for a different meaning). Locks the event and moves its revision."""
+    event = await lock_event(db, event_id, expected_revision=expected_revision)
+    field = (
+        await db.execute(
+            select(EventCustomField).where(
+                EventCustomField.id == field_id,
+                EventCustomField.event_id == event_id,
+                EventCustomField.deleted_at.is_(None),  # retired: restore first, then edit
+            )
+        )
+    ).scalar_one_or_none()
+    if field is None:
+        raise EventNotFound()
+    # Validate the whole edit before touching the row: a portal handler renders a refused edit
+    # as a normal 422 page, so anything assigned before the refusal would still be committed.
+    text_label = _clean_label(label) if label is not None else None
+    new_options: list[str] | None = None
+    if options is not None:
+        if field.field_type not in ("single_select", "multi_select"):
+            raise EventInvalid("only select questions have options")
+        new_options = _clean_options(options, field_type=field.field_type) or []
+        if not new_options:
+            raise EventInvalid("select questions need at least one option")
+        old = list(field.options or [])
+        # Compare trimmed: a legacy option stored with stray spaces is the same option.
+        missing = [o for o in old if o.strip() not in new_options]
+        if missing:
+            raise EventInvalid(
+                "existing options cannot be removed or renamed (missing: "
+                + ", ".join(repr(o) for o in missing)
+                + "); append or reorder only"
+            )
+    changed: list[str] = []
+    if text_label is not None and text_label != field.label:
+        field.label = text_label
+        changed.append("label")
+    if required is not None and required != field.required:
+        field.required = required
+        changed.append("required")
+    if new_options is not None and new_options != list(field.options or []):
+        field.options = new_options
+        changed.append("options")
+    if changed:
+        bump(event)
+        await db.flush()
+        await db.refresh(field)
+        await activity.record(
+            db,
+            actor_id=actor.id,
+            action="custom_field.updated",
+            target_type="custom_field",
+            target_id=field.id,
+            request_id=request_id,
+            changed_fields=changed,
+        )
+    return field
+
+
+async def reorder_fields(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    event_id: uuid.UUID,
+    expected_revision: int,
+    field_ids: list[uuid.UUID],
+) -> list[EventCustomField]:
+    """Save the complete order of active questions atomically under the event revision."""
+    event = await lock_event(db, event_id, expected_revision=expected_revision)
+    fields = await active_fields(db, event_id)
+    current = {f.id for f in fields}
+    if len(field_ids) != len(set(field_ids)) or set(field_ids) != current:
+        raise EventInvalid("field_ids must list every active question exactly once")
+    by_id = {f.id: f for f in fields}
+    changed = False
+    for position, fid in enumerate(field_ids):
+        if by_id[fid].sort_order != position:
+            by_id[fid].sort_order = position
+            changed = True
+    if changed:
+        bump(event)
+        await db.flush()
+        await activity.record(
+            db,
+            actor_id=actor.id,
+            action="custom_field.reordered",
+            target_type="event",
+            target_id=event.id,
+            request_id=request_id,
+            changed_fields=["sort_order"],
+            counts={"custom_fields": len(field_ids)},
+        )
+    return [by_id[fid] for fid in field_ids]

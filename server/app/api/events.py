@@ -6,17 +6,18 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import activity, idempotency
 from app.core import events as configuration
+from app.core import idempotency
 from app.core.request_id import get_request_id
-from app.core.security import now
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user, require_role
-from app.models import FIELD_SCOPES, FIELD_TYPES, Event, EventCustomField
+from app.models import Event, EventCustomField
 from app.schemas import (
     ConfigurationChanged,
     CustomFieldCreate,
+    CustomFieldOrder,
     CustomFieldOut,
+    CustomFieldPatch,
     EventCreate,
     EventDetail,
     EventDuplicate,
@@ -43,13 +44,6 @@ def _configuration_changed(exc: configuration.EventChanged) -> JSONResponse:
         {"detail": "configuration_changed", "current_revision": exc.current_revision},
         status_code=status.HTTP_409_CONFLICT,
     )
-
-
-async def _lock_for_change(db: AsyncSession, event_id: uuid.UUID, expected: int | None) -> Event:
-    try:
-        return await configuration.lock_event(db, event_id, expected_revision=expected)
-    except configuration.EventNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found") from exc
 
 
 @router.get("", response_model=list[EventOut])
@@ -145,6 +139,79 @@ async def patch_event(
     return EventOut.model_validate(event)
 
 
+@router.put(
+    "/{event_id}/custom-fields/order", response_model=list[CustomFieldOut], responses=_CONFLICT
+)
+async def order_custom_fields(
+    event_id: uuid.UUID,
+    body: CustomFieldOrder,
+    user: CurrentUser = Depends(require_role("admin", "owner")),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    """Save the order of every active question at once (spec FORM-1). `field_ids` must list
+    each active question exactly once; the revision precondition is required."""
+    try:
+        fields = await configuration.reorder_fields(
+            db,
+            actor=user,
+            request_id=request_id,
+            event_id=event_id,
+            expected_revision=body.expected_revision,
+            field_ids=body.field_ids,
+        )
+    except configuration.EventNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found") from exc
+    except configuration.EventChanged as exc:
+        return _configuration_changed(exc)
+    except configuration.EventInvalid as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return [CustomFieldOut.model_validate(f) for f in fields]
+
+
+async def _missing(db: AsyncSession, event_id: uuid.UUID) -> str:
+    """Both a missing event (from the lock) and a missing field raise EventNotFound; a portal
+    error page needs to know which."""
+    exists = (await db.execute(select(Event.id).where(Event.id == event_id))).scalar_one_or_none()
+    return "custom field not found" if exists else "event not found"
+
+
+@router.patch(
+    "/{event_id}/custom-fields/{field_id}", response_model=CustomFieldOut, responses=_CONFLICT
+)
+async def patch_custom_field(
+    event_id: uuid.UUID,
+    field_id: uuid.UUID,
+    body: CustomFieldPatch,
+    user: CurrentUser = Depends(require_role("admin", "owner")),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    """Edit a question within the immutable-definition rules (spec FORM-1): label and required
+    are free; select options may be appended or reordered, never removed or renamed; key, type,
+    and scope never change."""
+    data = body.model_dump(exclude_unset=True)
+    try:
+        field = await configuration.update_field(
+            db,
+            actor=user,
+            request_id=request_id,
+            event_id=event_id,
+            field_id=field_id,
+            expected_revision=data.pop("expected_revision", None),
+            label=data.get("label"),
+            required=data.get("required"),
+            options=data.get("options"),
+        )
+    except configuration.EventNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, await _missing(db, event_id)) from exc
+    except configuration.EventChanged as exc:
+        return _configuration_changed(exc)
+    except configuration.EventInvalid as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return CustomFieldOut.model_validate(field)
+
+
 @router.delete(
     "/{event_id}/custom-fields/{field_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -159,48 +226,43 @@ async def delete_custom_field(
     request_id: str = Depends(get_request_id),
 ):
     """Soft delete: existing lead values keep their history and the export keeps its column;
-    the field stops appearing on the capture form and is rejected on new writes."""
+    the field leaves the capture form. Answers that queued phone edits still supply explicitly
+    are accepted (spec FORM-2)."""
     try:
-        event = await _lock_for_change(db, event_id, expected_revision)
+        await configuration.retire_field(
+            db,
+            actor=user,
+            request_id=request_id,
+            event_id=event_id,
+            field_id=field_id,
+            expected_revision=expected_revision,
+        )
+    except configuration.EventNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, await _missing(db, event_id)) from exc
     except configuration.EventChanged as exc:
         return _configuration_changed(exc)
-    field = (
-        await db.execute(
-            select(EventCustomField).where(
-                EventCustomField.id == field_id,
-                EventCustomField.event_id == event_id,
-                EventCustomField.deleted_at.is_(None),
-            )
-        )
-    ).scalar_one_or_none()
-    if field is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "custom field not found")
-    field.deleted_at = now()
-    configuration.bump(event)
-    await db.flush()
-    await activity.record(
-        db,
-        actor_id=user.id,
-        action="custom_field.retired",
-        target_type="custom_field",
-        target_id=field.id,
-        request_id=request_id,
-        changed_fields=["deleted_at"],
-    )
 
 
 @router.get("/{event_id}/custom-fields", response_model=list[CustomFieldOut])
 async def list_custom_fields(
     event_id: uuid.UUID,
+    include_retired: bool = Query(default=False),
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
+    """The capture form's questions. `include_retired=true` (owner/admin only) also returns
+    retired definitions with `deleted_at`, for the question editor; the default is unchanged."""
     await _get_event(db, event_id)
+    if include_retired and user.role not in ("admin", "owner"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "insufficient role for this action")
+    filters = [EventCustomField.event_id == event_id]
+    if not include_retired:
+        filters.append(EventCustomField.deleted_at.is_(None))
     rows = (
         (
             await db.execute(
                 select(EventCustomField)
-                .where(EventCustomField.event_id == event_id, EventCustomField.deleted_at.is_(None))
+                .where(*filters)
                 .order_by(EventCustomField.sort_order.asc(), EventCustomField.key.asc())
             )
         )
@@ -225,63 +287,35 @@ async def add_custom_field(
     db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
-    # Lock first (404 for a missing event beats 422 for a bad body), and serialize additions
-    # for an event, including keys without a row to lock yet: a double tap or two admins
-    # adding the same key must produce a conflict, not a 500.
+    """Add a question, or restore a retired one by the same key (spec FORM-1). Removed fields
+    keep their identity and historical answers, so a restore must keep type, scope, and every
+    existing option; use a new key for a different definition."""
     try:
-        event = await _lock_for_change(db, event_id, body.expected_revision)
+        field, _ = await configuration.add_field(
+            db,
+            actor=user,
+            request_id=request_id,
+            event_id=event_id,
+            expected_revision=body.expected_revision,
+            key=body.key,
+            label=body.label,
+            field_type=body.field_type,
+            options=body.options,
+            required=body.required,
+            scope=body.scope,
+            sort_order=body.sort_order,
+            changed_fields=list(
+                body.model_dump(exclude_unset=True, exclude={"expected_revision"}).keys()
+            ),
+        )
+    except configuration.EventNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found") from exc
     except configuration.EventChanged as exc:
         return _configuration_changed(exc)
-    if body.field_type not in FIELD_TYPES:
-        raise HTTPException(422, "invalid field_type")
-    if body.scope not in FIELD_SCOPES:
-        raise HTTPException(422, "invalid scope")
-    if body.field_type in ("single_select", "multi_select") and not body.options:
-        raise HTTPException(422, "select fields require options")
-    # Removed fields keep their identity and historical answers. Restoring a key must not
-    # reinterpret those answers or the values still queued on offline phones.
-    field = (
-        await db.execute(
-            select(EventCustomField).where(
-                EventCustomField.event_id == event_id, EventCustomField.key == body.key
-            )
-        )
-    ).scalar_one_or_none()
-    if field is not None and field.deleted_at is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "a custom field with this key already exists")
-    if field is not None and (
-        field.field_type != body.field_type
-        or field.scope != body.scope
-        or not set(field.options or []).issubset(body.options or [])
-    ):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "restoring a custom field must keep its type, scope, and existing options; "
-            "use a new key for a different definition",
-        )
-    restored = field is not None
-    if field is None:
-        field = EventCustomField(event_id=event_id, key=body.key)
-        db.add(field)
-    field.label = body.label
-    field.field_type = body.field_type
-    field.options = body.options
-    field.required = body.required
-    field.scope = body.scope
-    field.sort_order = body.sort_order
-    field.deleted_at = None
-    configuration.bump(event)
-    await db.flush()
-    await db.refresh(field)
-    await activity.record(
-        db,
-        actor_id=user.id,
-        action="custom_field.restored" if restored else "custom_field.created",
-        target_type="custom_field",
-        target_id=field.id,
-        request_id=request_id,
-        changed_fields=body.model_dump(exclude_unset=True, exclude={"expected_revision"}).keys(),
-    )
+    except configuration.EventInvalid as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except configuration.FieldConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     return CustomFieldOut.model_validate(field)
 
 

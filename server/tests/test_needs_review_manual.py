@@ -54,9 +54,10 @@ async def test_required_answers_keep_offline_capture_but_block_completing_review
               "required": True})).json()
     lead = await _ingest(client, token, event_id, _lead_body())
     assert lead["needs_review"] is True
-    rejected = await client.patch(f"/v1/leads/{lead['id']}", headers=auth(token),
-                                  json={"needs_review": False})
-    assert rejected.status_code == 422
+    # Clearing review without the required answer saves but leaves review on (spec FORM-2).
+    kept = await client.patch(f"/v1/leads/{lead['id']}", headers=auth(token),
+                              json={"needs_review": False})
+    assert kept.status_code == 200 and kept.json()["needs_review"] is True
     # Explicit No is a complete answer (both the API boolean and the iOS string work).
     for value in (False, "false"):
         out = await _patch(client, token, lead["id"], needs_review=False,

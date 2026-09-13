@@ -107,7 +107,8 @@ async def _custom_field_keys(
     """Return {field_id: key} for custom fields of THIS event, rejecting any unknown id.
     `include_deleted` is for ingest: a lead captured offline before an admin removed a field
     still carries a value for it, and a schema edit must never turn that lead into a permanent
-    sync failure. Edits (patch) keep rejecting removed fields, since the form no longer shows them.
+    sync failure. Edits (patch) accept them too when supplied explicitly, so a queued edit from a
+    phone that still shows a retired question is not lost (spec FORM-2).
     Without the id check a rep could attach an arbitrary UUID + value and earn the leaderboard
     custom-field score term (§13) without answering a real qualifier — and orphan a
     lead_custom_value row. The stored key is looked up here (never taken from the client) so it
@@ -488,8 +489,10 @@ async def patch_lead(
             if custom_values is not None else None
         ),
     )
-    if data.get("needs_review") is False and missing_answers:
-        raise HTTPException(422, "answer the required event questions before completing review")
+    # A queued edit that clears review without the (possibly newly) required answers still
+    # saves its other changes; review simply stays on and the response says so (spec FORM-2).
+    # Rejecting the whole PATCH would turn an admin's question change into a permanent sync
+    # error on every phone that captured before it.
     lead.edited_fields = sorted(set(lead.edited_fields or []) | data.keys())
     if data.get("email"):
         data["email"] = str(data["email"]).lower()
@@ -517,9 +520,12 @@ async def patch_lead(
         # constraint and 500 (B4); the key is looked up server-side, not taken from client (B9).
         deduped = {cv["field_id"]: cv for cv in custom_values}
         custom_count = len(deduped)
-        field_keys = await _custom_field_keys(db, lead.event_id, set(deduped))
-        # Replace the values of fields that are still on the form; values of removed fields
-        # are history and stay.
+        # Known same-event fields only, retired ones included: a queued edit from a phone that
+        # still shows a since-retired question may update that answer explicitly (spec FORM-2).
+        field_keys = await _custom_field_keys(
+            db, lead.event_id, set(deduped), include_deleted=True
+        )
+        # The active set is replaced wholesale; retired answers that were not supplied stay.
         live_ids = select(EventCustomField.id).where(
             EventCustomField.event_id == lead.event_id, EventCustomField.deleted_at.is_(None)
         )
@@ -527,6 +533,12 @@ async def patch_lead(
             delete(LeadCustomValue).where(
                 LeadCustomValue.lead_id == lead.id,
                 LeadCustomValue.event_custom_field_id.in_(live_ids),
+            )
+        )
+        await db.execute(
+            delete(LeadCustomValue).where(
+                LeadCustomValue.lead_id == lead.id,
+                LeadCustomValue.event_custom_field_id.in_(list(deduped)),
             )
         )
         for field_id, cv in deduped.items():

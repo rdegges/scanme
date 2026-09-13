@@ -250,13 +250,15 @@ async def test_soft_deleted_field_leaves_form_but_offline_captures_still_sync(cl
     exported = (await client.get(f"/v1/events/{event['id']}/export?format=json", headers=h)).json()
     assert exported["leads"][0]["custom_fields"] == {"interest": "Platform"}
 
-    # An edit that references the removed field is rejected: the form no longer offers it.
+    # A queued edit that still carries the removed field updates that answer (spec FORM-2):
+    # the phone may still show the question until it refreshes, and the edit must not be lost.
     r = await client.patch(
         f"/v1/leads/{lead_id}",
         json={"custom_values": [{"field_id": fid, "key": "interest", "value": "x"}]},
         headers=auth(member),
     )
-    assert r.status_code == 422
+    assert r.status_code == 200, r.text
+    assert r.json()["custom_values"] == [{"field_id": fid, "key": "interest", "value": "x"}]
 
     # A field id that never belonged to the event is still rejected on ingest.
     body["client_uuid"] = str(uuid.uuid4())
