@@ -256,6 +256,18 @@ async def test_the_lead_list_filters_and_its_empty_state_read_at_every_size(
     await expect(page.get_by_role("status")).to_contain_text("3 of 3 matching leads")
     await page.get_by_role("link", name="Export entire event").click()
     await expect(page.get_by_role("heading", name="Export entire event")).to_be_visible()
+    # The form's hidden CSRF input must not push the first download button down through the
+    # `input + button` spacing rule: both buttons carry the same top margin, and on a desktop
+    # width they share a row (the action row wraps by design at phone width).
+    csv_button = page.get_by_role("button", name="Marketo CSV")
+    json_button = page.get_by_role("button", name="Full JSON")
+    margins = [
+        await b.evaluate("el => getComputedStyle(el).marginTop") for b in (csv_button, json_button)
+    ]
+    assert margins[0] == margins[1] == "0px", margins
+    if width >= 1280:
+        csv_box, json_box = await csv_button.bounding_box(), await json_button.bounding_box()
+        assert csv_box and json_box and abs(csv_box["y"] - json_box["y"]) <= 1, (csv_box, json_box)
     await page.screenshot(
         path=str(ARTIFACTS / f"export-counts-{width}-{theme}.png"), full_page=True
     )

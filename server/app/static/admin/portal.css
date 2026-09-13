@@ -70,7 +70,7 @@ button, .button {
 .secondary { background: var(--surface); color: var(--accent); }
 button:hover, .button:hover { filter: brightness(.93); }
 button:disabled, .button:disabled { opacity: .45; cursor: not-allowed; filter: none; }
-input + button { margin-top: 1.25rem; }
+input:not([type="hidden"]) + button { margin-top: 1.25rem; }
 .field-help, .caption { color: var(--muted); font-size: .875rem; }
 .field-help { margin: .5rem 0 1.25rem; }
 .caption { text-align: center; margin: 1.25rem 0; }

@@ -449,6 +449,10 @@ async def test_questions_editor_keyboard_add_reorder_retire(portal, browser_page
     await page.get_by_role("button", name="Add question").click()
     await expect(page.get_by_role("status")).to_have_text("Saved. Revision 3.")
     await page.screenshot(path=str(ARTIFACTS / f"questions-{width}.png"), full_page=True)
+    # Move up follows the row's hidden inputs and Move down does not; both sit on one row.
+    up_box = await page.get_by_role("button", name="Move Budget (USD) up").bounding_box()
+    down_box = await page.get_by_role("button", name="Move Budget (USD) down").bounding_box()
+    assert up_box and down_box and abs(up_box["y"] - down_box["y"]) <= 1, (up_box, down_box)
     await assert_no_horizontal_overflow(page)
     await page.get_by_role("button", name="Move Budget (USD) down").focus()
     await page.keyboard.press("Enter")
