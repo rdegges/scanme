@@ -189,6 +189,7 @@ textarea { width: 100%; box-sizing: border-box; font: inherit; padding: .7rem .8
 .stat-grid > div { display: flex; flex-direction: column; justify-content: space-between; }
 .stat-grid dt { color: var(--muted); font-size: .8rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
 .stat-grid dd { margin: 0; font-size: 1.6rem; font-weight: 700; }
+.stat-grid dd.nowrap { white-space: nowrap; font-size: 1.1rem; }
 .question-list { padding-left: 1.25rem; }
 .question-list li { margin: .35rem 0; }
 

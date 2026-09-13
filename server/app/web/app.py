@@ -35,12 +35,13 @@ from app.core import (
 from app.core import events as configuration
 from app.core import export as exports
 from app.core import leads as corrections
+from app.core import photo_cleanup as cleanup
 from app.core import users as team
 from app.core import web_sessions as sessions
 from app.core.request_id import get_request_id
 from app.database import get_db
 from app.deps import CurrentUser
-from app.models import Event, EventCustomField, Lead, User
+from app.models import Event, EventCustomField, Lead, PhotoCleanup, User
 from app.schemas import EmailStartRequest
 from app.web.views import ASSET_ROOT, clear_cookie, error_page, page, set_cookie
 
@@ -1731,6 +1732,151 @@ async def storage_page(request: Request, db: AsyncSession = Depends(get_db, scop
         measured_local=_local(usage.measured_at, zone) if usage.measured_at else None,
         error_local=_local(usage.last_error_at, zone) if usage.last_error_at else None,
         zone=zone,
+    )
+
+
+# --- Photo cleanup (spec STORE-2) ----------------------------------------------------------- #
+
+_SKIP_LABELS = {
+    "needs_review": "still flagged for review",
+    "extraction_pending": "extraction not finished (may run again)",
+    "shared_outside_event": "shared with a lead in another event",
+    "shared_with_ineligible": "shared with a lead that is not eligible",
+    "after_cutoff": "arrived after the preview started",
+    "already_scheduled": "already scheduled for removal",
+}
+
+
+async def _cleanup_page(
+    request: Request,
+    db: AsyncSession,
+    user: User,
+    event: Event,
+    *,
+    status_code: int = 200,
+    error: str | None = None,
+    op: PhotoCleanup | None = None,
+    found: cleanup.Eligibility | None = None,
+    zone: str | None = None,
+):
+    zone = zone or event.timezone
+    history = await cleanup.operations(db, event.id)
+    return page(
+        request,
+        "cleanup.html",
+        status_code=status_code,
+        user=user,
+        event=event,
+        op=op,
+        found=found,
+        skipped=(
+            [(label, found.skipped.get(reason, 0)) for reason, label in _SKIP_LABELS.items()]
+            if found is not None
+            else []
+        ),
+        history=[
+            {
+                "op": item,
+                "label": cleanup.status_label(item),
+                "created_local": _local(item.created_at, zone),
+                "confirmed_local": _local(item.confirmed_at, zone) if item.confirmed_at else None,
+                "completed_local": _local(item.completed_at, zone) if item.completed_at else None,
+                "error_local": _local(item.error_at, zone) if item.error_at else None,
+            }
+            for item in history
+        ],
+        error=error,
+        human_bytes=storage_usage.human_bytes,
+        expires_local=_local(op.expires_at, zone) if op is not None else None,
+        csrf_token=sessions.csrf_token(session_secret(request)),
+    )
+
+
+@web.get("/events/{event_id}/cleanup")
+async def event_cleanup(
+    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    return await _cleanup_page(request, db, user, event)
+
+
+@web.post("/events/{event_id}/cleanup")
+async def event_cleanup_preview(
+    event_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    """Preview: record the exact eligible set (cutoff, revision, digest) and show it with the
+    consequences. Nothing is removed here."""
+    secret = session_secret(request)
+    await checked_form(request, secret)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    try:
+        op, found = await cleanup.preview(
+            db, actor=CurrentUser(id=user.id, role=user.role), request_id=request_id, event=event
+        )
+    except cleanup.CleanupError as exc:
+        raise Refused(
+            await _cleanup_page(
+                request, db, user, event, status_code=exc.status_code, error=exc.detail
+            )
+        ) from None
+    return await _cleanup_page(request, db, user, event, op=op, found=found)
+
+
+@web.post("/events/{event_id}/cleanup/{op_id}")
+async def event_cleanup_confirm(
+    event_id: uuid.UUID,
+    op_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    """Confirmation: the typed event name plus the explicit action, rechecked against the
+    preview; a changed set or expired preview needs a new preview (409)."""
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    if data.get("confirm") != "1":
+        raise HTTPException(422)
+    try:
+        op = await cleanup.load(db, op_id)
+        if op.event_id != event.id:
+            raise cleanup.CleanupError(404, "This cleanup preview no longer exists.")
+        op = await cleanup.confirm(
+            db,
+            actor=CurrentUser(id=user.id, role=user.role),
+            request_id=request_id,
+            op_id=op_id,
+            typed_name=data.get("event_name", ""),
+        )
+    except cleanup.CleanupError as exc:
+        current = await _event_or_404(db, event_id)
+        op = found = None
+        if exc.status_code == 422:
+            # A typo in the name: the preview is still valid, so keep its form on the page.
+            op = await cleanup.load(db, op_id)
+            found = await cleanup.eligible(db, current, op.cutoff)
+        raise Refused(
+            await _cleanup_page(
+                request,
+                db,
+                user,
+                current,
+                status_code=exc.status_code,
+                error=exc.detail,
+                op=op,
+                found=found,
+            )
+        ) from None
+    return RedirectResponse(
+        f"/admin/events/{event.id}/cleanup?confirmed={op.id}", status_code=303
     )
 
 

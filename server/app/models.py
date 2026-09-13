@@ -339,6 +339,43 @@ class CaptureImage(Base):
     size_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(200))
     error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The cleanup that detached this object (spec STORE-2). Set, it fences the key: no attachment
+    # and no extraction may use it again, whatever arrives late.
+    cleanup_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("photo_cleanup.id", ondelete="SET NULL"), index=True
+    )
+    detached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PhotoCleanup(Base):
+    """One previewed (and maybe confirmed) removal of an archived event's server originals.
+
+    Holds a server cutoff, the event revision, and a digest of the exact eligible object set:
+    enough to refuse a confirmation when anything moved, and nothing about attendees."""
+
+    __tablename__ = "photo_cleanup"
+
+    id: Mapped[uuid.UUID] = _pk()
+    event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("event.id", ondelete="CASCADE"))
+    requested_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
+    confirmed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id"))
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cutoff: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    event_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    eligible_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    eligible_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    unknown_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    detached_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deleted_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pending_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(200))
+    error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SyncReceipt(Base):

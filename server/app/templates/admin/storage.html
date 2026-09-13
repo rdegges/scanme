@@ -38,13 +38,13 @@
         <td data-label="On primary leads">{{ eu.attached.objects }}<span class="person-email">{{ bucket_bytes(eu.attached) }}</span></td>
         <td data-label="On duplicate records">{{ eu.duplicates.objects }}<span class="person-email">{{ bucket_bytes(eu.duplicates) }}</span></td>
         <td data-label="Pending deletion">{{ eu.pending_deletion.objects }}<span class="person-email">{{ bucket_bytes(eu.pending_deletion) }}</span></td>
-        <td data-label="Notes">{% if eu.shared %}{{ eu.shared }} shared with another lead or event (not additive){% endif %}{% if eu.missing %}{% if eu.shared %}; {% endif %}{{ eu.missing }} missing from storage{% endif %}{% if not eu.shared and not eu.missing %}—{% endif %}</td>
+        <td data-label="Notes">{% if eu.event.status == "archived" %}<a href="/admin/events/{{ eu.event.id }}/cleanup">Remove photos…</a>{% if eu.shared or eu.missing %}; {% endif %}{% endif %}{% if eu.shared %}{{ eu.shared }} shared with another lead or event (not additive){% endif %}{% if eu.missing %}{% if eu.shared %}; {% endif %}{{ eu.missing }} missing from storage{% endif %}{% if not eu.shared and not eu.missing and eu.event.status != "archived" %}—{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
   {% else %}<p class="field-help">No events yet.</p>{% endif %}
-  <p class="field-help">Per-event columns list every photo the event's leads reference. A photo shared with another event appears under both, so the column totals can exceed the company figure above. Removing photos from an archived event is a separate, confirmed action that arrives in the next release.</p>
+  <p class="field-help">Per-event columns list every photo the event's leads reference. A photo shared with another event appears under both, so the column totals can exceed the company figure above. Removing photos from an archived event is a separate, previewed and confirmed action: open Remove photos… next to the event.</p>
 </section>
 {% endblock %}

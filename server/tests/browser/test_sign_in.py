@@ -588,3 +588,42 @@ async def test_storage_page_reports_measured_usage(portal, browser_page, width):
     await expect(page.get_by_text("Last successful measurement", exact=True)).to_be_visible()
     await page.screenshot(path=str(ARTIFACTS / f"storage-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
+
+
+@pytest.mark.parametrize("width", [1280, 375])
+async def test_photo_cleanup_preview_page(portal, browser_page, width):
+    """An admin reaches Remove photos from Storage for an archived event and previews it."""
+    import httpx
+
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    await otp_sign_in(page, portal, "owner@example.com")
+    async with httpx.AsyncClient(base_url=portal) as api:
+        r = await api.post("/v1/auth/email/start", json={"email": "owner@example.com"})
+        code = get_email_provider().sent["owner@example.com"]
+        tokens = (
+            await api.post(
+                "/v1/auth/email/verify",
+                json={"auth_request_id": r.json()["auth_request_id"], "code": code},
+            )
+        ).json()
+        headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        ev = (
+            await api.post(
+                "/v1/events",
+                json={"name": "Past Expo", "timezone": "UTC", "starts_at": "2026-01-10"},
+                headers=headers,
+            )
+        ).json()
+        archived = await api.patch(
+            f"/v1/events/{ev['id']}", json={"status": "archived"}, headers=headers
+        )
+        assert archived.status_code == 200, archived.text
+    await page.goto(portal + "/admin/storage")
+    await page.get_by_role("link", name="Remove photos…").click()
+    await expect(page.get_by_role("heading", name="Remove photos", exact=True)).to_be_visible()
+    await page.get_by_role("button", name="Preview removable photos").click()
+    await expect(page.get_by_role("heading", name="No eligible photos")).to_be_visible()
+    await page.screenshot(path=str(ARTIFACTS / f"cleanup-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)

@@ -28,7 +28,12 @@ async def lock_image(db, object_key: str) -> CaptureImage:
             select(CaptureImage).where(CaptureImage.object_key == object_key).with_for_update()
         )
     ).scalar_one()
-    if image.deletion_started_at is not None or image.deleted_at is not None:
+    if (
+        image.deletion_started_at is not None
+        or image.deleted_at is not None
+        or image.cleanup_id is not None  # deliberately detached: never attach again
+        or image.detached_at is not None
+    ):
         raise HTTPException(422, "capture_image_expired")
     return image
 

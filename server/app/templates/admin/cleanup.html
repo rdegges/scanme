@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Remove photos{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › Remove photos</nav>
+<h1>Remove photos</h1>
+<p class="intro">Frees server storage for an archived event by removing the original badge photos whose leads are finished. Leads, answers, and exports stay. Copies on phones and in backups may remain.</p>
+{% if request.query_params.get("confirmed") %}<p class="status" role="status">Removal is under way. The worker deletes the objects in the background; this page shows progress.</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+{% if op and found %}
+<section class="card" aria-labelledby="preview-title">
+  <h2 id="preview-title" class="card-title">Preview for {{ event.name }}</h2>
+  <dl class="stat-grid">
+    <div><dt>Photos to remove</dt><dd>{{ found.keys | length }}</dd></div>
+    <div><dt>Known size</dt><dd>{{ human_bytes(found.known_bytes) }}{% if found.unknown %} + {{ found.unknown }} unmeasured{% endif %}</dd></div>
+    <div><dt>Skipped</dt><dd>{{ skipped | map(attribute=1) | sum }}</dd></div>
+    <div><dt>Preview valid until</dt><dd class="nowrap">{{ expires_local }}</dd></div>
+  </dl>
+  {% if skipped | map(attribute=1) | sum %}
+  <dl class="meta-grid">
+    {% for label, count in skipped %}{% if count %}<div><dt>Skipped: {{ label }}</dt><dd>{{ count }}</dd></div>{% endif %}{% endfor %}
+  </dl>
+  {% endif %}
+  <p><strong>This permanently removes these server originals. Leads and exports remain. Copies on phones and in backups may remain.</strong></p>
+  <p class="field-help">Eligible means the lead is not flagged for review and its extraction, if any, finished. That does not prove a person inspected the lead: a successful extraction clears the review flag on its own. Photos that arrive after this preview are never included; the preview expires after 10 minutes.</p>
+  <form action="/admin/events/{{ event.id }}/cleanup/{{ op.id }}" method="post" data-warn-unsaved="">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="confirm" value="1">
+    <div class="field">
+      <label for="event_name">Type the event name to confirm</label>
+      <input id="event_name" name="event_name" type="text" required autocomplete="off" maxlength="200" aria-describedby="name-help">
+      <p id="name-help" class="field-help">Exactly: {{ event.name }}</p>
+    </div>
+    <div class="actions">
+      <button class="danger" type="submit">Remove photos</button>
+      <a class="secondary button-link" href="/admin/events/{{ event.id }}/cleanup">Cancel</a>
+    </div>
+  </form>
+</section>
+{% elif found is not none %}
+<section class="card" aria-labelledby="none-title">
+  <h2 id="none-title" class="card-title">No eligible photos</h2>
+  <p>Nothing was removed. Every photo in this event is still referenced by a lead that is flagged for review, has unfinished extraction, is shared, or is already scheduled.</p>
+  {% if skipped | map(attribute=1) | sum %}
+  <dl class="meta-grid">
+    {% for label, count in skipped %}{% if count %}<div><dt>Skipped: {{ label }}</dt><dd>{{ count }}</dd></div>{% endif %}{% endfor %}
+  </dl>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="card" aria-labelledby="start-title">
+  <h2 id="start-title" class="card-title">Start a preview</h2>
+  {% if event.status == "archived" %}
+  <p class="field-help">The preview lists exactly what would be removed and asks for confirmation. Late captures keep syncing into archived events and may add photos afterwards.</p>
+  <form action="/admin/events/{{ event.id }}/cleanup" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary" type="submit">Preview removable photos</button>
+    <a class="secondary button-link" href="/admin/storage">Back to Storage</a>
+  </form>
+  {% else %}
+  <p class="field-help">Only an archived event's photos can be removed. Archive the event from its <a href="/admin/events/{{ event.id }}/settings">settings</a> first.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="history-title">
+  <h2 id="history-title" class="card-title">Operations</h2>
+  {% if history %}
+  <div class="table-scroll">
+  <table class="data-table">
+    <thead><tr><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Photos</th><th scope="col">Progress</th><th scope="col">Notes</th></tr></thead>
+    <tbody>
+    {% for h in history %}
+      <tr>
+        <td data-label="Started" class="nowrap">{{ h.created_local }}</td>
+        <td data-label="Status"><span class="chip{% if h.label in ('retrying', 'failed') %} review{% endif %}">{{ h.label | capitalize }}</span></td>
+        <td data-label="Photos">{{ h.op.eligible_count }} eligible{% if h.op.detached_count %}, {{ h.op.detached_count }} detached{% endif %}</td>
+        <td data-label="Progress">{% if h.op.state in ('pending', 'deleting', 'retrying', 'complete', 'failed') %}{{ h.op.deleted_count }} deleted, {{ h.op.pending_count }} pending{% if h.completed_local %}; complete {{ h.completed_local }}{% endif %}{% else %}—{% endif %}</td>
+        <td data-label="Notes">{% if h.op.last_error %}<span class="error-inline">{{ h.op.last_error }}</span> at {{ h.error_local }}; the worker retries{% elif h.label == 'expired' %}Not confirmed within 10 minutes{% elif h.confirmed_local %}Confirmed {{ h.confirmed_local }}{% else %}—{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="field-help">Complete means storage confirmed deletion or absence for every selected object. Provider versioning or backups can keep bytes after that; completion never claims universal erasure.</p>
+  {% else %}<p class="field-help">No cleanup has been previewed for this event.</p>{% endif %}
+</section>
+{% endblock %}

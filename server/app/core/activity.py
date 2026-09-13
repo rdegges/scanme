@@ -46,6 +46,9 @@ ACTIONS = frozenset(
         "lead.deleted",
         "export.csv_generated",
         "export.json_generated",
+        "photo_cleanup.previewed",
+        "photo_cleanup.confirmed",
+        "photo_cleanup.completed",
     }
 )
 TARGET_TYPES = frozenset({"company", "event", "custom_field", "user", "lead"})

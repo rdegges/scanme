@@ -27,7 +27,7 @@ immediate remote wipe; removal takes effect when the app receives the server's r
 - Photos upload directly to your private S3-compatible bucket using short-lived signed URLs.
 - With Claude enabled, the worker sends badge images to Anthropic. Review the provider's terms,
   data processing arrangements, and retention settings before capturing real attendees.
-- Original photos remain attached to leads, including successful extractions, for human review.
+- Original photos remain attached to leads, including successful extractions, for human review. An owner or admin can remove an archived event's server originals through the portal's previewed, confirmed Remove photos action; leads, answers, and exports stay (see docs/operations.md, "Removing an archived event's photos").
   Active teammates retrieve them through an authenticated, no-store endpoint; there are no public
   photo read URLs. Deleting a lead immediately removes API access and queues storage deletion.
   Final deletion waits for its signed upload URL to expire (plus five minutes), preventing a late

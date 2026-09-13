@@ -155,8 +155,16 @@ async def test_worker_writeback_moves_updated_at(client, monkeypatch):
     lead = await _ingest(client, o, ev, email="ada@example.com", last_name="Lovelace")
     before = lead["updated_at"]
     async with SessionLocal() as db, db.begin():
+        from sqlalchemy import update as sa_update
+
         from app.models import ExtractionJob
 
+        # The writeback belongs to the photo the lead still references (spec STORE-2 fence).
+        await db.execute(
+            sa_update(Lead)
+            .where(Lead.id == uuid.UUID(lead["id"]))
+            .values(image_object_key="owner/none.jpg")
+        )
         job = ExtractionJob(
             lead_id=uuid.UUID(lead["id"]),
             image_object_key="owner/none.jpg",

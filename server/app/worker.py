@@ -31,7 +31,7 @@ from app.core.leads import touch
 from app.core.qualifiers import missing_required
 from app.core.security import now
 from app.database import SessionLocal
-from app.models import ExtractionJob, Lead
+from app.models import CaptureImage, ExtractionJob, Lead
 
 # ARQ configures a handler for its own "arq" logger only; without this the worker's own INFO
 # lines (the sweep's only success signal) fall through to a handler-less root logger and are
@@ -147,6 +147,18 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
             error=PROVIDER_UNAVAILABLE,
         )
         return "needs_review"
+    # A cleanup may have detached this photo since the job was queued (spec STORE-2): never
+    # fetch or extract a deliberately removed original, and never reattach it.
+    async with _session() as db:
+        still_attached = (
+            await db.execute(select(Lead.image_object_key).where(Lead.id == lead_id))
+        ).scalar_one_or_none() == object_key
+    if not still_attached:
+        async with _session() as db:
+            job = await db.get(ExtractionJob, job_id)
+            if job is not None:
+                job.state, job.error, job.finished_at = "failed", "photo_detached", now()
+        return "failed"  # the lead keeps its review state; nothing is fetched or written back
     try:
         image_bytes = await asyncio.to_thread(storage.get_object, object_key)
     except Exception as exc:  # noqa: BLE001 — transient/ordering; keep image for a retry
@@ -187,6 +199,11 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
         # Integrity: never write across a job/lead mismatch.
         if job is None or lead is None or job.lead_id != lead.id:
             return "missing"
+        if lead.image_object_key != job.image_object_key:
+            # The photo was detached by a cleanup after this job read it (spec STORE-2): the
+            # extracted fields belong to a photo the admin removed; write nothing back.
+            job.state, job.error, job.finished_at = "failed", "photo_detached", now()
+            return "failed"
         job.model_used = result.model_used or job.model_used
         job.finished_at = now()
 
@@ -353,6 +370,8 @@ async def sweep_stuck_jobs(ctx: dict) -> int:
 
 
 async def sweep_capture_images(ctx: dict) -> int:
+    from app.core import photo_cleanup
+
     async with _session() as db:
         keys = await claim_images(db)
     count = 0
@@ -365,9 +384,17 @@ async def sweep_capture_images(ctx: dict) -> int:
                 await storage_usage.record_measurement(
                     db, key, size=None, error=storage_usage.sanitize_error(exc)
                 )
+                await photo_cleanup.note_failure(db, key, storage_usage.sanitize_error(exc))
             continue
         async with _session() as db:
+            op_id = (
+                await db.execute(
+                    select(CaptureImage.cleanup_id).where(CaptureImage.object_key == key)
+                )
+            ).scalar_one_or_none()
             await finish_delete(db, key)
+            if op_id is not None:
+                await photo_cleanup.refresh(db, op_id)
         count += 1
     return count
 
