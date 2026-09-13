@@ -770,4 +770,43 @@ do {
     }
 } catch { c.ok(false, "EventDetail questions threw: \(error)") }
 
+
+// MARK: - Calendar days survive travel, DST, and the legacy timestamp format
+print("EventDay")
+do {
+    func day(_ value: String, _ zone: String = "America/Los_Angeles") -> String? {
+        EventDay.parse(value, timezone: zone).map(EventDay.string)
+    }
+    c.eq(day("2026-11-01"), "2026-11-01", "a calendar day round-trips unchanged")
+    c.ok(EventDay.parse("2026-02-30", timezone: "UTC") == nil, "an impossible day is rejected")
+    c.ok(EventDay.parse("not a date", timezone: "UTC") == nil, "garbage is rejected")
+    // The server stores the event-local day for a legacy instant (migration 0009); the app
+    // must read the same day back, or a trip abroad would renumber an event.
+    c.eq(day("2026-09-08T01:00:00Z"), "2026-09-07", "a late-night instant keeps the local day")
+    c.eq(day("2026-09-07T23:00:00Z", "Pacific/Auckland"), "2026-09-08", "UTC+13 rolls forward")
+    c.eq(day("2026-09-07T12:00:00.500Z"), "2026-09-07", "fractional seconds still parse")
+    c.eq(day("2026-09-08T00:30:00Z", "Not/AZone"), "2026-09-08", "an unknown zone falls back to UTC, not the device zone")
+
+    let start = EventDay.parse("2026-03-08", timezone: "America/Los_Angeles")!
+    c.eq(EventDay.string(EventDay.next(start)), "2026-03-09", "next adds one calendar day (UTC calendar, no DST)")
+    c.eq(EventDay.string(EventDay.next(EventDay.parse("2026-12-31", timezone: "UTC")!)),
+         "2027-01-01", "the day after New Year's Eve is +1")
+    c.eq(EventDay.duration(start: start, end: nil), "Single-day event", "no end date is one day")
+    c.eq(EventDay.duration(start: start, end: start), "Single-day event", "same day is one day")
+    c.eq(EventDay.duration(start: start, end: EventDay.next(start)), "2-day event",
+         "a range counts both ends")
+    c.eq(EventDay.duration(start: EventDay.next(start), end: start), "Single-day event",
+         "an end before the start never shows a negative length")
+
+    c.ok(EventDay.summary(start: "2026-11-01", end: "2026-11-03", timezone: "UTC")
+        .hasSuffix("· 3-day event"), "the summary names the length")
+    c.ok(!EventDay.summary(start: "2026-11-01", end: "2026-11-01", timezone: "UTC").contains("–"),
+         "a single-day event shows one date, not a range")
+    c.eq(EventDay.summary(start: "nonsense", end: nil, timezone: "UTC"), "nonsense",
+         "an unreadable value is shown as-is instead of crashing")
+    let east = EventDay.today(timezone: TimeZone(identifier: "Pacific/Kiritimati")!)
+    let west = EventDay.today(timezone: TimeZone(identifier: "Pacific/Niue")!)
+    c.ok(east >= west, "today is never earlier in a further-east timezone")
+}
+
 c.summary()

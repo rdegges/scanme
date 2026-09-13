@@ -120,7 +120,20 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
                 raise Retry(defer=2.0)  # ingest's commit hasn't landed; ARQ retries
             return existing.state  # done/refused, or freshly running elsewhere — don't re-run
 
-    # 2) Resolve the provider, fetch the image, and extract — all OUTSIDE a DB transaction
+    # 2) A cleanup may have detached this photo since the job was queued (spec STORE-2):
+    #    never fetch or extract a deliberately removed original, and never reattach it. This
+    #    runs before provider resolution so a stray delivery fails the same way with no AI.
+    async with _session() as db:
+        still_attached = (
+            await db.execute(select(Lead.image_object_key).where(Lead.id == lead_id))
+        ).scalar_one_or_none() == object_key
+    if not still_attached:
+        async with _session() as db:
+            job = await db.get(ExtractionJob, job_id)
+            if job is not None:
+                job.state, job.error, job.finished_at = "failed", "photo_detached", now()
+        return "failed"  # the lead keeps its review state; nothing is fetched or written back
+    # 3) Resolve the provider, fetch the image, and extract — all OUTSIDE a DB transaction
     #    (the vision call is multi-second) and all guarded so nothing leaves the job stuck
     #    in 'running'.
     try:
@@ -147,18 +160,6 @@ async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
             error=PROVIDER_UNAVAILABLE,
         )
         return "needs_review"
-    # A cleanup may have detached this photo since the job was queued (spec STORE-2): never
-    # fetch or extract a deliberately removed original, and never reattach it.
-    async with _session() as db:
-        still_attached = (
-            await db.execute(select(Lead.image_object_key).where(Lead.id == lead_id))
-        ).scalar_one_or_none() == object_key
-    if not still_attached:
-        async with _session() as db:
-            job = await db.get(ExtractionJob, job_id)
-            if job is not None:
-                job.state, job.error, job.finished_at = "failed", "photo_detached", now()
-        return "failed"  # the lead keeps its review state; nothing is fetched or written back
     try:
         image_bytes = await asyncio.to_thread(storage.get_object, object_key)
     except Exception as exc:  # noqa: BLE001 — transient/ordering; keep image for a retry

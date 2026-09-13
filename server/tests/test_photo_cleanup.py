@@ -365,9 +365,15 @@ async def test_worker_completes_from_durable_records_and_shows_failures(client, 
     assert done.actor_id is None and done.counts == {"deleted": 2}
 
 
-async def test_a_late_extraction_never_touches_a_detached_photo(client, monkeypatch):
+@pytest.mark.parametrize("provider", ["stub", ""])
+async def test_a_late_extraction_never_touches_a_detached_photo(client, monkeypatch, provider):
+    """With or without an AI provider configured: the fence runs before provider resolution, so
+    a stray delivery for a detached photo fails as photo_detached instead of routing the lead
+    back to review (the no-provider path would otherwise re-flag it)."""
+    from app.config import settings
     from app.worker import extract_vision
 
+    monkeypatch.setattr(settings, "extraction_provider", provider)
     o, ev, me = await _setup(client)
     key, lead = await _photo_lead(client, o, ev)
     await _finish(lead["id"])

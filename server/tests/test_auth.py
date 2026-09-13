@@ -137,3 +137,38 @@ async def test_refresh_after_user_deleted_401(client):
 
     r = await client.post("/v1/auth/refresh", json={"refresh_token": rep["refresh_token"]})
     assert r.status_code == 401
+
+
+async def _expire_refresh_tokens(at):
+    """Move every stored refresh token's expiry, as the owner role the tests use elsewhere."""
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    admin = create_async_engine(
+        os.environ["ADMIN_DATABASE_URL"],
+        poolclass=NullPool,
+        connect_args={"statement_cache_size": 0},
+    )
+    async with admin.begin() as conn:
+        await conn.execute(text("UPDATE refresh_token SET expires_at = :at"), {"at": at})
+    await admin.dispose()
+
+
+async def test_expired_refresh_token_is_rejected_at_its_exact_expiry(client, monkeypatch):
+    """An offline phone must be signed out at the expiry instant, not one second later."""
+    from datetime import timedelta
+
+    from app.core import security
+
+    tokens = await otp_login(client, "expired@example.com")
+    frozen = security.now() + timedelta(days=30)
+    await _expire_refresh_tokens(frozen)
+    monkeypatch.setattr(security, "now", lambda: frozen - timedelta(seconds=1))
+    live = await client.post("/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    assert live.status_code == 200, live.text
+    await _expire_refresh_tokens(frozen)  # no rotation happened; re-pin the same token
+    monkeypatch.setattr(security, "now", lambda: frozen)
+    r = await client.post("/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    assert r.status_code == 401
+    assert r.json()["detail"] == "invalid refresh token"

@@ -33,6 +33,11 @@ final class SyncService {
     private var editsInFlight: Set<UUID> = []
     // Per event: a pull whose response arrives after a newer pull started is dropped.
     private var pullGeneration: [UUID: Int] = [:]
+    /// Bumped by every local wipe. A poll or refresh captures it before its first await and
+    /// stops if it changed: a batch delete does not mark held records deleted, and `sealed`
+    /// is false again as soon as the next account signs in, so neither can tell a response
+    /// that outlived the sign-out from a live one.
+    private var sessionGeneration = 0
     /// Called when auth is fatally expired (a 401 the single token refresh couldn't fix). The app
     /// wires this to sign-out / re-auth. Leads are left `pending` so they drain after re-sign-in.
 
@@ -157,6 +162,7 @@ final class SyncService {
     func syncEdit(_ lead: LeadRecord) async {
         guard !sealed else { return }
         guard lead.pendingEditSync, let serverId = lead.serverLeadID else { return }
+        let generation = sessionGeneration
         guard !editsInFlight.contains(lead.clientUUID) else { return }
         editsInFlight.insert(lead.clientUUID)
         defer { editsInFlight.remove(lead.clientUUID) }
@@ -169,7 +175,7 @@ final class SyncService {
                 let updated = try await api.patchLead(
                     serverId, LeadPatch(before, needsReview: beforeNeedsReview, dirty: sent)
                 )
-                guard !sealed, !lead.isDeleted else { return }
+                guard isLive(lead, since: generation) else { return }
                 // Only fields still holding the value we sent become clean; one edited again while
                 // the request was in flight stays dirty and goes out in the next round.
                 let clean = LeadPatch.unchanged(
@@ -203,6 +209,7 @@ final class SyncService {
     /// pull changes nothing.
     func pullLeads(eventID: UUID) async {
         guard !sealed else { return }
+        let session = sessionGeneration
         let generation = (pullGeneration[eventID] ?? 0) + 1
         pullGeneration[eventID] = generation
         let response: LeadListResponse?
@@ -213,6 +220,7 @@ final class SyncService {
         } catch {
             response = nil
         }
+        guard session == sessionGeneration, !sealed else { return }  // a wipe happened meanwhile
         guard pullGeneration[eventID] == generation else { return }  // a newer pull supersedes this one
         let local = (try? context.fetch(
             FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
@@ -287,8 +295,12 @@ final class SyncService {
     /// Pull the latest server state for an already-synced lead and merge it into the local record
     /// (rep-edits-win: only fills empty fields). Lets the review screen show extracted fields on open.
     func refreshFromServer(_ record: LeadRecord) async {
-        guard let serverId = record.serverLeadID,
-              let lead = try? await api.lead(serverId) else { return }
+        guard !sealed, !record.isDeleted, let serverId = record.serverLeadID else { return }
+        let generation = sessionGeneration
+        guard let lead = try? await api.lead(serverId) else { return }
+        // The fetch may outlive a sign-out (and a different account's sign-in): never write a
+        // stale response into a wiped record or another account's store.
+        guard isLive(record, since: generation) else { return }
         mergeExtracted(lead, into: record)
         if let state = lead.extractionState { record.extractionState = ExtractionState(rawValue: state) }
         // I6: don't let a server snapshot un-clear a review flag the rep just cleared (and queued a
@@ -300,6 +312,7 @@ final class SyncService {
     private func send(_ record: LeadRecord) async {
         guard !sealed, !record.isDeleted else { return }
         guard record.status != .syncing else { return }  // I3: per-record re-entrancy guard
+        let generation = sessionGeneration
         record.status = .syncing
         try? context.save()
         do {
@@ -307,21 +320,21 @@ final class SyncService {
             //    the object key. Skipped on retry once the key is set.
             if record.imageObjectKey == nil, let path = record.imageLocalPath {
                 let presign = try await api.presignUpload(contentType: "image/jpeg", ext: "jpg")
-                guard !sealed, !record.isDeleted else { return }
+                guard isLive(record, since: generation) else { return }
                 guard let uploadURL = URL(string: presign.uploadUrl) else {
                     throw APIError(status: -1, message: "bad upload URL")
                 }
                 try await api.uploadImage(
                     to: uploadURL, fileURL: URL(fileURLWithPath: path), contentType: "image/jpeg"
                 )
-                guard !sealed, !record.isDeleted else { return }
+                guard isLive(record, since: generation) else { return }
                 record.imageObjectKey = presign.objectKey
                 try? context.save()
             }
 
             // 2) Ingest the lead (idempotent on clientUUID; carries the image object key).
             let out = try await api.ingestLead(eventId: record.eventID, lead: record.toLeadCreate())
-            guard !sealed, !record.isDeleted else { return }
+            guard isLive(record, since: generation) else { return }
             record.status = .synced
             record.serverLeadID = out.id
             // Who captured it, as the server recorded it, so "Mine" and delete rights are right at once.
@@ -377,11 +390,16 @@ final class SyncService {
     /// merged server lead and fold in the extracted fields (rep-edits-win). A `.failed` extraction is
     /// surfaced as review-required so the rep knows to enter the badge by hand (I5).
     private func pollAndMerge(_ record: LeadRecord, serverId: UUID, maxAttempts: Int) async {
+        let generation = sessionGeneration
         for attempt in 0..<maxAttempts {
+            // Each await can outlive a sign-out; a late response must not touch a wiped record.
+            guard isLive(record, since: generation) else { return }
             if let status = try? await api.extractionStatus(leadId: serverId),
                let state = status.extractionState, state != ExtractionState.pending.rawValue {
+                guard isLive(record, since: generation) else { return }
                 if state == ExtractionState.done.rawValue || state == ExtractionState.needsReview.rawValue {
                     guard let lead = try? await api.lead(serverId) else { return }  // retry later
+                    guard isLive(record, since: generation) else { return }
                     mergeExtracted(lead, into: record)
                 }
                 let resolved = ExtractionState(rawValue: state) ?? .done
@@ -402,6 +420,13 @@ final class SyncService {
     /// Fill the fields the rep left empty from the server's extraction. A field the rep edited
     /// here and has not synced is left alone (an emptied field stays empty), and a response older
     /// than the server state already applied is ignored.
+    /// True while a response started in `generation` may still be applied to `record`: no wipe
+    /// happened since, the store is not sealed, and the record was not explicitly deleted.
+    private func isLive(_ record: LeadRecord, since generation: Int) -> Bool {
+        generation == sessionGeneration && !sealed && !record.isDeleted
+    }
+
+    /// Callers check `isLive` first; this only applies the rep-edits-win and staleness rules.
     private func mergeExtracted(_ lead: LeadOut, into record: LeadRecord) {
         guard record.isCurrent(lead.updatedAt) else { return }
         record.hasCaptureImage = lead.hasCaptureImage ?? (lead.sourceType == "photo" || lead.extractionState != nil)
@@ -435,7 +460,7 @@ final class SyncService {
     @discardableResult
     func wipeLocalData() -> Bool {
         sealed = true
-        pullGeneration = pullGeneration.mapValues { $0 + 1 }  // in-flight pulls drop their responses
+        sessionGeneration += 1  // every in-flight send, edit, pull, poll, and refresh drops its response
         var ok = true
         do {
             try context.delete(model: LeadRecord.self)

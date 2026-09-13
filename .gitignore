@@ -38,9 +38,6 @@ secrets/
 server/docker/certs/*
 !server/docker/certs/.gitkeep
 
-# ---- Local session notes (never committed: internal/operational detail) ----
-RESUME.md
-
 # ---- Editors / tooling ----
 .idea/
 .vscode/

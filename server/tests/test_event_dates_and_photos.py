@@ -384,3 +384,54 @@ async def test_interrupted_cleanup_cannot_lose_a_new_attachment(client, monkeypa
     deleted = []
     monkeypatch.setattr(storage, "delete_object", lambda key: deleted.append(key))
     assert await sweep_capture_images({}) == 1 and deleted == [key]
+
+
+async def test_photo_capture_recovers_when_a_concurrent_primary_wins(client, monkeypatch):
+    """Force the interleaving the retry branch exists for: both captures clear the duplicate
+    pre-check before either row is committed, so one INSERT must lose and recover."""
+    import asyncio
+
+    from app.api import leads as leads_api
+
+    token, event = await setup(client)
+    real_lock = leads_api.lock_image
+    both_past_the_precheck = asyncio.Barrier(2)
+
+    async def synchronized(db, object_key):
+        # Fail fast instead of hanging if only one request ever reaches this point.
+        await asyncio.wait_for(both_past_the_precheck.wait(), timeout=20)
+        return await real_lock(db, object_key)
+
+    monkeypatch.setattr(leads_api, "lock_image", synchronized)
+    bodies = []
+    for _ in range(2):
+        key = (await client.post("/v1/uploads", json={}, headers=auth(token))).json()["object_key"]
+        bodies.append({
+            "client_uuid": str(uuid.uuid4()),
+            "captured_at": "2026-09-07T12:00:00Z",
+            "source_type": "photo",
+            "image_object_key": key,
+            "email": "ada@example.com",
+        })
+
+    async def send(body):
+        return await client.post(
+            f"/v1/events/{event['id']}/leads",
+            json=body,
+            headers={**auth(token), "Idempotency-Key": body["client_uuid"]},
+        )
+
+    responses = await asyncio.gather(*(send(body) for body in bodies))
+    assert [r.status_code for r in responses] == [201, 201], [r.text for r in responses]
+    leads = [r.json() for r in responses]
+    assert sorted(lead["dedup_state"] for lead in leads) == ["duplicate", "primary"]
+    assert {lead["client_uuid"] for lead in leads} == {body["client_uuid"] for body in bodies}
+    monkeypatch.setattr(storage, "get_object", lambda key: key.encode())
+    for lead, body in zip(leads, bodies, strict=True):
+        assert lead["has_capture_image"] is True
+        original = await client.get(f"/v1/leads/{lead['id']}/image", headers=auth(token))
+        assert original.content == body["image_object_key"].encode()
+    # The loser keeps a durable extraction job, so its photo is still read and reviewed.
+    for lead in leads:
+        poll = await client.get(f"/v1/leads/{lead['id']}/extraction", headers=auth(token))
+        assert poll.json()["job_state"] == "queued", poll.text

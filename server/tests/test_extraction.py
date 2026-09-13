@@ -408,3 +408,163 @@ async def test_no_provider_degrades_to_needs_review(client, monkeypatch):
     # image; the worker sweep re-queues the job once a key is added and extraction completes.
     # Purging here would silently destroy the only copy of the capture.
     assert deleted == []
+
+
+async def test_extraction_keeps_a_teammates_explicitly_cleared_email(client, monkeypatch):
+    """The email merge runs through its own validated path, so it needs its own clear test."""
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id, email="typo@exampl.com")
+    teammate = (await otp_login(client, "teammate@example.com"))["access_token"]
+    cleared = await client.patch(
+        f"/v1/leads/{lead_id}", json={"email": None}, headers=auth(teammate)
+    )
+    assert cleared.status_code == 200, cleared.text
+    await _run_worker(client, token, lead_id, key)
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    assert lead["email"] is None, "a badge email must not overwrite a deliberate clear"
+    assert lead["company"] == "Analytical Engines", "untouched fields still extract normally"
+
+
+async def test_unrelated_writeback_failure_retries_without_marking_a_duplicate(
+    client, monkeypatch
+):
+    """Only the event-email collision means 'duplicate'; any other write error is transient."""
+    from arq import Retry
+    from sqlalchemy.exc import IntegrityError
+
+    from app import worker
+
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    poll = (await client.get(f"/v1/leads/{lead_id}/extraction", headers=auth(token))).json()
+
+    real_apply = worker._apply_result
+    calls = {"n": 0}
+
+    async def flaky_apply(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise IntegrityError(
+                "UPDATE lead", {}, Exception('violates unique constraint "uq_lead_client_uuid"')
+            )
+        return await real_apply(*args, **kwargs)
+
+    monkeypatch.setattr(worker, "_apply_result", flaky_apply)
+    with pytest.raises(Retry):
+        await worker.extract_vision(
+            {}, job_id=poll["job_id"], lead_id=lead_id, object_key=key
+        )
+    stalled = (await client.get(f"/v1/leads/{lead_id}/extraction", headers=auth(token))).json()
+    assert stalled["job_state"] == "queued", "a failed write must stay re-runnable"
+    assert stalled["error"] == "writeback_failed: IntegrityError"
+
+    poll = await _run_worker(client, token, lead_id, key)
+    assert poll["job_state"] == "done" and poll["error"] is None
+    assert calls["n"] == 2
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    assert lead["dedup_state"] == "primary", "an unrelated write error is not a duplicate badge"
+    assert lead["email"] == "ada@analyticalengines.example"
+
+
+async def test_migration_0008_reads_existing_leads_as_unedited(client, monkeypatch):
+    """Leads captured before 0008 must merge as 'no human edits', not as NULL."""
+    import importlib
+    import os
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, _ = await _ingest_photo(client, token, event_id)
+    from tests.conftest import _TEST_DB
+
+    url = os.environ["ADMIN_DATABASE_URL"]
+    assert url.endswith("/" + _TEST_DB)  # DDL only against the suite's disposable database
+    engine = create_async_engine(url, poolclass=NullPool)
+    edits = importlib.import_module("migrations.versions.0008_lead_edited_fields")
+
+    def migrate(connection, action):
+        with Operations.context(MigrationContext.configure(connection)):
+            action()
+
+    try:
+        async with engine.connect() as conn:
+            transaction = await conn.begin()
+            try:
+                await conn.run_sync(lambda c: migrate(c, edits.downgrade))
+                await conn.run_sync(lambda c: migrate(c, edits.upgrade))
+                stored = (
+                    await conn.execute(
+                        text("SELECT edited_fields::text FROM lead WHERE id = :id"),
+                        {"id": lead_id},
+                    )
+                ).scalar_one()
+                assert stored == "[]"
+                nested = await conn.begin_nested()
+                with pytest.raises(IntegrityError):
+                    await conn.execute(text("UPDATE lead SET edited_fields = NULL"))
+                await nested.rollback()
+            finally:
+                await transaction.rollback()  # restores the original schema/data, even on failure
+    finally:
+        await engine.dispose()
+
+
+async def test_permanent_provider_error_fails_once_and_keeps_the_image(client, monkeypatch):
+    """A rejected request is not a retryable outage: burn no attempts, keep the photo."""
+    from app.core.extraction import ExtractionResult
+    from app.worker import extract_vision
+
+    _use_stub(monkeypatch)
+    deleted = _patch_storage(monkeypatch, b"canned badge")
+
+    class RejectingProvider:
+        def extract(self, image_bytes):
+            return ExtractionResult(error="BadRequestError", retryable=False)
+
+    monkeypatch.setattr("app.worker.get_extraction_provider", lambda: RejectingProvider())
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    poll = (await client.get(f"/v1/leads/{lead_id}/extraction", headers=auth(token))).json()
+    state = await extract_vision({}, job_id=poll["job_id"], lead_id=lead_id, object_key=key)
+    assert state == "failed"
+    poll = (await client.get(f"/v1/leads/{lead_id}/extraction", headers=auth(token))).json()
+    assert poll["job_state"] == "failed"
+    assert poll["attempts"] == 1, "a permanent rejection must not consume the retry budget"
+    assert poll["needs_review"] is True
+    assert poll["error"] == "BadRequestError"
+    assert deleted == []  # the original is the only copy of the capture
+
+
+async def test_provider_misconfiguration_never_records_its_own_message(client, monkeypatch):
+    """Keys and endpoints reach the job row through the error string; only the type may."""
+    from app.worker import extract_vision
+
+    _use_stub(monkeypatch)
+    deleted = _patch_storage(monkeypatch, b"canned badge")
+
+    def explode():
+        raise ValueError("ANTHROPIC_API_KEY=sk-secret-value is invalid")
+
+    monkeypatch.setattr("app.worker.get_extraction_provider", explode)
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    poll = (await client.get(f"/v1/leads/{lead_id}/extraction", headers=auth(token))).json()
+    assert await extract_vision({}, job_id=poll["job_id"], lead_id=lead_id, object_key=key) == (
+        "failed"
+    )
+    poll = (await client.get(f"/v1/leads/{lead_id}/extraction", headers=auth(token))).json()
+    assert poll["error"] == "provider_init_failed: ValueError"
+    assert "sk-secret-value" not in poll["error"]
+    assert poll["needs_review"] is True
+    assert deleted == []

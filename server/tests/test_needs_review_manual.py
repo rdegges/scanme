@@ -135,3 +135,66 @@ async def test_explicit_flag_in_same_request_wins_over_derived(client):
     lead = await _ingest(client, token, event_id, _lead_body(email=None))
     out = await _patch(client, token, lead["id"], email="ada@example.com", needs_review=True)
     assert out["needs_review"] is True
+
+
+async def _required_field(client, token, event_id, **over):
+    body = {"key": "interest", "label": "Interest", "field_type": "text", "required": True}
+    body.update(over)
+    r = await client.post(
+        f"/v1/events/{event_id}/custom-fields", json=body, headers=auth(token)
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def test_empty_choices_are_not_an_answer_but_zero_is(client):
+    """An empty list is an unanswered multi-select; 0 and False are real answers."""
+    token, event_id = await _setup(client)
+    choices = await _required_field(
+        client, token, event_id, key="topics", field_type="multi_select",
+        options=["Platform", "Pricing"],
+    )
+    count = await _required_field(client, token, event_id, key="seats", field_type="number")
+    answers = [
+        {"field_id": choices["id"], "key": "topics", "value": []},
+        {"field_id": count["id"], "key": "seats", "value": 0},
+    ]
+    lead = await _ingest(client, token, event_id, _lead_body(custom_values=answers))
+    assert lead["needs_review"] is True, "an empty multi-select is still unanswered"
+    # Clearing review with a required question still empty is not refused; the flag stays on.
+    kept = await client.patch(
+        f"/v1/leads/{lead['id']}",
+        json={"needs_review": False, "custom_values": answers},
+        headers=auth(token),
+    )
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["needs_review"] is True, "an empty multi-select keeps review open"
+    answers[0]["value"] = ["Platform"]
+    completed = await _patch(client, token, lead["id"], needs_review=False, custom_values=answers)
+    assert completed["needs_review"] is False, "zero is a complete answer for the number field"
+
+
+async def test_offline_capture_answering_every_required_question_is_complete(client):
+    token, event_id = await _setup(client)
+    field = await _required_field(client, token, event_id)
+    lead = await _ingest(
+        client,
+        token,
+        event_id,
+        _lead_body(
+            custom_values=[{"field_id": field["id"], "key": "interest", "value": "Platform"}]
+        ),
+    )
+    assert lead["needs_review"] is False
+
+
+async def test_whitespace_answer_does_not_complete_a_required_question(client):
+    token, event_id = await _setup(client)
+    field = await _required_field(client, token, event_id)
+    lead = await _ingest(
+        client,
+        token,
+        event_id,
+        _lead_body(custom_values=[{"field_id": field["id"], "key": "interest", "value": "   "}]),
+    )
+    assert lead["needs_review"] is True
