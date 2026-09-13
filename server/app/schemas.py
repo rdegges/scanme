@@ -93,10 +93,20 @@ class UserOut(ORMModel):
 
 
 class UserPatch(BaseModel):
-    """Owner/admin actions on a teammate. `role="owner"` transfers ownership (owner only)."""
+    """Owner/admin actions on a teammate. `role="owner"` transfers ownership (owner only);
+    `full_name` renames a non-owner teammate."""
 
     role: Literal["owner", "admin", "member"] | None = None
     disabled: bool | None = None
+    full_name: str | None = Field(default=None, max_length=200)
+
+
+class UserCreate(BaseModel):
+    """Pre-create a teammate (spec USER-1). Mints no credentials; the person still signs in."""
+
+    email: EmailStr
+    full_name: str | None = Field(default=None, max_length=200)
+    role: Literal["member", "admin"] = "member"
 
 
 class MeResponse(BaseModel):

@@ -33,6 +33,8 @@ ACTIONS = frozenset(
         "custom_field.created",
         "custom_field.restored",
         "custom_field.retired",
+        "user.created",
+        "user.renamed",
         "user.role_changed",
         "user.ownership_transferred",
         "user.deactivated",

@@ -12,14 +12,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import settings
 from app.core import auth, company, oidc, security
+from app.core import users as team
 from app.core import web_sessions as sessions
 from app.core.request_id import get_request_id
 from app.database import get_db
+from app.deps import CurrentUser
 from app.models import User
 from app.schemas import EmailStartRequest
 from app.web.views import ASSET_ROOT, clear_cookie, error_page, page, set_cookie
@@ -440,6 +443,165 @@ async def company_save(
             conflict=current,
         )
     return RedirectResponse(f"/admin/company?saved={saved.revision}", status_code=303)
+
+
+# --- Team (spec USER-1/USER-2) ------------------------------------------------------------- #
+
+
+def _sign_in_policy() -> dict:
+    domains = [d.strip() for d in settings.allowed_email_domains.split(",") if d.strip()]
+    methods = []
+    if settings.oidc_enabled:
+        methods.append("single sign-on")
+    if settings.email_otp_enabled:
+        methods.append("email code")
+    return {"domains": domains, "methods": methods}
+
+
+async def _team_page(
+    request: Request,
+    db: AsyncSession,
+    user: User,
+    *,
+    status_code: int = 200,
+    error: str | None = None,
+    saved: bool = False,
+    draft: dict | None = None,
+):
+    users = (await db.execute(select(User).order_by(User.created_at))).scalars().all()
+    return page(
+        request,
+        "team.html",
+        status_code=status_code,
+        user=user,
+        users=users,
+        csrf_token=sessions.csrf_token(session_secret(request)),
+        policy=_sign_in_policy(),
+        error=error,
+        saved=saved,
+        draft=draft or {"email": "", "full_name": "", "role": "member"},
+        display_name=team.display_name,
+    )
+
+
+@web.get("/team")
+async def team_page(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+    _, user = await sessions.current_session(db, session_secret(request))
+    return await _team_page(request, db, user, saved=request.query_params.get("saved") == "1")
+
+
+@web.post("/team")
+async def team_create(
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    _, user = await sessions.current_session(db, secret)
+    draft = {
+        "email": data.get("email", ""),
+        "full_name": data.get("full_name", ""),
+        "role": data.get("role", "member"),
+    }
+    try:
+        # The same validation AND normalization as sign-in, so the person's own first sign-in
+        # matches the pre-created row byte for byte.
+        email = str(EmailStartRequest(email=draft["email"]).email)
+    except ValidationError:
+        return await _team_page(
+            request, db, user, status_code=422, error="Enter a valid email address.", draft=draft
+        )
+    try:
+        await team.create_user(
+            db,
+            actor=CurrentUser(id=user.id, role=user.role),
+            email=email,
+            full_name=draft["full_name"] or None,
+            role=draft["role"],
+            request_id=request_id,
+        )
+    except team.UserError as exc:
+        message = {
+            "user_exists": "A teammate with this email already exists (see the list below).",
+            "this email domain is not permitted": (
+                "That email domain is not allowed by this deployment's sign-in policy."
+            ),
+        }.get(exc.detail, exc.detail)
+        return await _team_page(
+            request, db, user, status_code=exc.status_code, error=message, draft=draft
+        )
+    return RedirectResponse("/admin/team?saved=1", status_code=303)
+
+
+_TEAM_ACTIONS = {
+    "rename": "Rename",
+    "role": "Change role",
+    "remove": "Remove access",
+    "restore": "Restore access",
+    "transfer": "Transfer ownership",
+}
+
+
+@web.post("/team/{user_id}")
+async def team_action(
+    user_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    _, user = await sessions.current_session(db, secret)
+    action = data.get("action", "")
+    if action not in _TEAM_ACTIONS:
+        raise HTTPException(422)
+    target = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if target is None:
+        raise HTTPException(404)
+    # Refuse before offering a confirmation page for something the actor may not do.
+    refused = team.refusal(CurrentUser(id=user.id, role=user.role), target, action)
+    if refused is not None:
+        return await _team_page(
+            request, db, user, status_code=refused.status_code, error=refused.detail
+        )
+    # Destructive or irreversible actions confirm first, naming the teammate. The confirmation
+    # is itself a POST carrying confirm=1, so a GET can never perform them.
+    if action in ("remove", "transfer") and data.get("confirm") != "1":
+        return page(
+            request,
+            "team_confirm.html",
+            user=user,
+            target=target,
+            action=action,
+            action_label=_TEAM_ACTIONS[action],
+            csrf_token=sessions.csrf_token(secret),
+            display_name=team.display_name,
+        )
+    changes: dict = {}
+    if action == "rename":
+        changes["full_name"] = data.get("full_name", "")
+    elif action == "role":
+        changes["role"] = data.get("role", "")
+        if changes["role"] not in team.ASSIGNABLE_ROLES:
+            raise HTTPException(422)
+    elif action == "remove":
+        changes["disabled"] = True
+    elif action == "restore":
+        changes["disabled"] = False
+    elif action == "transfer":
+        changes["role"] = "owner"
+    try:
+        await team.update_user(
+            db,
+            actor=CurrentUser(id=user.id, role=user.role),
+            target_id=target.id,
+            request_id=request_id,
+            **changes,
+        )
+    except team.UserError as exc:
+        return await _team_page(request, db, user, status_code=exc.status_code, error=exc.detail)
+    return RedirectResponse("/admin/team?saved=1", status_code=303)
 
 
 @web.post("/auth/logout")

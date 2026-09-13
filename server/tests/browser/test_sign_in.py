@@ -205,3 +205,172 @@ async def test_conflict_render_warns_before_leaving(portal, browser_page):
     # Submitting the form (saving again) disarms it so the navigation is not blocked.
     await page.get_by_role("button", name="Save").click()
     await expect(page.get_by_role("status")).to_have_text("Saved. Revision 2.")
+
+
+@pytest.mark.parametrize("width", [1280, 375])
+async def test_team_page_add_and_remove_access(portal, browser_page, width):
+    """An owner adds a teammate and removes their access in a real browser; the removal
+    confirms first on a page that names the person."""
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    await otp_sign_in(page, portal, "owner@example.com")
+    await page.get_by_role("link", name="Team").first.click()
+    await expect(page.get_by_role("heading", name="Team", exact=True)).to_be_visible()
+    await page.get_by_label("Work email").fill("grace@example.com")
+    await page.get_by_label("Display name").fill("Grace Hopper")
+    await page.get_by_label("Role").select_option("admin")
+    await page.get_by_role("button", name="Add teammate").click()
+    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_text("Grace Hopper")).to_be_visible()
+    await page.screenshot(path=str(ARTIFACTS / f"team-{width}.png"), full_page=True)
+    await assert_no_horizontal_overflow(page)
+    await page.get_by_role("button", name="Remove access").click()
+    await expect(page.get_by_role("heading", name="Remove access?")).to_be_visible()
+    await expect(page.get_by_text("grace@example.com")).to_be_visible()
+    await page.screenshot(path=str(ARTIFACTS / f"team-remove-{width}.png"), full_page=True)
+    await page.get_by_role("button", name="Remove access").click()
+    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_text("Removed")).to_be_visible()
+    await expect(page.get_by_role("button", name="Restore access")).to_be_visible()
+
+
+@pytest.mark.parametrize(
+    "width,theme", [(1280, "light"), (375, "light"), (1280, "dark"), (375, "dark")]
+)
+async def test_team_table_layout_focus_order_and_long_content(
+    portal, browser_page, width, theme
+):
+    """Spec section 4 and scenario 20 for the Team page: the table survives a 375 px viewport
+    and long names/addresses, the page itself never scrolls sideways, the primary action stays
+    reachable, focus is visible and ordered, and both appearances are legible."""
+    from sqlalchemy import select
+
+    from app.core.security import now
+    from app.database import SessionLocal
+    from app.models import User
+
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    await page.emulate_media(color_scheme=theme)
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    await otp_sign_in(page, portal, "owner@example.com")
+
+    # A realistic team: an ordinary teammate, someone with a very long name and address, and
+    # someone whose access is already removed.
+    long_name = "Bartholomew Featherstonehaugh-Wolfeschlegelsteinhausenbergerdorff III"
+    long_email = "bartholomew.featherstonehaugh.wolfeschlegelstein@marketing.example.com"
+    async with SessionLocal() as db:
+        db.add_all(
+            [
+                User(email="rep@example.com", full_name="Rey Ortiz", role="member"),
+                User(email=long_email, full_name=long_name, role="admin"),
+                User(
+                    email="left@example.com",
+                    full_name="Sam Departed",
+                    role="member",
+                    disabled_at=now(),
+                ),
+            ]
+        )
+        await db.commit()
+        assert (await db.execute(select(User.id))).scalars().all()
+
+    await page.goto(portal + "/admin/team")
+    await expect(page.get_by_role("heading", name="Team", exact=True)).to_be_visible()
+
+    # Focus order: skip link, wordmark, the three navigation links, then the add form in
+    # source order. Nothing in the policy card or the table steals a stop before them.
+    expected_focus = [
+        page.get_by_role("link", name="Skip to content"),
+        page.get_by_role("link", name="scanme management home"),
+        page.get_by_role("link", name="Home", exact=True),
+        page.get_by_role("navigation").get_by_role("link", name="Company"),
+        page.get_by_role("navigation").get_by_role("link", name="Team"),
+        page.locator("#email"),
+        page.locator("#full_name"),
+        page.locator("#role"),
+        page.get_by_role("button", name="Add teammate"),
+    ]
+    for target in expected_focus:
+        await page.keyboard.press("Tab")
+        await expect(target).to_be_focused()
+    assert (
+        await page.get_by_role("button", name="Add teammate").evaluate(
+            "element => getComputedStyle(element).outlineStyle"
+        )
+        != "none"
+    )
+
+    await expect(page.get_by_text(long_name, exact=True)).to_be_visible()
+    await expect(page.get_by_text(long_email, exact=True)).to_be_visible()
+    await expect(page.get_by_text("Removed", exact=True)).to_be_visible()
+    await page.screenshot(path=str(ARTIFACTS / f"team-people-{width}-{theme}.png"), full_page=True)
+
+    # The page never scrolls sideways; a narrow table may scroll inside its own region only.
+    await assert_no_horizontal_overflow(page)
+    region = page.locator(".table-scroll")
+    assert await region.evaluate(
+        "element => element.scrollWidth <= element.parentElement.clientWidth + 1"
+        " || element.clientWidth < element.scrollWidth"
+    )
+    # The primary action and every row's controls stay inside the viewport (spec section 4).
+    for name in ("Add teammate", "Remove access", "Change role", "Rename"):
+        box = await page.get_by_role("button", name=name).first.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (
+            name,
+            box,
+        )
+
+    # The confirmation names the person, in both appearances and at both widths.
+    await page.get_by_role("button", name="Remove access").first.click()
+    await expect(page.get_by_role("heading", name="Remove access?")).to_be_visible()
+    await page.screenshot(
+        path=str(ARTIFACTS / f"team-confirm-{width}-{theme}.png"), full_page=True
+    )
+    await assert_no_horizontal_overflow(page)
+    await page.get_by_role("link", name="Cancel").click()
+    await expect(page.get_by_role("heading", name="Team", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [1280, 375])
+async def test_team_table_columns_are_wide_enough_to_read(portal, browser_page, width):
+    """Spec section 4 ( "A narrow table may scroll within its own region; the page
+    and primary actions must remain usable at 375 px width", scenario 20 "long names").
+
+    `.table-scroll` never scrolls, because `main { overflow-wrap: anywhere }` lets every cell
+    wrap between characters. The table therefore always "fits" and instead shreds: the Role and
+    Access columns render one or two characters per line, and a long address becomes a column of
+    single letters. A column must be at least as wide as the longest word it has to show, or the
+    region must scroll instead.
+    """
+    from app.database import SessionLocal
+    from app.models import User
+
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    await otp_sign_in(page, portal, "owner@example.com")
+    async with SessionLocal() as db:
+        db.add(User(email="rep@example.com", full_name="Rey Ortiz", role="member"))
+        await db.commit()
+    await page.goto(portal + "/admin/team")
+    await expect(page.get_by_role("heading", name="Team", exact=True)).to_be_visible()
+
+    if width < 640:
+        # Phones get one card per person: no header row, each cell labelled, nothing shredded.
+        assert not await page.locator(".data-table thead").is_visible()
+        labels = await page.locator(".data-table td[data-label]").evaluate_all(
+            "cells => cells.map(cell => getComputedStyle(cell, '::before').content)"
+        )
+        assert '"Name"' in labels and '"Role"' in labels and '"Access"' in labels
+        await assert_no_horizontal_overflow(page)
+        return
+    widths = await page.locator(".data-table thead th").evaluate_all(
+        "elements => elements.map(element => Math.round(element.getBoundingClientRect().width))"
+    )
+    region = page.locator(".table-scroll")
+    scrolls = await region.evaluate("element => element.scrollWidth > element.clientWidth")
+    # "Member" and "Active" are the widest words those two columns ever hold; 56 px is their
+    # rendered width at this page's .95rem table font.
+    assert scrolls or min(widths[1], widths[2]) >= 56, (widths, scrolls)
+    assert scrolls or widths[0] >= 120, (widths, scrolls)

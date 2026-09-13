@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Team{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<h1>Team</h1>
+<p class="intro">Everyone who can sign in to capture leads. Owners and admins manage the team here; members use the iPhone app.</p>
+{% if saved %}<p class="status" role="status">Saved.</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+<section class="card" aria-labelledby="policy-title">
+  <h2 id="policy-title" class="card-title">Sign-in policy</h2>
+  <p>
+    {% if policy.domains %}Anyone with an email at {{ policy.domains | join(", ") }} can sign in and becomes a member automatically.{% else %}Any email address can sign in and becomes a member automatically (no domain restriction is configured).{% endif %}
+    Adding a teammate below is a convenience: it sets their name and role ahead of their first sign-in. It does not send an invitation or make sign-in invite-only.
+  </p>
+  {# A portal with no sign-in method never starts (configuration_problems), so there is always at least one. #}
+  <p>Sign-in methods: {{ policy.methods | join(" and ") }}.</p>
+</section>
+
+<form class="card" action="/admin/team" method="post" aria-labelledby="add-title">
+  <h2 id="add-title" class="card-title">Add a teammate</h2>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="field">
+    <label for="email">Work email</label>
+    <input id="email" name="email" type="email" maxlength="320" required value="{{ draft.email }}">
+  </div>
+  <div class="field">
+    <label for="full_name">Display name <span class="field-help inline">optional</span></label>
+    <input id="full_name" name="full_name" type="text" maxlength="200" value="{{ draft.full_name }}">
+  </div>
+  <div class="field">
+    <label for="role">Role</label>
+    <select id="role" name="role">
+      <option value="member" {% if draft.role == "member" %}selected{% endif %}>Member — captures leads</option>
+      <option value="admin" {% if draft.role == "admin" %}selected{% endif %}>Admin — also manages events and the team</option>
+    </select>
+  </div>
+  <div class="actions"><button class="primary" type="submit">Add teammate</button></div>
+</form>
+
+<section class="card" aria-labelledby="people-title">
+  <h2 id="people-title" class="card-title">People</h2>
+  <div class="table-scroll">
+  <table class="data-table">
+    <thead><tr><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col">Actions</th></tr></thead>
+    <tbody>
+    {% for person in users %}
+    {% set is_me = person.id == user.id %}
+    {% set can_manage = not is_me and (person.role != "owner" or user.role == "owner") %}
+    <tr>
+      <td data-label="Name">
+        <span class="person-name">{{ display_name(person.full_name, person.email) }}</span>{% if is_me %} <span class="badge">You</span>{% endif %}
+        <span class="person-email">{{ person.email }}</span>
+      </td>
+      <td data-label="Role">{{ person.role | capitalize }}</td>
+      <td data-label="Access">{% if person.disabled_at %}<span class="access-removed">Removed</span>{% else %}Active{% endif %}</td>
+      <td data-label="Actions" class="row-actions">
+        {% if can_manage and person.role != "owner" %}
+        <form action="/admin/team/{{ person.id }}" method="post" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="action" value="rename">
+          <label class="visually-hidden" for="name-{{ person.id }}">New display name for {{ person.email }}</label>
+          <input id="name-{{ person.id }}" name="full_name" type="text" maxlength="200" value="{{ person.full_name or '' }}" placeholder="Display name">
+          <button class="secondary small" type="submit">Rename</button>
+        </form>
+        <form action="/admin/team/{{ person.id }}" method="post" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="action" value="role">
+          <label class="visually-hidden" for="role-{{ person.id }}">Role for {{ person.email }}</label>
+          <select id="role-{{ person.id }}" name="role">
+            <option value="member" {% if person.role == "member" %}selected{% endif %}>Member</option>
+            <option value="admin" {% if person.role == "admin" %}selected{% endif %}>Admin</option>
+          </select>
+          <button class="secondary small" type="submit">Change role</button>
+        </form>
+        <form action="/admin/team/{{ person.id }}" method="post" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          {% if person.disabled_at %}
+          <input type="hidden" name="action" value="restore">
+          <button class="secondary small" type="submit">Restore access</button>
+          {% else %}
+          <input type="hidden" name="action" value="remove">
+          <button class="danger small" type="submit">Remove access</button>
+          {% endif %}
+        </form>
+        {% if user.role == "owner" and not person.disabled_at %}
+        <form action="/admin/team/{{ person.id }}" method="post" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="action" value="transfer">
+          <button class="secondary small" type="submit">Transfer ownership</button>
+        </form>
+        {% endif %}
+        {% elif person.role == "owner" %}
+        <span class="field-help">The owner’s account is not managed here.</span>
+        {% else %}
+        <span class="field-help">Your own account.</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="field-help">Removing access signs the person out everywhere on their next request and keeps their captured leads attributed to them. It cannot erase files already downloaded to a disconnected device.</p>
+</section>
+{% endblock %}

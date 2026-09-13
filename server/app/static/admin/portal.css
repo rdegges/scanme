@@ -105,4 +105,49 @@ footer {
 .conflict .differs dd, .conflict .differs dt { font-weight: 650; color: var(--ink); }
 .conflict .differs dd::after { content: " — differs from your entry"; font-weight: 400; color: var(--muted); font-size: .85em; }
 .actions { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; margin-top: .5rem; }
-.button-link { display: inline-block; text-decoration: none; }
+.button-link { display: inline-flex; align-items: center; justify-content: center; min-height: 3rem; padding: .75rem 1rem; border-radius: .5rem; border: 1px solid var(--accent); font-weight: 650; text-decoration: none; box-sizing: border-box; }
+.button-link.small { min-height: 2.5rem; padding: .45rem .8rem; font-size: .875rem; }
+
+/* --- Team page --- */
+.card-title { font-size: 1.15rem; margin: 0 0 .75rem; }
+.card + .card, .card + form.card, form.card + .card { margin-top: 1.25rem; }
+select { font: inherit; padding: .55rem .7rem; border-radius: .6rem; border: 1px solid var(--border); background: var(--background); color: var(--ink); max-width: 100%; }
+.field select { width: 100%; }
+.field-help.inline { display: inline; margin-left: .35rem; }
+.table-scroll { overflow-x: auto; }
+.data-table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+.data-table th, .data-table td { text-align: left; vertical-align: top; padding: .65rem .5rem; border-bottom: 1px solid var(--border); }
+.data-table th { color: var(--muted); font-weight: 650; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
+.person-name { font-weight: 650; }
+.person-email { display: block; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.access-removed { color: var(--muted); font-weight: 650; }
+.row-actions { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
+.inline-form { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+.inline-form button, .inline-form .button-link { width: auto; flex: 0 0 auto; }
+.inline-form input[type="text"] { flex: 1 1 8rem; min-width: 0; font: inherit; padding: .45rem .6rem; border-radius: .5rem; border: 1px solid var(--border); background: var(--background); color: var(--ink); }
+button.small { padding: .45rem .8rem; font-size: .875rem; }
+button.danger { background: transparent; color: var(--error, #b42318); border: 1px solid currentColor; }
+button.danger:hover { background: rgba(180, 35, 24, .08); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.data-table th:nth-child(2), .data-table td:nth-child(2),
+.data-table th:nth-child(3), .data-table td:nth-child(3) { white-space: nowrap; }
+.data-table td:first-child { min-width: 12rem; overflow-wrap: anywhere; }
+/* Phones: one card per person instead of a squeezed grid. */
+@media (max-width: 40rem) {
+  .data-table thead { display: none; }
+  .data-table, .data-table tbody, .data-table tr, .data-table td { display: block; width: 100%; box-sizing: border-box; }
+  .data-table tr { padding: .75rem 0; border-bottom: 1px solid var(--border); }
+  .data-table td { border: 0; padding: .25rem 0; min-width: 0; white-space: normal; }
+  .data-table td::before { content: attr(data-label); display: block; color: var(--muted); font-size: .75rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; margin-bottom: .1rem; }
+  .data-table td.row-actions { min-width: 0; padding-top: .5rem; }
+  .data-table td.row-actions::before { content: none; }
+}
+
+/* Table pages need more room than a form; the masthead and footer stay put. */
+main.wide { max-width: 64rem; }
+.data-table th, .data-table td { overflow-wrap: normal; }
+.data-table .person-email { overflow-wrap: anywhere; }
+@media (min-width: 40rem) {
+  /* Wide enough that Role/Access never wrap mid-word; narrower viewports scroll the region. */
+  .data-table { min-width: 40rem; }
+}

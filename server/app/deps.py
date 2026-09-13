@@ -34,6 +34,9 @@ async def get_current_user(
         if claims.get("type") != "access":
             raise ValueError("wrong token type")
         sub = uuid.UUID(claims["sub"])
+        generation = claims.get("gen", 0)  # a pre-migration token has no claim: 0
+        if isinstance(generation, bool) or not isinstance(generation, int):
+            raise ValueError("gen claim must be an integer")
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or expired token") from exc
 
@@ -42,6 +45,10 @@ async def get_current_user(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "user no longer exists")
     if user.disabled_at is not None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, ACCOUNT_DISABLED)
+    if generation != user.auth_generation:
+        # Minted before a deactivation or account-wide logout; restoring access does not
+        # revive it (spec USER-2). The client signs in again.
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or expired token")
     return CurrentUser(id=user.id, role=user.role)
 
 

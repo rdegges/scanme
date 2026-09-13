@@ -73,6 +73,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(16), default="member", nullable=False)
     # Set when an admin deactivates the account (offboarding). Every request re-reads it.
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Bumped by deactivation and account-wide logout; access tokens carry the value they were
+    # minted with and are refused when it no longer matches (a legacy token means 0).
+    auth_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = _created()
 
 

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}{{ action_label }}{% endblock %}
+{% block content %}
+<h1>{{ action_label }}?</h1>
+<section class="card" aria-labelledby="confirm-title">
+  <h2 id="confirm-title" class="card-title">{{ display_name(target.full_name, target.email) }} <span class="person-email">{{ target.email }}</span></h2>
+  {% if action == "remove" %}
+  <p>They are signed out everywhere on their next request and can no longer sign in. Their captured leads stay attributed to them. You can restore access later; they will need to sign in again.</p>
+  <p>Files already downloaded to a disconnected device cannot be erased by this action.</p>
+  {% else %}
+  <p>They become the owner and you become an admin. There is exactly one owner; only the new owner can transfer ownership again.</p>
+  {% endif %}
+  <form action="/admin/team/{{ target.id }}" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="action" value="{{ action }}">
+    <input type="hidden" name="confirm" value="1">
+    <button class="{% if action == 'remove' %}danger{% else %}primary{% endif %}" type="submit">{{ action_label }}</button>
+    <a class="secondary button-link" href="/admin/team">Cancel</a>
+  </form>
+</section>
+{% endblock %}

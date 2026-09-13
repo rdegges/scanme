@@ -37,14 +37,17 @@ def hash_token(token: str) -> str:
 
 
 # --- access JWT ---
-def mint_access_token(user_id: uuid.UUID) -> tuple[str, int]:
-    """The token carries identity only. Role and enabled/disabled state are read from the
-    user row on every request, so a change takes effect immediately."""
+def mint_access_token(user_id: uuid.UUID, generation: int = 0) -> tuple[str, int]:
+    """The token carries identity and the account's auth generation, nothing else. Role and
+    enabled/disabled state are read from the user row on every request, so a change takes
+    effect immediately; the generation lets a deactivation or account-wide logout refuse
+    tokens minted earlier even after the account is restored."""
     issued = now()
     expires = issued + timedelta(seconds=settings.access_token_ttl_seconds)
     payload = {
         "sub": str(user_id),
         "type": "access",
+        "gen": generation,
         "iat": int(issued.timestamp()),
         "exp": int(expires.timestamp()),
     }

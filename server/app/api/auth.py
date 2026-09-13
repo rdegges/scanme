@@ -101,12 +101,16 @@ async def issue_tokens(db: AsyncSession, user: User, device_id: str | None) -> T
     """Every sign-in method ends here, so this is where a deactivated account is refused. The
     row is re-read under lock so token issuance cannot race an admin's deactivation (which
     revokes refresh tokens in its own transaction)."""
-    disabled_at = (
-        await db.execute(select(User.disabled_at).where(User.id == user.id).with_for_update())
-    ).scalar_one()
+    disabled_at, generation = (
+        await db.execute(
+            select(User.disabled_at, User.auth_generation)
+            .where(User.id == user.id)
+            .with_for_update()
+        )
+    ).one()
     if disabled_at is not None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, ACCOUNT_DISABLED)
-    access, expires_in = security.mint_access_token(user.id)
+    access, expires_in = security.mint_access_token(user.id, generation)
     raw_refresh = security.generate_refresh_token()
     db.add(
         RefreshToken(
@@ -155,21 +159,38 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db, scope
     if row is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid refresh token")
 
-    user = (await db.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
+    # Serialize against offboarding and account-wide logout on the user row, then re-read the
+    # refresh token: a revocation that committed while we waited for the lock must win, and
+    # an ORM object loaded before it is not evidence (spec USER-2).
+    user = (
+        await db.execute(
+            select(User)
+            .where(User.id == row.user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
     # A user deleted or deactivated out-of-band must lose access immediately, not keep it
     # for the access-token lifetime.
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "user no longer exists")
     if user.disabled_at is not None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, ACCOUNT_DISABLED)
-    if row.revoked_at is not None or row.expires_at <= now:
+    row = (
+        await db.execute(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if row is None or row.revoked_at is not None or row.expires_at <= now:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid refresh token")
 
     # v1 uses stable, revocable, expiring refresh tokens (no per-use rotation). This meets
     # the offline-flush requirement (concurrent refresh never mutually invalidates) WITHOUT
     # the fan-out of re-minting a fresh 60-day token on every grace-window replay. Single-use
     # rotation with reuse-detection + family revocation is a tracked hardening item.
-    access, expires_in = security.mint_access_token(user.id)
+    access, expires_in = security.mint_access_token(user.id, user.auth_generation)
     return TokenResponse(
         access_token=access, refresh_token=body.refresh_token, expires_in=expires_in
     )
@@ -184,8 +205,17 @@ async def logout(
     now = security.now()
     if body.all_devices:
         # Same user lock as browser issuance and offboarding. A login cannot commit
-        # an unrevoked session in the middle of account-wide logout.
-        await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+        # an unrevoked session in the middle of account-wide logout. Bumping the generation
+        # also ends every access token already out there, not just the refresh tokens.
+        account = (
+            await db.execute(
+                select(User)
+                .where(User.id == user.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one()
+        account.auth_generation += 1
         await db.execute(
             update(WebSession)
             .where(WebSession.user_id == user.id, WebSession.revoked_at.is_(None))

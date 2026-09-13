@@ -16,10 +16,11 @@
     <nav class="portal-nav" aria-label="Management">
       <a href="/admin/"{% if request.url.path == "/admin/" %} aria-current="page"{% endif %}>Home</a>
       <a href="/admin/company"{% if request.url.path == "/admin/company" %} aria-current="page"{% endif %}>Company</a>
+      <a href="/admin/team"{% if request.url.path.startswith("/admin/team") %} aria-current="page"{% endif %}>Team</a>
     </nav>
     {% endif %}
   </header>
-  <main id="main" tabindex="-1">
+  <main id="main" tabindex="-1" class="{% block main_class %}{% endblock %}">
     <div class="company-label">{{ company_name }}</div>
     {% block content %}{% endblock %}
   </main>
