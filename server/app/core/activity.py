@@ -27,6 +27,7 @@ from app.models import AdminActivity
 
 ACTIONS = frozenset(
     {
+        "company.updated",
         "event.created",
         "event.updated",
         "custom_field.created",
@@ -42,7 +43,7 @@ ACTIONS = frozenset(
         "export.json_generated",
     }
 )
-TARGET_TYPES = frozenset({"event", "custom_field", "user", "lead"})
+TARGET_TYPES = frozenset({"company", "event", "custom_field", "user", "lead"})
 # `failed`/`rejected` are reserved for durable multi-step operations (photo cleanup) whose
 # failure is itself committed state; a rejected request rolls its row back with the request.
 OUTCOMES = frozenset({"succeeded", "failed", "rejected"})

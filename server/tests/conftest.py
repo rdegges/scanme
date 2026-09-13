@@ -81,7 +81,7 @@ def setup_database():
 _TABLES = (
     "lead_custom_value, lead, event_custom_field, event, "
     "idempotency_key, extraction_job, capture_image, refresh_token, auth_request, "
-    "web_session, web_auth_transaction, admin_activity, app_user"
+    "web_session, web_auth_transaction, admin_activity, company_settings, app_user"
 )
 
 

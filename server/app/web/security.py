@@ -6,7 +6,9 @@ from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
+from app.core import company
 from app.core.web_sessions import configuration_problems
+from app.database import SessionLocal
 from app.web.views import error_page
 
 
@@ -42,10 +44,23 @@ class ApiOnlyCORS:
             await self.cors(scope, receive, send)
 
 
+async def _attach_company(request: Request) -> None:
+    """Resolve the effective company for every portal page, including error pages for paths no
+    route matches, so a saved name (or a deliberately cleared privacy link) is never replaced by
+    the environment fallback. Best effort: templates fall back if the database is unreachable."""
+    try:
+        async with SessionLocal() as db:
+            request.state.company = await company.effective(db)
+    except Exception:  # noqa: BLE001 — the page still renders, with environment values
+        logging.getLogger(__name__).warning("company settings unavailable for a portal page")
+
+
 async def browser_boundary(request: Request, call_next):
     path = request.url.path
     if not (path == "/admin" or path.startswith("/admin/")):
         return await call_next(request)
+    if not path.startswith("/admin/static/"):
+        await _attach_company(request)
     if not settings.admin_portal_enabled:
         response = error_page(request, 404)
     elif configuration_problems(settings):

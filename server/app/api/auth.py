@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core import auth as identity
-from app.core import oidc, security
+from app.core import company, oidc, security
 from app.database import get_db
 from app.deps import ACCOUNT_DISABLED, CurrentUser, get_current_user
 from app.models import RefreshToken, User, WebSession
@@ -28,7 +28,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @router.get("/config", response_model=AuthConfigResponse)
-async def auth_config() -> AuthConfigResponse:
+async def auth_config(db: AsyncSession = Depends(get_db, scope="function")) -> AuthConfigResponse:
     """Public: the sign-in methods this deployment offers, so the app renders its sign-in
     screen from server config instead of a baked-in build."""
     oidc_cfg = None
@@ -44,9 +44,10 @@ async def auth_config() -> AuthConfigResponse:
             redirect_uri=settings.oidc_redirect_uri,
             scopes=list(oidc.SCOPES),
         )
+    company_ = await company.effective(db)
     return AuthConfigResponse(
-        org_name=settings.organization_name,
-        privacy_policy_url=settings.privacy_policy_url or None,
+        org_name=company_.display_name,
+        privacy_policy_url=company_.privacy_policy_url,
         email_otp=settings.email_otp_enabled,
         dev_bypass=settings.dev_bypass_enabled,
         oidc=oidc_cfg,

@@ -5,6 +5,7 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from app.config import settings
+from app.core import company
 from app.core.web_sessions import SESSION_COOKIE, TRANSACTION_COOKIE
 
 ASSET_ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +13,10 @@ templates = Jinja2Templates(directory=ASSET_ROOT / "templates" / "admin")
 
 
 def page(request: Request, name: str, *, status_code: int = 200, **context):
-    privacy = settings.privacy_policy_url
+    # Set by the boundary middleware for every portal request (spec COMP-2); the environment
+    # fallback is reached only when that read failed because the database was unreachable.
+    current = getattr(request.state, "company", None) or company.fallback()
+    privacy = current.privacy_policy_url or ""
     # An environment fallback is still an untrusted link; do not emit javascript: URLs.
     try:
         valid_privacy = urlsplit(privacy).scheme == "https"
@@ -24,7 +28,12 @@ def page(request: Request, name: str, *, status_code: int = 200, **context):
         request=request,
         name=name,
         status_code=status_code,
-        context={"company_name": settings.organization_name, "privacy_url": privacy, **context},
+        context={
+            "company_name": current.display_name,
+            "privacy_url": privacy,
+            "support_email": current.support_email,
+            **context,
+        },
     )
 
 

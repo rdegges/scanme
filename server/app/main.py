@@ -6,7 +6,19 @@ from arq.connections import RedisSettings
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.api import admin_activity, auth, events, export, health, leads, me, stats, uploads, users
+from app.api import (
+    admin_activity,
+    auth,
+    company,
+    events,
+    export,
+    health,
+    leads,
+    me,
+    stats,
+    uploads,
+    users,
+)
 from app.config import settings
 from app.core.guardrails import check_production_runtime
 from app.core.request_id import HEADER as REQUEST_ID_HEADER
@@ -95,7 +107,7 @@ if settings.cors_origins:
 # /health is unversioned (infra); everything else is mounted under /v1.
 app.include_router(health.router)
 for r in (auth.router, me.router, users.router, events.router, leads.router, stats.router,
-          export.router, uploads.router, admin_activity.router):
+          export.router, uploads.router, admin_activity.router, company.router):
     app.include_router(r, prefix="/v1")
 
 app.mount("/admin", web)

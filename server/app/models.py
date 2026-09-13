@@ -153,6 +153,24 @@ class AdminActivity(Base):
     counts: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
 
 
+class CompanySettings(Base):
+    """The one company's editable details; id is always 1 (spec COMP-2)."""
+
+    __tablename__ = "company_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    display_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    privacy_policy_url: Mapped[str | None] = mapped_column(String(2048))
+    support_email: Mapped[str | None] = mapped_column(String(320))
+    default_timezone: Mapped[str] = mapped_column(String(64), nullable=False)
+    default_leaderboard_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[datetime] = _created()
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Domain (global to the deployment — one company)
 # --------------------------------------------------------------------------- #

@@ -432,3 +432,29 @@ class AdminActivityOut(ORMModel):
 class AdminActivityPage(BaseModel):
     items: list[AdminActivityOut]
     next_cursor: str | None
+
+
+# --- company settings (spec COMP-1/COMP-2) ---
+class CompanyOut(BaseModel):
+    display_name: str
+    privacy_policy_url: str | None
+    support_email: str | None
+    default_timezone: str
+    default_leaderboard_enabled: bool
+    revision: int  # 0 = environment/default fallback, nothing saved yet
+    updated_at: datetime | None
+
+
+class CompanyPatch(BaseModel):
+    """Only fields that are set change; an explicit null clears an optional field. Unknown
+    keys are refused, so a client that PATCHes back a whole `CompanyOut` (with `revision`,
+    `updated_at`) or misspells a field learns about it instead of getting a silent 200."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=0)
+    display_name: str | None = None
+    privacy_policy_url: str | None = None
+    support_email: str | None = None
+    default_timezone: str | None = None
+    default_leaderboard_enabled: bool | None = None

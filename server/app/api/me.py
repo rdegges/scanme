@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from app.core import company
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user
 from app.models import User
@@ -25,5 +25,5 @@ async def me(
         email=u.email,
         full_name=u.full_name,
         role=u.role,
-        org_name=settings.organization_name,
+        org_name=(await company.effective(db)).display_name,
     )
