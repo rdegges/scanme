@@ -93,7 +93,7 @@ services:
     ports:
       - "8000:8000"
     # `make dev` uses `up --wait`; without this the api counts as ready while migrations
-    # are still running. python:3.13-slim has no curl, so probe with the stdlib.
+    # are still running. The Python slim image has no curl, so probe with the stdlib.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 3s
