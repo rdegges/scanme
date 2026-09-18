@@ -1,5 +1,5 @@
 # Named stage so Dependabot (docker ecosystem) tracks the uv pin; it only parses FROM lines.
-FROM ghcr.io/astral-sh/uv:0.12.9 AS uv
+FROM ghcr.io/astral-sh/uv:0.12.15 AS uv
 FROM python:3.14-slim
 
 # uv-managed venv lives OUTSIDE /app so a bind-mount of the source (dev compose)
