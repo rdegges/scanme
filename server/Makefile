@@ -1,7 +1,7 @@
 # scanme — local dev shortcuts. Run from server/.
 # Quickstart:  make dev   (bring the whole stack up)  ->  make seed  ->  make ios
 .DEFAULT_GOAL := help
-.PHONY: help dev up down reset seed otp logs test test-web audit eval validate ios ps
+.PHONY: help dev up down reset seed otp logs test test-web docs-check audit eval validate ios ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -42,7 +42,10 @@ logs: ## Tail the api + worker logs
 
 test: ## Run ruff + pytest the way CI does (needs db+redis up)
 	docker compose up -d --wait db redis
-	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests eval/live_smoke.py && uv run pytest"
+	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests tools eval/live_smoke.py && uv run pytest"
+
+docs-check: ## Check local documentation links, images, and heading fragments (no external requests)
+	docker compose run --rm --no-deps -v "$(CURDIR)/..:/repo:ro" api uv run python -m tools.docs_links /repo
 
 test-web: ## Run the Playwright browser scenarios in Docker (Chromium image) against the scanme_test DB
 	docker compose up -d --wait db

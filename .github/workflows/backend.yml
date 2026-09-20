@@ -4,11 +4,15 @@ on:
   pull_request:
     paths:
       - "server/**"
+      - "README.md"
+      - "docs/**"
       - ".github/workflows/backend.yml"
   push:
     branches: [main]
     paths:
       - "server/**"
+      - "README.md"
+      - "docs/**"
       - ".github/workflows/backend.yml"
 
 permissions:
@@ -71,7 +75,23 @@ jobs:
             -c "CREATE ROLE scanme_app LOGIN PASSWORD 'scanme_app';"
 
       - name: Lint (ruff)
-        run: uv run ruff check app tests eval/live_smoke.py
+        run: uv run ruff check app tests tools eval/live_smoke.py
+
+      - name: Documentation links
+        run: |
+          docker compose build api
+          make docs-check
+
+      - name: Documentation check rejects a missing repository mount
+        run: |
+          set +e
+          docs_output=$(docker compose run --rm --no-deps api uv run python -m tools.docs_links /repo 2>&1)
+          docs_status=$?
+          set -e
+          printf '%s\n' "$docs_output"
+          test "$docs_status" -eq 1
+          printf '%s\n' "$docs_output" | grep -F 'required file missing: /repo/README.md'
+          printf '%s\n' "$docs_output" | grep -F 'required file missing: /repo/docs/architecture.md'
 
       - name: Audit production dependencies
         run: |
