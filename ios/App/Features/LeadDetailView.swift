@@ -370,6 +370,7 @@ struct LeadDetailView: View {
             try CapturePersistence.update(lead, in: context) {
                 // Only the fields that changed are marked dirty, so the PATCH carries exactly them and a
                 // teammate's concurrent edits to other fields survive.
+                @MainActor
                 func set<T: Equatable>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
                     guard lead[keyPath: keyPath] != value else { return }
                     lead[keyPath: keyPath] = value
