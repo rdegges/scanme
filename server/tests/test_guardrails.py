@@ -173,9 +173,10 @@ async def test_dev_bypass_ignored_outside_development_and_test(client, monkeypat
 
 
 def _portal_default(monkeypatch, **over) -> Settings:
-    """Settings as a deployment that never mentions the portal would build them. conftest
-    forces ADMIN_PORTAL_ENABLED=false for the suite, so the real default needs it removed."""
+    """Settings as a deployment that never configures the portal would build them.
+    Ignore both the suite's enable flag and any local development URL override."""
     monkeypatch.delenv("ADMIN_PORTAL_ENABLED", raising=False)
+    monkeypatch.delenv("ADMIN_BASE_URL", raising=False)
     return Settings(_env_file=None, **over)
 
 
