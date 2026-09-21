@@ -9,7 +9,12 @@
     {% if lead.image_object_key %}<a class="secondary button-link" href="/admin/leads/{{ lead.id }}/photo">Download original photo</a>{% endif %}
   </span>
 </div>
-{% if saved %}<p class="status" role="status">Saved.</p>{% endif %}
+{% if saved %}
+<p class="status" role="status">Saved.{% if lead.needs_review and missing_required_fields %}
+  Still needs review. Answer the required questions:
+  {% for f in missing_required_fields %}<a href="#cf_{{ f.id }}">{{ f.label }}</a>{% if not loop.last %}, {% endif %}{% endfor %}.
+{% endif %}</p>
+{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if conflict %}
 <section class="conflict" role="alert" aria-labelledby="conflict-title">
@@ -57,7 +62,7 @@
   <div class="field">
     {% set current = answers.get(f.id) %}
     {% if f.field_type == "multi_select" %}
-    <fieldset class="checkbox-group" aria-describedby="cf-help-{{ f.id }}">
+    <fieldset id="cf_{{ f.id }}" class="checkbox-group" aria-describedby="cf-help-{{ f.id }}">
       <legend>{{ f.label }}{% if f.required %} <span class="required-mark" aria-label="required">*</span>{% endif %}</legend>
       {% for opt in (f.options or []) %}<label><input type="checkbox" name="cf_{{ f.id }}" value="{{ opt }}" {% if current and opt in current %}checked{% endif %}> {{ opt }}</label>{% endfor %}
     </fieldset>

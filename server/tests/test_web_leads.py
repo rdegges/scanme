@@ -304,24 +304,74 @@ async def test_review_stays_on_while_a_required_answer_is_missing(browser, clien
     lead = await _ingest(client, o, ev, email="ada@example.com", last_name="L", company="C")
     assert lead["needs_review"] is True
     page = await browser.get(f"/admin/leads/{lead['id']}")
-    r = await _post(browser, f"/admin/leads/{lead['id']}", page, **_form(lead, needs_review=""))
+    r = await _post(
+        browser, f"/admin/leads/{lead['id']}", page,
+        **_form(lead, needs_review="", notes="Follow up next week"),
+    )
     assert r.status_code == 303
     after = (await client.get(f"/v1/leads/{lead['id']}", headers=o)).json()
     assert after["needs_review"] is True  # cannot be cleared by erasure
+    assert after["notes"] == "Follow up next week"
+    saved = await browser.get(r.headers["location"])
+    assert "Still needs review." in saved.text
+    assert f'href="#cf_{f["id"]}">Budget</a>' in saved.text
+    # A normal detail visit must not pretend an earlier save just happened.
+    assert "Still needs review." not in (await browser.get(f"/admin/leads/{lead['id']}")).text
     r = await _post(
         browser,
         f"/admin/leads/{lead['id']}",
         page,
-        **_form(after, needs_review="", **{f"cf_{f['id']}": "12000"}),
+        **_form(after, needs_review="", **{f"cf_{f['id']}": "0"}),
     )
     assert r.status_code == 303, r.text
     after = (await client.get(f"/v1/leads/{lead['id']}", headers=o)).json()
     assert after["needs_review"] is False
-    assert after["custom_values"][0]["value"] == 12000
+    assert after["custom_values"][0]["value"] == 0  # zero is a real answer
+    saved = await browser.get(r.headers["location"])
+    assert 'role="status">Saved.</p>' in saved.text
+    assert "Still needs review." not in saved.text
     r = await _post(
         browser, f"/admin/leads/{lead['id']}", page, **_form(after, **{f"cf_{f['id']}": "lots"})
     )
     assert r.status_code == 422 and "Enter a number for Budget" in r.text
+
+
+async def test_review_explanation_only_links_missing_active_answers(browser, client):
+    o, ev = await _setup(browser, client)
+    fields = {}
+    for key, body in (
+        ("budget", {"field_type": "number"}),
+        ("partner", {"field_type": "boolean"}),
+        ("stack", {"field_type": "multi_select", "options": ["Python", "Go"]}),
+        ("legacy", {"field_type": "text"}),
+    ):
+        created = await client.post(
+            f"/v1/events/{ev}/custom-fields",
+            json={"key": key, "label": key.title(), "required": True, **body},
+            headers=o,
+        )
+        assert created.status_code == 201
+        fields[key] = created.json()["id"]
+    lead = await _ingest(client, o, ev, email="ada@example.com", last_name="L", company="C")
+    retired = await client.delete(
+        f"/v1/events/{ev}/custom-fields/{fields['legacy']}", headers=o
+    )
+    assert retired.status_code == 204
+    page = await browser.get(f"/admin/leads/{lead['id']}")
+    saved = await _post(
+        browser, f"/admin/leads/{lead['id']}", page,
+        **_form(lead, needs_review="", **{
+            f"cf_{fields['budget']}": "0",
+            f"cf_{fields['partner']}": "no",
+        }),
+    )
+    assert saved.status_code == 303
+    page = await browser.get(saved.headers["location"])
+    status = page.text.split('role="status">')[1].split("</p>")[0]
+    assert "Still needs review." in status
+    assert f'href="#cf_{fields["stack"]}">Stack</a>' in status
+    assert f'<fieldset id="cf_{fields["stack"]}"' in page.text
+    assert all(label not in status for label in ("Budget", "Partner", "Legacy"))
 
 
 async def test_multi_select_and_boolean_answers_round_trip(browser, client):
