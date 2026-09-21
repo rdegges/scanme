@@ -221,6 +221,21 @@ async def test_the_events_list_and_settings_form_survive_200_percent_text(
     )
     await assert_no_horizontal_overflow(page)
 
+    if width == 375:
+        # A page can fit while the card hides part of its name in a scroll region.
+        # At 200% text, the desktop 12rem first-cell minimum used to become 384px.
+        cell = page.locator('.data-table td[data-label="Event"]').first
+        assert await cell.evaluate(
+            "element => {"
+            " const region = element.closest('.table-scroll');"
+            " const range = document.createRange();"
+            " range.selectNodeContents(element.querySelector('.person-name'));"
+            " const right = region.getBoundingClientRect().left + region.clientWidth;"
+            " return element.clientWidth <= region.clientWidth + 1"
+            " && [...range.getClientRects()].every(rect => rect.right <= right + 1);"
+            "}"
+        ), "the event name must fit inside its phone card at 200% text"
+
     await page.goto(portal + f"/admin/events/{event_id}/settings")
     await page.evaluate("document.documentElement.style.fontSize = '200%'")
     await expect(page.get_by_role("heading", name="Settings")).to_be_visible()
