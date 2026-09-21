@@ -68,7 +68,7 @@
   <div class="field">
     <label for="new-label">Question</label>
     <input id="new-label" name="label" type="text" maxlength="120" required value="{{ draft.label }}" aria-describedby="key-help">
-    <p id="key-help" class="field-help">The export column is derived from the question, e.g. “Budget (USD)” → <code>budget_usd</code>, and never changes afterwards.</p>
+    <p id="key-help" class="field-help">Each question has a stable answer key, e.g. “Budget (USD)” → <code>budget_usd</code>. Answers appear in Conference Notes in the Marketo CSV and under their keys in JSON, not as separate CSV columns.</p>
   </div>
   <div class="field">
     <label for="new-type">Answer type</label>

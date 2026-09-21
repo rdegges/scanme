@@ -67,6 +67,9 @@ async def test_list_create_and_overview(browser, client):
     )
     assert "2027-05-03 → 2027-05-05" in overview.text and "Moscone" in overview.text
     assert "Awaiting review" in overview.text
+    assert "Consent defaults" in overview.text
+    assert "not proof that an attendee saw a notice or gave consent" in overview.text
+    assert "what reps showed attendees" not in overview.text
     listed = await browser.get("/admin/events")
     assert f'href="/admin/events/{event_id}"' in listed.text and "RSAC-27" in listed.text
     api = (await client.get(f"/v1/events/{event_id}", headers=o)).json()
