@@ -38,6 +38,7 @@ from app.core import leads as corrections
 from app.core import photo_cleanup as cleanup
 from app.core import users as team
 from app.core import web_sessions as sessions
+from app.core.qualifiers import answered
 from app.core.request_id import get_request_id
 from app.database import get_db
 from app.deps import CurrentUser
@@ -1495,6 +1496,9 @@ async def _lead_page(
         values=shown,
         answers=shown_answers,
         active=active,
+        missing_required_fields=[
+            f for f in active if f.required and not answered(stored.get(f.id))
+        ],
         retired_answers=retired_answers,
         field_labels=_LEAD_FIELD_LABELS,
         fields_order=_LEAD_FIELDS,

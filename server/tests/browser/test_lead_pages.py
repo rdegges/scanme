@@ -129,6 +129,41 @@ async def _colleague_saves(portal_url: str, token: str, lead_id: str, company: s
 
 
 @pytest.mark.parametrize("width,theme", APPEARANCES)
+async def test_review_clear_explains_missing_answers_and_preserves_edits(
+    portal, browser_page, width, theme
+):
+    page = browser_page
+    await page.set_viewport_size({"width": width, "height": 900})
+    await page.emulate_media(color_scheme=theme)
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    await otp_sign_in(page, portal, "owner@example.com")
+    event_id, _ = await _seed(portal)
+    await page.goto(portal + f"/admin/events/{event_id}/leads")
+    await page.get_by_role("link", name="Grace Lead").click()
+    await page.get_by_label("Notes", exact=True).fill("Follow up next week")
+    await page.get_by_label("Needs review", exact=True).uncheck()
+    await page.get_by_role("button", name="Save", exact=True).click()
+    status = page.get_by_role("status")
+    await expect(status).to_contain_text("Saved. Still needs review.")
+    await expect(status.get_by_role("link", name="Seats")).to_be_visible()
+    await expect(page.get_by_label("Notes", exact=True)).to_have_value("Follow up next week")
+    await expect(page.get_by_label("Needs review", exact=True)).to_be_checked()
+    await status.get_by_role("link", name="Seats").click()
+    await expect(page.get_by_label("Seats")).to_be_in_viewport()
+    await page.screenshot(
+        path=str(ARTIFACTS / f"lead-review-retained-{width}-{theme}.png"), full_page=True
+    )
+    await assert_no_horizontal_overflow(page)
+    await page.get_by_label("Seats").fill("0")
+    await page.get_by_label("Needs review", exact=True).uncheck()
+    await page.get_by_role("button", name="Save", exact=True).click()
+    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_label("Needs review", exact=True)).not_to_be_checked()
+    await expect(page.get_by_label("Seats")).to_have_value("0")
+    await expect(page.get_by_label("Notes", exact=True)).to_have_value("Follow up next week")
+
+
+@pytest.mark.parametrize("width,theme", APPEARANCES)
 async def test_the_lead_detail_holds_every_question_type_and_a_retired_answer(
     portal, browser_page, width, theme
 ):
