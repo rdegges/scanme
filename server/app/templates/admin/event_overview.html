@@ -45,7 +45,7 @@
   <p><a href="/admin/events/{{ event.id }}/questions">Edit questions</a></p>
 </section>
 <section class="card" aria-labelledby="consent-title">
-  <h2 id="consent-title" class="card-title">Consent</h2>
-  <p>Basis: <strong>{{ event.consent_basis | replace("_", " ") }}</strong> · Notice version: <strong>{{ event.notice_version }}</strong>. Read-only: these describe what reps showed attendees at capture time.</p>
+  <h2 id="consent-title" class="card-title">Consent defaults</h2>
+  <p>Basis: <strong>{{ event.consent_basis | replace("_", " ") }}</strong> · Notice version: <strong>{{ event.notice_version }}</strong>. These are read-only event defaults, not proof that an attendee saw a notice or gave consent.</p>
 </section>
 {% endblock %}

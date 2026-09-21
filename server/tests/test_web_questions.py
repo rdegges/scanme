@@ -25,6 +25,8 @@ async def test_add_edit_move_retire_restore(browser, client):
     page = await browser.get(f"/admin/events/{ev}/questions")
     assert page.status_code == 200 and "No custom questions yet" in page.text
     assert "Not a live iPhone" in page.text
+    assert "answer key" in page.text and "Conference Notes" in page.text and "JSON" in page.text
+    assert "export column" not in page.text
     # Add two questions; keys follow the iOS slug convention.
     r = await _post(
         browser,
