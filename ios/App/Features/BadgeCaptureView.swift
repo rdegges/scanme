@@ -553,7 +553,8 @@ private struct RecentCaptureChip: View {
 
 /// Four rounded corner brackets (a classic scan reticle), drawn as one stroked path.
 private struct ReticleShape: Shape {
-    func path(in rect: CGRect) -> Path {
+    // Pure geometry: Shape can request a path outside the UI's main actor.
+    nonisolated func path(in rect: CGRect) -> Path {
         var p = Path()
         let c = min(rect.width, rect.height) * 0.22   // corner arm length
         let r: CGFloat = 14                            // corner radius
