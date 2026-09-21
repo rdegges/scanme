@@ -27,6 +27,7 @@ browser = [
     "playwright>=1.62.0",
 ]
 dev = [
+    "markdown-it-py>=4,<5",
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
     "ruff>=0.9",
