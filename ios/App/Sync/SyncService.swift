@@ -215,6 +215,11 @@ final class SyncService {
         let session = sessionGeneration
         let generation = (pullGeneration[eventID] ?? 0) + 1
         pullGeneration[eventID] = generation
+        // Only leads the server already knew when the request left can be proven deleted by its
+        // answer. A capture whose ingest lands while the pull is in flight is absent from it.
+        let knownToServer = Set(((try? context.fetch(
+            FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
+        )) ?? []).filter { $0.serverLeadID != nil }.map(\.clientUUID))
         let response: LeadListResponse?
         do {
             response = try await api.listLeads(eventId: eventID)
@@ -245,6 +250,7 @@ final class SyncService {
             case .create(let lead):
                 context.insert(LeadRecord.from(lead))
             case .remove(let clientUUID):
+                guard knownToServer.contains(clientUUID) else { continue }
                 if let record = byClient[clientUUID] {
                     if let path = record.imageLocalPath { imagesToDelete.append(path) }
                     context.delete(record)
