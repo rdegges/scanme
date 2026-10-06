@@ -314,7 +314,8 @@ async def sweep_stuck_jobs(ctx: dict) -> int:
 
     `started_at` doubles as "last touched" for queued jobs: the sweep stamps it on re-enqueue
     so the same job is not re-enqueued on every run while it waits for a worker. Bounded per
-    run; returns how many were handed to the queue."""
+    run; returns how many were handed to the queue (jobs cut off on their last attempt are
+    failed and logged, not counted)."""
     cutoff = now() - timedelta(seconds=settings.extraction_stale_running_seconds)
     cut_off = and_(
         ExtractionJob.state == "running",
@@ -516,5 +517,7 @@ class WorkerSettings:
     # finished job under its stable id (see arq_job_id).
     keep_result = 0
     # Bound a single attempt so a hung vision call can't hold a job 'running' forever; a job
-    # exceeding this is picked up again once it passes the stale-running threshold (B2).
+    # exceeding this is picked up again once it passes the stale-running threshold if it has
+    # attempts left; if it was cut off on its last attempt, the sweep fails it and sends the
+    # lead to review (B2).
     job_timeout = settings.extraction_job_timeout_seconds
