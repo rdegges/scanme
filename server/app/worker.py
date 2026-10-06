@@ -308,10 +308,51 @@ async def sweep_stuck_jobs(ctx: dict) -> int:
     can finally be read, and the attempts spent on that configuration problem are reset. Jobs
     that exhausted their real attempts stay failed.
 
+    A job stale in 'running' with no attempts left had its last attempt cut off before it
+    could finalize itself, so nothing else ever will: the sweep fails it here and sends the
+    lead to review with its photo kept, the same end state as a last attempt that failed.
+
     `started_at` doubles as "last touched" for queued jobs: the sweep stamps it on re-enqueue
     so the same job is not re-enqueued on every run while it waits for a worker. Bounded per
     run; returns how many were handed to the queue."""
     cutoff = now() - timedelta(seconds=settings.extraction_stale_running_seconds)
+    cut_off = and_(
+        ExtractionJob.state == "running",
+        ExtractionJob.started_at < cutoff,
+        ExtractionJob.attempts >= settings.extraction_max_tries,
+    )
+    async with _session() as db:
+        # The conditional UPDATE is the same exclusive transition as the claim, so a stray
+        # delivery that re-claims the job first wins and this skips it.
+        lead_ids = (
+            (
+                await db.execute(
+                    update(ExtractionJob)
+                    .where(
+                        cut_off,
+                        ExtractionJob.id.in_(
+                            select(ExtractionJob.id)
+                            .where(cut_off)
+                            .order_by(ExtractionJob.created_at)
+                            .limit(settings.extraction_sweep_batch_size)
+                        ),
+                    )
+                    .values(state="failed", error="attempt_cut_off", finished_at=now())
+                    .returning(ExtractionJob.lead_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for lead_id in lead_ids:
+            lead = await db.get(Lead, lead_id, with_for_update=True)
+            if lead is not None:
+                lead.extraction_state, lead.needs_review = "failed", True
+                await touch(db, lead)
+    if lead_ids:
+        logger.warning(
+            "sweep: %d job(s) cut off on their last attempt; sent to review", len(lead_ids)
+        )
     try:
         provider_ready = get_extraction_provider() is not None
     except Exception as exc:  # noqa: BLE001 — a bad EXTRACTION_PROVIDER must not stop cases 1-2
