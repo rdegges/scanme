@@ -144,8 +144,9 @@ struct LeadListView: View {
                 Text("\(visible.count) of \(leads.count)")
             }
             // This event's numbers, from the rows themselves (the sync service counts every event).
-            let queued = leads.filter { $0.status == .pending || $0.status == .syncing }.count
-            let failed = leads.filter { $0.status == .failed || (!$0.dirtyFields.isEmpty && !$0.pendingEditSync) }.count
+            let shown = leads.map(\.syncDisplay)
+            let queued = shown.filter { $0 == .queued || $0 == .syncing }.count
+            let failed = shown.filter { $0 == .failed }.count
             if queued > 0 {
                 if !dynamicTypeSize.isAccessibilitySize { Text("·") }
                 Text("\(queued) queued")
@@ -222,7 +223,8 @@ private extension LeadRecord {
 
 /// One captured lead. Name falls back from full name → email → a generic placeholder so a
 /// barely-filled record still reads cleanly. The trailing chip mirrors the record's live
-/// `SyncStatus`; a failed sync also shows its last error as a footnote.
+/// `SyncDisplay`; a failed sync also shows its last error as a footnote, and a failure that will
+/// be retried shows a calm note instead.
 private struct LeadRow: View {
     let lead: LeadRecord
     let me: UUID?
@@ -279,14 +281,25 @@ private struct LeadRow: View {
                     }
                 }
                 Spacer(minLength: Theme.Spacing.sm)
-                SyncStatusChip(status: lead.status)
+                SyncStatusChip(status: lead.syncDisplay)
             }
 
             if let error = lead.lastError, !error.isEmpty {
-                Text(error)
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Palette.error)
-                    .lineLimit(2)
+                // A failed lead's error and the sign-in prompt both need the rep to act.
+                if lead.lastErrorNeedsRep {
+                    Text(error)
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.Palette.error)
+                        .lineLimit(2)
+                } else {
+                    // The last send failed but is retried (or is being sent now): the lead is safe
+                    // on this phone, so say that instead of showing the error in red.
+                    Text("Saved on this phone. Syncs automatically.")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("lead.queuedNote")
+                }
             }
         }
         .padding(.vertical, Theme.Spacing.xs)

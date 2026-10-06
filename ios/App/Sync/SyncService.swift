@@ -60,21 +60,18 @@ final class SyncService {
     // crash on older iOS runtimes when released outside a Swift task (swiftlang/swift#88036).
     nonisolated deinit { }
 
-    /// Queued: waiting or in flight. Failed: an ingest the server rejected or a stalled edit (a
-    /// synced lead whose changed fields the server refused). The two never overlap.
+    /// Queued: waiting, in flight, or failed but still retried. Failed: what needs the rep (a
+    /// rejected ingest, a spent retry budget, or a stalled edit). `SyncDisplay` decides; the two
+    /// never overlap.
     func refreshPendingCount() {
         let synced = SyncStatus.synced.rawValue
-        let failed = SyncStatus.failed.rawValue
-        pendingCount = (try? context.fetchCount(FetchDescriptor<LeadRecord>(
-            predicate: #Predicate { $0.statusRaw != synced && $0.statusRaw != failed }
-        ))) ?? 0
-        let failedIngests = (try? context.fetchCount(FetchDescriptor<LeadRecord>(
-            predicate: #Predicate { $0.statusRaw == failed }
-        ))) ?? 0
-        let stalledEdits = (try? context.fetchCount(FetchDescriptor<LeadRecord>(
-            predicate: #Predicate { $0.statusRaw == synced && $0.pendingEditSync == false && $0.dirtyFieldsJSON != nil }
-        ))) ?? 0
-        failedCount = failedIngests + stalledEdits
+        // Every lead that is not plainly synced; a synced lead counts only with a stalled edit.
+        let candidates = (try? context.fetch(FetchDescriptor<LeadRecord>(
+            predicate: #Predicate { $0.statusRaw != synced || ($0.pendingEditSync == false && $0.dirtyFieldsJSON != nil) }
+        ))) ?? []
+        let shown = candidates.map(\.syncDisplay)
+        pendingCount = shown.filter { $0 == .queued || $0 == .syncing }.count
+        failedCount = shown.filter { $0 == .failed }.count
     }
 
     /// Delete a lead for the team (server first, then this phone). A lead the server no longer has
@@ -363,7 +360,7 @@ final class SyncService {
             // I2: a 401 escapes only after APIClient's single refresh failed → auth is dead. Don't
             // burn an attempt or mark Failed; leave it pending to drain after re-auth, and re-auth.
             record.status = .pending
-            record.lastError = "Sign-in expired — sign in again to sync."
+            record.lastError = LeadRecord.signInExpiredMessage
             try? context.save()
         } catch let error as APIError {
             fail(record, status: error.status, message: "\(error.status): \(error.message)")

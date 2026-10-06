@@ -276,10 +276,11 @@ struct ScanmeLoadingState: View {
     }
 }
 
-/// Compact pill reflecting one lead's sync state. Color + label are role-mapped from `SyncStatus`
-/// so the same vocabulary the engine uses is what the user sees.
+/// Compact pill reflecting one lead's sync state. Color + label are role-mapped from `SyncDisplay`,
+/// so a failure the engine will still retry reads as Queued and only a lead that needs the rep
+/// reads as Failed.
 struct SyncStatusChip: View {
-    let status: SyncStatus
+    let status: SyncDisplay
 
     var body: some View {
         Text(label)
@@ -293,7 +294,7 @@ struct SyncStatusChip: View {
 
     private var label: String {
         switch status {
-        case .pending: "Queued"
+        case .queued: "Queued"
         case .syncing: "Syncing"
         case .synced: "Synced"
         case .failed: "Failed"
@@ -302,7 +303,7 @@ struct SyncStatusChip: View {
 
     private var tint: Color {
         switch status {
-        case .pending: .gray
+        case .queued: .gray
         case .syncing: .blue
         case .synced: Theme.Palette.success
         case .failed: Theme.Palette.error

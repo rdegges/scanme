@@ -35,6 +35,35 @@ public struct RetryPolicy: Sendable, Equatable {
     }
 }
 
+/// How a lead's sync state reads to the rep. It differs from the stored `SyncStatus` in one
+/// place: a `.failed` lead that auto-sync will still retry (a transport error, a 5xx, a 429) is
+/// queued, because it is safe on the phone and goes out without the rep doing anything. Failed
+/// is kept for leads that need the rep: the server rejected the lead (`nonRetryable`), the retry
+/// budget is spent, or the server refused an edit to it (a stalled edit). The stored status stays
+/// `.failed` either way, so the manual retry stays available.
+public enum SyncDisplay: Sendable, Equatable {
+    case queued, syncing, synced, failed
+
+    /// Takes the record's own sync fields. A stalled edit is unsent edited fields with no edit
+    /// sync pending. `policy` must be the one auto-sync uses, so "budget spent" means the same here.
+    public init(
+        status: SyncStatus, attempts: Int, nonRetryable: Bool,
+        hasUnsentEdits: Bool, editSyncPending: Bool, policy: RetryPolicy = RetryPolicy()
+    ) {
+        if hasUnsentEdits && !editSyncPending {
+            self = .failed
+            return
+        }
+        switch status {
+        case .pending: self = .queued
+        case .syncing: self = .syncing
+        case .synced: self = .synced
+        case .failed:
+            self = !nonRetryable && policy.shouldRetry(afterAttempt: attempts) ? .queued : .failed
+        }
+    }
+}
+
 /// A queued capture and its sync bookkeeping. The device persists this (SwiftData in the
 /// app); ScanmeKit owns the pure state transitions so they're unit-testable.
 public struct SyncItem: Sendable, Equatable {
