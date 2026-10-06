@@ -46,8 +46,10 @@ struct EventDetailView: View {
         .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "Event" : event.name)
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
         .task {
-            await model.load(eventID: event.id, api: env.api)
+            // The strip reads the local store, so its pull need not wait for the event fetch.
+            async let loaded: Void = model.load(eventID: event.id, api: env.api)
             await sync.pullLeads(eventID: event.id)
+            await loaded
         }
         .toolbar {
             if Role.isAdmin(env.session.role) {
