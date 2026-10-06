@@ -113,4 +113,55 @@ final class SyncDisplayTests: XCTestCase {
         XCTAssertEqual(sync.pendingCount, 1)
         XCTAssertEqual(sync.failedCount, 0)
     }
+
+    /// The row shows `lastError` in red only when the rep must act: a failure auto-sync will not
+    /// retry, or the sign-in prompt. A pending status alone is not that signal.
+    func testLastErrorNeedsRepOnlyForFailuresAndTheSignInPrompt() async throws {
+        // (1) A transport failure, interrupted mid-retry and reset to pending on the next launch.
+        let interruptedContext = try store()
+        let interrupted = LeadRecord(eventID: UUID(), firstName: "Ada")
+        interruptedContext.insert(interrupted)
+        try interruptedContext.save()
+        await SyncService(api: FakeAPI(ingestFault: .unreachable), context: interruptedContext).sync(interrupted)
+        XCTAssertEqual(interrupted.attempts, 1)
+        interrupted.status = .syncing
+        try interruptedContext.save()
+        _ = SyncService(api: FakeAPI(), context: interruptedContext)
+        XCTAssertEqual(interrupted.status, .pending)
+        XCTAssertFalse(interrupted.lastError?.isEmpty ?? true, "the transport error is kept")
+        XCTAssertFalse(interrupted.lastErrorNeedsRep, "a retried transport error")
+
+        // (2) A 401 that survived the token refresh leaves the lead pending with the sign-in prompt.
+        let expiredContext = try store()
+        let expiringAPI = FakeAPI(authFault: .expiredAfterFirstLead)
+        let event = try await expiringAPI.createEvent(EventCreate(name: "Expiry", timezone: "UTC", startsAt: "2026-09-07"))
+        let first = LeadRecord(eventID: event.id, firstName: "Ada")
+        let expired = LeadRecord(eventID: event.id, firstName: "Grace")
+        expiredContext.insert(first)
+        expiredContext.insert(expired)
+        try expiredContext.save()
+        let expiredSync = SyncService(api: expiringAPI, context: expiredContext)
+        await expiredSync.sync(first)  // succeeds, then the token dies
+        XCTAssertEqual(first.status, .synced)
+        await expiredSync.sync(expired)
+        XCTAssertEqual(expired.status, .pending)
+        XCTAssertEqual(expired.lastError, LeadRecord.signInExpiredMessage)
+        XCTAssertTrue(expired.lastErrorNeedsRep, "the sign-in prompt")
+
+        // (3) A 422 the server will keep returning; (4) a 503 still within the retry budget.
+        let cases: [(FakeAPI.IngestFault, Bool, String)] = [
+            (.rejected, true, "a non-retryable 422"),
+            (.unavailable, false, "a retryable 503 within budget"),
+        ]
+        for (fault, needsRep, name) in cases {
+            let context = try store()
+            let record = LeadRecord(eventID: UUID(), firstName: "Ada")
+            context.insert(record)
+            try context.save()
+            await SyncService(api: FakeAPI(ingestFault: fault), context: context).sync(record)
+            XCTAssertEqual(record.status, .failed, "\(name): stored status")
+            XCTAssertEqual(record.nonRetryable, fault == .rejected, "\(name): classification")
+            XCTAssertEqual(record.lastErrorNeedsRep, needsRep, name)
+        }
+    }
 }
