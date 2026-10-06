@@ -36,6 +36,9 @@ final class SyncService {
     // cancelled must not throw away an older pull's good answer.
     private var pullGeneration: [UUID: Int] = [:]
     private var appliedPullGeneration: [UUID: Int] = [:]
+    // Per event: the clientUUIDs a pull's `.create` inserted. They came from the server, so a
+    // newer complete answer may remove them even when its start-time snapshot predates them.
+    private var pullCreated: [UUID: Set<UUID>] = [:]
     /// Bumped by every local wipe. A poll or refresh captures it before its first await and
     /// stops if it changed: a batch delete does not mark held records deleted, and `sealed`
     /// is false again as soon as the next account signs in, so neither can tell a response
@@ -217,6 +220,8 @@ final class SyncService {
         pullGeneration[eventID] = generation
         // Only leads the server already knew when the request left can be proven deleted by its
         // answer. A capture whose ingest lands while the pull is in flight is absent from it.
+        // A lead a pull imported is server-origin, so a newer complete answer can remove it; only
+        // this device's own captures need the start-time snapshot.
         let knownToServer = Set(((try? context.fetch(
             FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
         )) ?? []).filter { $0.serverLeadID != nil }.map(\.clientUUID))
@@ -248,12 +253,15 @@ final class SyncService {
             case .update(let clientUUID, let lead, let preserving):
                 byClient[clientUUID]?.apply(lead, preserving: preserving)
             case .create(let lead):
-                context.insert(LeadRecord.from(lead))
+                let record = LeadRecord.from(lead)
+                context.insert(record)
+                pullCreated[eventID, default: []].insert(record.clientUUID)
             case .remove(let clientUUID):
-                guard knownToServer.contains(clientUUID) else { continue }
+                guard knownToServer.contains(clientUUID) || pullCreated[eventID]?.contains(clientUUID) == true else { continue }
                 if let record = byClient[clientUUID] {
                     if let path = record.imageLocalPath { imagesToDelete.append(path) }
                     context.delete(record)
+                    pullCreated[eventID]?.remove(clientUUID)
                 }
             case .merge(let duplicate, let into):
                 if let dup = byClient[duplicate], let survivor = byClient[into] {
@@ -472,6 +480,7 @@ final class SyncService {
     func wipeLocalData() -> Bool {
         sealed = true
         sessionGeneration += 1  // every in-flight send, edit, pull, poll, and refresh drops its response
+        pullCreated.removeAll()
         var ok = true
         do {
             try context.delete(model: LeadRecord.self)
