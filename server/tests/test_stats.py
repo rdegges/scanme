@@ -217,6 +217,45 @@ async def test_leaderboard_ranks_categories_and_my_rank(client):
         assert row["scorable_leads"] == bt[row["user_id"]]["scorable_leads"]
 
 
+async def test_best_notes_excludes_reps_with_no_notes(client, db_session):
+    """A rep with 0 notes never wins Best Notes, even when they meet the min-leads gate.
+
+    The owner has 3 leads with no notes; the teammate has 2 leads, both with notes, so the
+    default gate (3 leads) keeps them off the board. Nobody qualifies, so the board is empty.
+    """
+    from app.core import stats
+    from app.models import Event
+
+    owner = (await otp_login(client, "owner@example.com"))["access_token"]
+    mate = (await otp_login(client, "mate@example.com"))["access_token"]
+    owner_id, mate_id = await _me_id(client, owner), await _me_id(client, mate)
+    eid = (await create_event(client, owner))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    await _post_lead(client, owner, eid, captured_at=ts, email="o1@ex.com", hot_flag=True)
+    await _post_lead(client, owner, eid, captured_at=ts, email="o2@ex.com", hot_flag=True)
+    await _post_lead(client, owner, eid, captured_at=ts, email="o3@ex.com")
+    await _post_lead(client, mate, eid, captured_at=ts, email="m1@ex.com", notes="wants a demo")
+    await _post_lead(client, mate, eid, captured_at=ts, email="m2@ex.com", notes="call in Q3")
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(owner))).json()
+    assert lb["best_notes"] == []
+    assert owner_id in {row["user_id"] for row in lb["most_leads"]}  # still on the main board
+
+    # With a lower gate the teammate qualifies; the 0-note owner still does not.
+    ev = await db_session.get(Event, uuid.UUID(eid))
+    low = await stats.leaderboard(
+        db_session, ev, stats.weights_from_settings(), best_notes_min_leads=1
+    )
+    assert [(str(s.user_id), s.rank) for s in low.best_notes] == [(mate_id, 1)]
+
+    # A third lead (no note) lifts the teammate over the default gate at a 2/3 note rate.
+    await _post_lead(client, mate, eid, captured_at=ts, email="m3@ex.com")
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(owner))).json()
+    assert [(row["user_id"], row["rank"]) for row in lb["best_notes"]] == [(mate_id, 1)]
+    assert lb["best_notes"][0]["note_rate"] == pytest.approx(2 / 3)
+
+
 async def test_rank_ties_share_rank_and_skip(client):
     """RANK() semantics: an exact tie (same score AND same notes) shares a rank, and the
     next distinct score skips the consumed rank slots."""
