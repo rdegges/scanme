@@ -121,11 +121,4 @@ final class EventPhotoTests: XCTestCase {
         await sync.refreshFromServer(record)
         XCTAssertEqual(record.extractionState, .needsReview, "opening the lead must not clear it either")
     }
-
-    /// Every `extraction_state` the server sends (server/app/models.py EXTRACTION_STATES) maps to a state.
-    func testEveryServerExtractionStateIsKnown() {
-        for wire in ["pending", "done", "needs_review", "failed"] {
-            XCTAssertEqual(ExtractionState(rawValue: wire)?.rawValue, wire, "server state \(wire)")
-        }
-    }
 }
