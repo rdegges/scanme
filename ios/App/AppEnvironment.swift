@@ -94,6 +94,8 @@ final class AppEnvironment {
     let isUITest: Bool
     /// Dark or light for the screenshot tour; nil follows the system.
     private(set) var forcedColorScheme: ColorScheme?
+    /// How long "Copied" stays up after copying an email; nil keeps the release 1.5 s.
+    private(set) var copyConfirmHold: Duration?
 
     init() {
         #if DEBUG
@@ -141,6 +143,8 @@ final class AppEnvironment {
             )
             // UITEST_APPEARANCE=dark renders the whole app in dark mode for the screenshot tour.
             forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil
+            // UITEST_COPY_CONFIRM_HOLD=<seconds> keeps "Copied" up long enough for a slow runner to see it.
+            copyConfirmHold = uiEnv["UITEST_COPY_CONFIRM_HOLD"].flatMap(Double.init).map { .seconds($0) }
             if uiEnv["UITEST_KEEP_EVENTS_CACHE"] != "1" {
                 EventsCache.clear()
                 EventDetailCache.clear()

@@ -10,6 +10,7 @@ final class LeadDetailUITests: XCTestCase {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         app.launchEnvironment["UITEST_TEAMMATE"] = "present"
+        app.launchEnvironment["UITEST_COPY_CONFIRM_HOLD"] = "30"
         app.launch()
     }
 
@@ -66,11 +67,7 @@ final class LeadDetailUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["lead.attribution"].label, "Captured by Grace Hopper")
         let copy = app.buttons["lead.action.copy"]
         copy.tap()
-        // "Copied" shows for only 1.5 s. Read the label as soon as the tap returns: a wait first
-        // polls after about 1 s, which on a slow CI runner lands after the label has reverted.
-        // One snapshot: a second `copy.label` read for the message could show the reverted text.
-        let confirmation = copy.label
-        XCTAssertTrue(confirmation.contains("Copied"), "copy confirms, but the button read \"\(confirmation)\"")
+        XCTAssertTrue(copy.staticTexts["Copied"].waitForExistence(timeout: 5), "copy confirms")
 
         // The owner may delete a teammate's lead; it asks first, then the list no longer has her.
         let delete = app.buttons["lead.delete"]

@@ -7,6 +7,8 @@ struct LeadContactActions: View {
     let email: String?
     let phone: String?
     let linkedIn: String?
+    /// How long "Copied" stays up; nil is the release 1.5 s. Only UI tests set it.
+    var confirmHold: Duration? = nil
 
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -38,7 +40,7 @@ struct LeadContactActions: View {
         }
         .task(id: copied) {
             guard copied else { return }
-            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            do { try await Task.sleep(for: confirmHold ?? .seconds(1.5)) } catch { return }
             copied = false
         }
     }
