@@ -31,14 +31,13 @@ final class SyncService {
     // One PATCH round per lead at a time (by client uuid); the round re-checks dirty fields when
     // it finishes, so an edit made while a request is in flight goes out next.
     private var editsInFlight: Set<UUID> = []
-    // Per event: each pull's start number, and the newest one whose response was applied. A
-    // response is dropped only when a newer pull already applied; a newer pull that failed or was
-    // cancelled must not throw away an older pull's good answer.
-    private var pullGeneration: [UUID: Int] = [:]
-    private var appliedPullGeneration: [UUID: Int] = [:]
-    // Per event: the clientUUIDs a pull's `.create` inserted. They came from the server, so a
-    // newer complete answer may remove them even when its start-time snapshot predates them.
-    private var pullCreated: [UUID: Set<UUID>] = [:]
+    // Per event: at most one server read is in flight. Overlapping reads can land in any order,
+    // and an older answer applied after a newer one brings back a deleted lead or drops a live
+    // one. With one read at a time, the answer applied last is always the newest.
+    private var pullTasks: [UUID: Task<Void, Never>] = [:]
+    // Events whose pull was asked for while a read was in flight. That read may predate what the
+    // caller wants to see, so the running pull reads once more before it ends.
+    private var pullAgain: Set<UUID> = []
     /// Bumped by every local wipe. A poll or refresh captures it before its first await and
     /// stops if it changed: a batch delete does not mark held records deleted, and `sealed`
     /// is false again as soon as the next account signs in, so neither can tell a response
@@ -210,15 +209,37 @@ final class SyncService {
     /// appear, their edits land on fields the rep has not changed here, and leads deleted on the
     /// server disappear. `LeadReconciler` (ScanmeKit) holds the rules; this applies them. A failed
     /// pull changes nothing.
+    ///
+    /// Returns once a server read that started after this call has been applied (or has failed).
+    /// A call made while the event's pull is in flight joins it and gets one more read, so
+    /// pull to refresh never returns with an answer older than the gesture.
     func pullLeads(eventID: UUID) async {
         guard !sealed else { return }
+        if let running = pullTasks[eventID] {
+            pullAgain.insert(eventID)
+            await running.value
+            return
+        }
+        // Unstructured on purpose: a caller whose task is cancelled (the event screen when the
+        // rep navigates away) must not cancel the read the other callers are waiting on.
+        let task = Task {
+            repeat {
+                pullAgain.remove(eventID)
+                await pullOnce(eventID: eventID)
+            } while pullAgain.contains(eventID)
+            // No await between the last check and this line, so a caller that arrives later
+            // either gets the rerun above or finds no entry and starts a new pull.
+            pullTasks[eventID] = nil
+        }
+        pullTasks[eventID] = task
+        await task.value
+    }
+
+    private func pullOnce(eventID: UUID) async {
+        guard !sealed else { return }
         let session = sessionGeneration
-        let generation = (pullGeneration[eventID] ?? 0) + 1
-        pullGeneration[eventID] = generation
         // Only leads the server already knew when the request left can be proven deleted by its
         // answer. A capture whose ingest lands while the pull is in flight is absent from it.
-        // A lead a pull imported is server-origin, so a newer complete answer can remove it; only
-        // this device's own captures need the start-time snapshot.
         let knownToServer = Set(((try? context.fetch(
             FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
         )) ?? []).filter { $0.serverLeadID != nil }.map(\.clientUUID))
@@ -231,8 +252,7 @@ final class SyncService {
             response = nil
         }
         guard session == sessionGeneration, !sealed else { return }  // a wipe happened meanwhile
-        guard let response else { return }  // a failed pull changes nothing and supersedes nothing
-        guard (appliedPullGeneration[eventID] ?? 0) <= generation else { return }  // a newer pull already applied
+        guard let response else { return }  // a failed pull changes nothing
         let local = (try? context.fetch(
             FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
         )) ?? []
@@ -250,15 +270,12 @@ final class SyncService {
             case .update(let clientUUID, let lead, let preserving):
                 byClient[clientUUID]?.apply(lead, preserving: preserving)
             case .create(let lead):
-                let record = LeadRecord.from(lead)
-                context.insert(record)
-                pullCreated[eventID, default: []].insert(record.clientUUID)
+                context.insert(LeadRecord.from(lead))
             case .remove(let clientUUID):
-                guard knownToServer.contains(clientUUID) || pullCreated[eventID]?.contains(clientUUID) == true else { continue }
+                guard knownToServer.contains(clientUUID) else { continue }
                 if let record = byClient[clientUUID] {
                     if let path = record.imageLocalPath { imagesToDelete.append(path) }
                     context.delete(record)
-                    pullCreated[eventID]?.remove(clientUUID)
                 }
             case .merge(let duplicate, let into):
                 if let dup = byClient[duplicate], let survivor = byClient[into] {
@@ -276,7 +293,6 @@ final class SyncService {
                 }
             }
         }
-        appliedPullGeneration[eventID] = generation
         if (try? context.save()) != nil {
             imagesToDelete.forEach { ImageStore.delete(path: $0) }
         }
@@ -477,7 +493,7 @@ final class SyncService {
     func wipeLocalData() -> Bool {
         sealed = true
         sessionGeneration += 1  // every in-flight send, edit, pull, poll, and refresh drops its response
-        pullCreated.removeAll()
+        pullAgain.removeAll()
         var ok = true
         do {
             try context.delete(model: LeadRecord.self)

@@ -4,34 +4,58 @@ import XCTest
 @testable import Scanme
 
 /// A ScanmeAPI over the real FakeAPI where every `listLeads` call takes the server's answer at
-/// once and then parks until the test releases that call. Two pulls can then reach the server in
-/// one order and land on the device in either order.
+/// once and then parks until the test releases that call. A pull can then be held in flight while
+/// the test makes more calls, and the test can count the reads that reach the server.
 private actor ParkEveryListAPI: ScanmeAPI {
     private let base: FakeAPI
     private var listCalls = 0
+    private var inFlight = 0
+    private var maxInFlight = 0
+    private var gateOpen = false
     private var parked: [Int: CheckedContinuation<Void, Never>] = [:]
-    private var parkWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
 
     init(base: FakeAPI) { self.base = base }
 
-    /// Returns once list call `call` (1-based) holds the server's answer and is parked.
-    func waitUntilParked(call: Int) async {
-        if parked[call] != nil { return }
-        await withCheckedContinuation { parkWaiters[call, default: []].append($0) }
+    func listCallCount() -> Int { listCalls }
+
+    /// The most list calls that were between request and reply at one time.
+    func maxInFlightCount() -> Int { maxInFlight }
+
+    /// True once list call `call` (1-based) holds the server's answer and is parked; false if
+    /// that does not happen within `timeout`, so a broken build fails instead of hanging.
+    func waitUntilParked(call: Int, timeout: Duration = .seconds(5)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while parked[call] == nil {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
     }
 
     func release(call: Int) {
         parked.removeValue(forKey: call)?.resume()
     }
 
+    /// Releases every parked call and lets later calls through at once.
+    func openGate() {
+        gateOpen = true
+        parked.values.forEach { $0.resume() }
+        parked.removeAll()
+    }
+
     func listLeads(eventId: UUID) async throws -> LeadListResponse {
         listCalls += 1
         let call = listCalls
+        inFlight += 1
+        maxInFlight = max(maxInFlight, inFlight)
+        defer { inFlight -= 1 }
         let response = try await base.listLeads(eventId: eventId)  // the server answers now
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            parked[call] = continuation
-            parkWaiters.removeValue(forKey: call)?.forEach { $0.resume() }
+        if !gateOpen {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                parked[call] = continuation
+            }
         }
+        try Task.checkCancellation()  // like URLSession: a cancelled request throws
         return response  // and the answer reaches the app when released
     }
 
@@ -88,9 +112,9 @@ private actor ParkEveryListAPI: ScanmeAPI {
 }
 
 /// The event screen's pull and the lead list's pull overlap whenever the rep taps Leads right
-/// after opening an event (PR #131). These cover the in-order landing (older answer first, the
-/// usual case) that EventScreenPullTests does not: the newer complete answer must have the last
-/// word on what the server holds.
+/// after opening an event (PR #131), and pull to refresh can land on either. `SyncService` keeps
+/// one server read per event in flight; a call made meanwhile joins it and gets one more read.
+/// These pin that rule and the store it leaves behind.
 @MainActor
 final class OverlappingPullOrderTests: XCTestCase {
     /// Held for the test's lifetime: a `ModelContext` whose container is released crashes on fetch.
@@ -107,38 +131,219 @@ final class OverlappingPullOrderTests: XCTestCase {
         container = nil
     }
 
+    private struct NotParked: Error {}
+
+    /// Set by a caller when its `pullLeads` returns.
+    private final class Returned { var value = false }
+
     private func leads(_ context: ModelContext, eventID: UUID) throws -> [LeadRecord] {
         try context.fetch(FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID }))
     }
 
-    /// Starts two pulls whose server answers are taken in order (call 1, then call 2) and parks
-    /// both before either reaches the device.
-    private func startTwoParkedPulls(
-        _ sync: SyncService, _ api: ParkEveryListAPI, eventID: UUID
-    ) async -> (Task<Void, Never>, Task<Void, Never>) {
-        let eventScreenPull = Task { await sync.pullLeads(eventID: eventID) }
-        await api.waitUntilParked(call: 1)
-        let leadListPull = Task { await sync.pullLeads(eventID: eventID) }
-        await api.waitUntilParked(call: 2)
-        return (eventScreenPull, leadListPull)
+    private func makeEvent(_ api: ParkEveryListAPI, _ name: String) async throws -> UUID {
+        try await api.createEvent(EventCreate(name: name, timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")).id
     }
 
-    /// Defect proof (invariant, not a policy choice): the teammate deleted their lead between the
-    /// two server reads. The older answer (with the lead) lands first, then the newer complete
-    /// answer (without it). Every response was applied in server order, so the device must end
-    /// where the server is: no lead. At a30dee1 the older answer was dropped and this held.
+    /// Fails the test (instead of hanging it) when list call `call` never reaches the server.
+    private func expectParked(
+        _ api: ParkEveryListAPI, call: Int, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        guard await api.waitUntilParked(call: call) else {
+            XCTFail("list call \(call) never reached the server", file: file, line: line)
+            throw NotParked()
+        }
+    }
+
+    /// Lets tasks just started reach `pullLeads`. A call that joins a running pull sends nothing,
+    /// so the API cannot signal that it arrived.
+    private func letCallersArrive() async throws {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
+    /// Runs pull `call` to the server and parks it there.
+    private func startParkedPull(
+        _ sync: SyncService, _ api: ParkEveryListAPI, eventID: UUID, call: Int
+    ) async throws -> Task<Void, Never> {
+        let pull = Task { await sync.pullLeads(eventID: eventID) }
+        try await expectParked(api, call: call)
+        return pull
+    }
+
+    // MARK: - Single flight
+
+    /// (a) The lead list and pull to refresh call while the event screen's read is parked. None
+    /// of them may send a read of its own beside it.
+    func testASecondCallWhileAPullIsParkedIssuesNoConcurrentRead() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "No overlap")
+
+        let first = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let joiners = (0..<3).map { _ in Task { await sync.pullLeads(eventID: eventID) } }
+        try await letCallersArrive()
+        let whileParked = await api.listCallCount()
+        XCTAssertEqual(whileParked, 1, "no read leaves while the first one is in flight")
+
+        await api.openGate()
+        await first.value
+        for joiner in joiners { await joiner.value }
+        let maxInFlight = await api.maxInFlightCount()
+        XCTAssertEqual(maxInFlight, 1, "reads for one event never overlap")
+    }
+
+    /// (b) However many calls come in while the read is parked, exactly one more read follows it.
+    /// Once every caller is back, the next call starts a fresh pull with its own read.
+    func testExactlyOneRerunFollowsHoweverManyCallsCameInMidFlight() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .vanishes))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "One rerun")
+
+        let first = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let joiners = (0..<5).map { _ in Task { await sync.pullLeads(eventID: eventID) } }
+        try await letCallersArrive()
+        await api.release(call: 1)
+        try await expectParked(api, call: 2)
+        await api.release(call: 2)
+        await first.value
+        let calls = await api.listCallCount()
+        XCTAssertEqual(calls, 2, "one rerun for all five callers, not one each")
+
+        await api.openGate()
+        for joiner in joiners { await joiner.value }
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "the rerun's newer answer has the last word")
+
+        await sync.pullLeads(eventID: eventID)  // idle again: a new call reads again
+        let afterIdle = await api.listCallCount()
+        XCTAssertEqual(afterIdle, 3)
+    }
+
+    /// (c) Pull to refresh while the event screen's read is parked must not return with that
+    /// older answer: it returns only once the rerun, which left after the call, is applied.
+    func testTheSecondCallerReturnsOnlyAfterTheRerunIsApplied() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .vanishes))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "Waits for rerun")
+
+        let first = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let returned = Returned()
+        let refresh = Task {
+            await sync.pullLeads(eventID: eventID)
+            returned.value = true
+            return (try? self.leads(context, eventID: eventID).compactMap(\.firstName)) ?? ["fetch failed"]
+        }
+        try await letCallersArrive()
+        await api.release(call: 1)
+        try await expectParked(api, call: 2)
+        XCTAssertEqual(try leads(context, eventID: eventID).compactMap(\.firstName), ["Grace"], "read 1 applied first")
+        XCTAssertFalse(returned.value, "the second caller still waits for the rerun")
+
+        await api.release(call: 2)
+        let seen = await refresh.value
+        XCTAssertEqual(seen, [], "it returns with the rerun's answer (the teammate deleted the lead) applied")
+        await first.value
+    }
+
+    /// A call that arrives while the rerun is parked gets a read of its own after it: the loop
+    /// checks again after every read.
+    func testACallDuringTheRerunGetsOneMoreRead() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .vanishesAfter(2)))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "Three callers")
+
+        let first = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let second = Task { await sync.pullLeads(eventID: eventID) }
+        try await letCallersArrive()
+        await api.release(call: 1)
+        try await expectParked(api, call: 2)
+        let third = Task {
+            await sync.pullLeads(eventID: eventID)
+            return (try? self.leads(context, eventID: eventID).count) ?? -1
+        }
+        try await letCallersArrive()
+        await api.release(call: 2)
+        try await expectParked(api, call: 3)
+        XCTAssertEqual(try leads(context, eventID: eventID).compactMap(\.firstName), ["Grace"], "read 2 still held the lead")
+        await api.release(call: 3)
+
+        let seen = await third.value
+        XCTAssertEqual(seen, 0, "the third caller returns with read 3 (lead gone) applied")
+        await first.value
+        await second.value
+        let calls = await api.listCallCount()
+        XCTAssertEqual(calls, 3)
+    }
+
+    /// The event screen's task ends (the rep navigates away) while its read is parked and the
+    /// lead list waits on it. The shared read must still land for the lead list.
+    func testCancellingOneCallerDoesNotCancelTheSharedPull() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "Cancelled caller")
+
+        let eventScreen = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let leadList = Task { await sync.pullLeads(eventID: eventID) }
+        try await letCallersArrive()
+        eventScreen.cancel()
+        await api.release(call: 1)
+        try await expectParked(api, call: 2)
+        XCTAssertEqual(try leads(context, eventID: eventID).compactMap(\.firstName), ["Grace"], "read 1 landed")
+        await api.release(call: 2)
+        await leadList.value
+        await eventScreen.value
+
+        XCTAssertEqual(try leads(context, eventID: eventID).compactMap(\.firstName), ["Grace"])
+        let calls = await api.listCallCount()
+        XCTAssertEqual(calls, 2)
+    }
+
+    /// (f) Sign-out wipes the device while a read is parked and another call waits on it, and the
+    /// next account signs in before the old read lands. The old answer inserts nothing, and the
+    /// rerun the old session asked for does not run.
+    func testWipeMidFlightInsertsNothingAndRunsNoRerun() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "Wiped")
+
+        let first = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let second = Task { await sync.pullLeads(eventID: eventID) }
+        try await letCallersArrive()
+        XCTAssertTrue(sync.wipeLocalData())
+        sync.unseal()
+        await api.release(call: 1)
+        let rerun = await api.waitUntilParked(call: 2, timeout: .milliseconds(500))
+        XCTAssertFalse(rerun, "no rerun after the wipe")
+
+        await api.openGate()
+        await first.value
+        await second.value
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "nothing lands on the next account's device")
+        let calls = await api.listCallCount()
+        XCTAssertEqual(calls, 1)
+    }
+
+    // MARK: - What the store ends with
+
+    /// (d) The teammate deleted their lead between the two server reads. The first answer (with
+    /// the lead) lands, then the rerun's complete answer (without it). The device must end where
+    /// the server is: no lead.
     func testOlderAnswerLandingFirstDoesNotOutliveTheNewerCompleteAnswer() async throws {
         let api = ParkEveryListAPI(base: FakeAPI(teammate: .vanishes))
         let context = container.mainContext
         let sync = SyncService(api: api, context: context)
-        let eventID = try await api.createEvent(
-            EventCreate(name: "In order", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
-        ).id
+        let eventID = try await makeEvent(api, "In order")
 
-        let (older, newer) = await startTwoParkedPulls(sync, api, eventID: eventID)
+        let older = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let newer = Task { await sync.pullLeads(eventID: eventID) }
+        try await letCallersArrive()
         await api.release(call: 1)
-        await older.value  // whether this answer applies is policy; only the end state is asserted
+        try await expectParked(api, call: 2)
         await api.release(call: 2)
+        await older.value
         await newer.value
 
         XCTAssertEqual(
@@ -147,43 +352,21 @@ final class OverlappingPullOrderTests: XCTestCase {
         )
     }
 
-    /// The ghost from the test above is not permanent: the next pull, which knew the lead when it
-    /// left, removes it. Pins that the store converges once no pull overlaps.
-    func testTheNextPullRemovesALeadAnOverlappingPullCouldNotProveDeleted() async throws {
-        let api = ParkEveryListAPI(base: FakeAPI(teammate: .vanishes))
-        let context = container.mainContext
-        let sync = SyncService(api: api, context: context)
-        let eventID = try await api.createEvent(
-            EventCreate(name: "Converges", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
-        ).id
-
-        let (older, newer) = await startTwoParkedPulls(sync, api, eventID: eventID)
-        await api.release(call: 1)
-        await older.value
-        await api.release(call: 2)
-        await newer.value
-
-        let third = Task { await sync.pullLeads(eventID: eventID) }
-        await api.waitUntilParked(call: 3)
-        await api.release(call: 3)
-        await third.value
-        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "a non-overlapping pull settles the store")
-    }
-
-    /// Both answers hold the teammate's lead and land in order: the older one creates it, the
-    /// newer one must update that record, not insert a second copy.
+    /// Both answers hold the teammate's lead: the first creates it, the rerun must update that
+    /// record, not insert a second copy.
     func testTwoInOrderAnswersWithTheSameLeadStoreItOnce() async throws {
         let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
         let context = container.mainContext
         let sync = SyncService(api: api, context: context)
-        let eventID = try await api.createEvent(
-            EventCreate(name: "Same lead", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
-        ).id
+        let eventID = try await makeEvent(api, "Same lead")
 
-        let (older, newer) = await startTwoParkedPulls(sync, api, eventID: eventID)
+        let older = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let newer = Task { await sync.pullLeads(eventID: eventID) }
+        try await letCallersArrive()
         await api.release(call: 1)
-        await older.value
+        try await expectParked(api, call: 2)
         await api.release(call: 2)
+        await older.value
         await newer.value
 
         let stored = try leads(context, eventID: eventID)
@@ -192,89 +375,32 @@ final class OverlappingPullOrderTests: XCTestCase {
         XCTAssertEqual(Set(stored.compactMap(\.serverLeadID)).count, 1)
     }
 
-    /// Out-of-order landing with the same lead in both answers: the newer one creates it and the
-    /// older one is dropped, so there is still exactly one record.
-    func testTwoOutOfOrderAnswersWithTheSameLeadStoreItOnce() async throws {
-        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
-        let context = container.mainContext
-        let sync = SyncService(api: api, context: context)
-        let eventID = try await api.createEvent(
-            EventCreate(name: "Same lead late", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
-        ).id
+    // MARK: - The rep's own capture
 
-        let (older, newer) = await startTwoParkedPulls(sync, api, eventID: eventID)
-        await api.release(call: 2)
-        await newer.value
-        await api.release(call: 1)
-        await older.value
-
-        XCTAssertEqual(try leads(context, eventID: eventID).count, 1)
-    }
-
-    // MARK: - Second rework (bb33897): which leads a late answer may remove
-
-    /// Runs pull `call` to the server and parks it there.
-    private func startParkedPull(
-        _ sync: SyncService, _ api: ParkEveryListAPI, eventID: UUID, call: Int
-    ) async -> Task<Void, Never> {
-        let pull = Task { await sync.pullLeads(eventID: eventID) }
-        await api.waitUntilParked(call: call)
-        return pull
-    }
-
-    /// Three pulls overlap (event screen, lead list, pull-to-refresh). The server holds the
-    /// teammate's lead for reads 1 and 2 and has lost it by read 3. Landing 1, then 3, then 2: the
-    /// newest answer applied last says "gone", so the middle answer, older than one already
-    /// applied, must not bring the lead back.
-    func testAnswerOlderThanAnAppliedOneIsDroppedWhenThreePullsOverlap() async throws {
-        let api = ParkEveryListAPI(base: FakeAPI(teammate: .vanishesAfter(2)))
-        let context = container.mainContext
-        let sync = SyncService(api: api, context: context)
-        let eventID = try await api.createEvent(
-            EventCreate(name: "Three pulls", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
-        ).id
-
-        let first = await startParkedPull(sync, api, eventID: eventID, call: 1)
-        let second = await startParkedPull(sync, api, eventID: eventID, call: 2)
-        let third = await startParkedPull(sync, api, eventID: eventID, call: 3)
-
-        await api.release(call: 1)
-        await first.value
-        XCTAssertEqual(try leads(context, eventID: eventID).compactMap(\.firstName), ["Grace"], "read 1 holds the lead")
-        await api.release(call: 3)
-        await third.value
-        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "read 3, the newest, says it is gone")
-        await api.release(call: 2)
-        await second.value
-
-        XCTAssertEqual(
-            try leads(context, eventID: eventID).count, 0,
-            "read 2 is older than the applied read 3; it must not resurrect the teammate's deleted lead"
-        )
-    }
-
-    /// The rep's photo capture is ingested while two overlapping pulls are parked, both holding
-    /// server reads taken before the ingest. Neither complete answer can prove the capture was
-    /// deleted, so landing in order must leave the capture and its photo in place.
-    func testCaptureIngestedWhileTwoPullsAreParkedSurvivesBothAnswers() async throws {
+    /// The rep's photo capture is ingested while a pull is parked with a server read taken before
+    /// the ingest, and a second call waits on that pull. The parked complete answer cannot prove
+    /// the capture deleted, and the rerun reads after the ingest, so the capture and its photo
+    /// stay.
+    func testCaptureIngestedWhileAPullIsParkedSurvivesItsAnswerAndTheRerun() async throws {
         let api = ParkEveryListAPI(base: FakeAPI())
         let context = container.mainContext
         let sync = SyncService(api: api, context: context)
-        let eventID = try await api.createEvent(
-            EventCreate(name: "Own capture", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
-        ).id
+        let eventID = try await makeEvent(api, "Own capture")
         let file = try ImageStore.write(Data("fictional badge".utf8), name: "test-\(UUID()).jpg")
         defer { ImageStore.delete(path: file.path) }
         let capture = LeadRecord(eventID: eventID, sourceType: "photo", imageLocalPath: file.path)
         context.insert(capture)
         try context.save()
 
-        let (older, newer) = await startTwoParkedPulls(sync, api, eventID: eventID)
-        await sync.sync(capture)  // the ingest lands after both server reads
+        let older = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let newer = Task { await sync.pullLeads(eventID: eventID) }
+        try await letCallersArrive()
+        await sync.sync(capture)  // the ingest lands after the parked server read
         XCTAssertNotNil(capture.serverLeadID)
         await api.release(call: 1)
-        await older.value
+        try await expectParked(api, call: 2)
         await api.release(call: 2)
+        await older.value
         await newer.value
 
         let stored = try leads(context, eventID: eventID)
@@ -291,16 +417,14 @@ final class OverlappingPullOrderTests: XCTestCase {
         let api = ParkEveryListAPI(base: fake)
         let context = container.mainContext
         let sync = SyncService(api: api, context: context)
-        let eventID = try await api.createEvent(
-            EventCreate(name: "Spared then deleted", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
-        ).id
+        let eventID = try await makeEvent(api, "Spared then deleted")
         let file = try ImageStore.write(Data("fictional badge".utf8), name: "test-\(UUID()).jpg")
         defer { ImageStore.delete(path: file.path) }
         let capture = LeadRecord(eventID: eventID, sourceType: "photo", imageLocalPath: file.path)
         context.insert(capture)
         try context.save()
 
-        let spared = await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let spared = try await startParkedPull(sync, api, eventID: eventID, call: 1)
         await sync.sync(capture)
         let serverID = try XCTUnwrap(capture.serverLeadID)
         await api.release(call: 1)
@@ -308,7 +432,7 @@ final class OverlappingPullOrderTests: XCTestCase {
         XCTAssertEqual(try leads(context, eventID: eventID).count, 1, "precondition: the late answer spared it")
 
         try await fake.deleteLead(serverID)
-        let next = await startParkedPull(sync, api, eventID: eventID, call: 2)
+        let next = try await startParkedPull(sync, api, eventID: eventID, call: 2)
         await api.release(call: 2)
         await next.value
 

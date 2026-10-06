@@ -4,8 +4,8 @@ import XCTest
 @testable import Scanme
 
 /// A ScanmeAPI over the real FakeAPI whose `listLeads` can (a) take the server's answer first and
-/// park before returning it, so an old snapshot lands after a newer pull, or (b) fail like a booth
-/// with no signal or a view whose task was cancelled.
+/// park before returning it, so a pull stays in flight while the test calls again, or (b) fail
+/// like a booth with no signal or a view whose task was cancelled.
 private actor PullControlAPI: ScanmeAPI {
     enum Mode: Sendable {
         case passThrough, parkFirstResponse, parkFirstIngestResponse, fail(any Error & Sendable)
@@ -156,9 +156,9 @@ final class EventScreenPullTests: XCTestCase {
     }
 
     /// The event screen's pull is in flight with a snapshot that still holds the teammate's lead;
-    /// the rep opens Leads, whose newer pull sees the lead deleted. The old snapshot landing last
-    /// must not bring the deleted lead back onto the device.
-    func testOlderPullLandingAfterANewerPullDoesNotResurrectADeletedLead() async throws {
+    /// the rep opens Leads. The lead list's pull sends no read beside it: it waits, and its own
+    /// read (the teammate deleted the lead) lands after the old one, so the lead does not stay.
+    func testLeadListPullDuringTheEventScreensPullWaitsAndReadsAgain() async throws {
         let api = PullControlAPI(base: FakeAPI(teammate: .vanishes), mode: .parkFirstResponse)
         let context = container.mainContext
         let sync = SyncService(api: api, context: context)
@@ -166,21 +166,29 @@ final class EventScreenPullTests: XCTestCase {
 
         let eventScreenPull = Task { await sync.pullLeads(eventID: eventID) }
         await api.waitUntilFirstResponseIsParked()
-        await sync.pullLeads(eventID: eventID)  // the lead list's pull: the teammate deleted the lead
-        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "the newer pull sees no lead")
+        let leadListPull = Task {
+            await sync.pullLeads(eventID: eventID)
+            return (try? self.leads(context, eventID: eventID).count) ?? -1
+        }
+        try await Task.sleep(for: .milliseconds(100))  // the lead list's call arrives
+        let whileParked = await api.listLeadsCallCount()
+        XCTAssertEqual(whileParked, 1, "no second read while the first is in flight")
 
         await api.release()
+        let seen = await leadListPull.value
         await eventScreenPull.value
 
-        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "a stale pull must not re-create a deleted lead")
+        XCTAssertEqual(seen, 0, "the lead list returns with its own, newer read applied")
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "the older read must not leave a deleted lead")
         let calls = await api.listLeadsCallCount()
         XCTAssertEqual(calls, 2)
     }
 
-    /// The event screen's pull is in flight; the rep moves on, and the next screen's pull is
-    /// cancelled (or fails offline). The failed pull applied nothing, so it must not make the
-    /// older pull drop its good answer: the teammate's lead still lands.
-    func testNewerFailedPullDoesNotDropAnOlderPullsGoodResponse() async throws {
+    /// The event screen's pull is in flight with the teammate's lead; the lead list's call joins
+    /// it, and the rerun it asked for fails (offline, or cancelled). Reads for one event no
+    /// longer overlap, so a newer failed read can only follow the good one: it changes nothing,
+    /// and the lead the first read brought in stays.
+    func testFailedRerunChangesNothingAndTheFirstAnswerStands() async throws {
         let api = PullControlAPI(base: FakeAPI(teammate: .present), mode: .parkFirstResponseThenFail(CancellationError()))
         let context = container.mainContext
         let sync = SyncService(api: api, context: context)
@@ -188,9 +196,11 @@ final class EventScreenPullTests: XCTestCase {
 
         let eventScreenPull = Task { await sync.pullLeads(eventID: eventID) }
         await api.waitUntilFirstResponseIsParked()
-        await sync.pullLeads(eventID: eventID)  // cancelled before the server answered
+        let leadListPull = Task { await sync.pullLeads(eventID: eventID) }  // its rerun will fail
+        try await Task.sleep(for: .milliseconds(100))  // the lead list's call arrives
 
         await api.release()
+        await leadListPull.value
         await eventScreenPull.value
 
         let stored = try leads(context, eventID: eventID)
