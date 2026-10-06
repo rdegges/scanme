@@ -181,6 +181,23 @@ final class SharedLeadSyncUITests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
+    /// Pull to refresh on the list is its own pull: the teammate's lead is there when the event
+    /// opens (pull 1) and when Leads opens (pull 2), and the refresh (pull 3) removes it.
+    func testLeadDeletedOnServerDisappearsOnPullToRefresh() {
+        launch(teammate: "vanishesAfter:2")
+        openEvent(eventName: "Shared Show")
+        XCTAssertTrue(waitForCaptured(1), "pull 1: the event screen counts the teammate's lead")
+        let leads = app.buttons["event.viewLeads"]
+        XCTAssertTrue(leads.waitForExistence(timeout: 5))
+        leads.tap()
+        let row = app.staticTexts["Grace Hopper"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "pull 2: the list shows the teammate's lead")
+        pullToRefresh()
+        let gone = NSPredicate(format: "exists == false")
+        let expectation = XCTNSPredicateExpectation(predicate: gone, object: row)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 15), .completed, "pull 3 removes it")
+    }
+
     func testLeadDeletedOnServerDisappearsOnTheNextPull() {
         launch(teammate: "vanishes")
         // Opening the event is the first pull, so the teammate's lead is counted there.
