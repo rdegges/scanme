@@ -60,13 +60,13 @@ jobs:
           - shard: 2
             select: skip-testing
     env:
-      # Balanced on that run's per-class times: shard 1 = 1334 s, shard 2 = 1331 s of UI tests
+      # Measured in run 37504246636: shard 1 = 1491 s of UI tests, shard 2 = 1401 s of UI tests
       # plus 3 s of unit tests. To rebalance, move class names into or out of this list.
       SHARD1_CLASSES: >-
         CaptureFlowUITests CaptureReliabilityUITests EventPhotoUITests EventsAdminUITests
         ExportUITests LocalDataUITests NativeAppearanceUITests
-    # Expected per shard: about 22 min of tests + about 10 min of setup, build, and simulator boot
-    # (54.8 min job - 44.4 min tests in that run) = about 33 min. 45 min keeps about 12 min spare.
+    # Measured in run 37504246636: shard 1 job 36m5s, shard 2 job 31m54s. With 45 min, the slower
+    # shard has about 9 min spare.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
