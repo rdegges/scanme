@@ -91,8 +91,11 @@ public actor FakeAPI: ScanmeAPI {
     private var faultArmed = false
     /// Events cannot be listed (offline at the venue); the app must fall back to its cache.
     private let eventsOffline: Bool
-    /// Ingest fails with a 503, so captured leads stay unsynced on the device.
-    private let ingestFails: Bool
+    /// How every ingest fails, so captured leads stay unsynced on the device: `.unavailable` is a
+    /// 503, `.unreachable` is a transport error (the server is down while Wi-Fi is up), and
+    /// `.rejected` is a 422 the server will keep returning.
+    public enum IngestFault: Sendable { case none, unavailable, unreachable, rejected }
+    private let ingestFault: IngestFault
     /// The next sign-in belongs to a different account (a shared or handed-over phone).
     private let otherUserOnSignIn: Bool
     /// Extraction finishes as `needs_review` (a required answer is missing or confidence is low),
@@ -103,7 +106,7 @@ public actor FakeAPI: ScanmeAPI {
 
     public init(
         authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
-        authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFails: Bool = false,
+        authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFault: IngestFault = .none,
         otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false
     ) {
         self.authMethods = authMethods
@@ -123,7 +126,7 @@ public actor FakeAPI: ScanmeAPI {
         self.authFault = authFault
         self.expirePhotoUpload = expirePhotoUpload
         self.eventsOffline = eventsOffline
-        self.ingestFails = ingestFails
+        self.ingestFault = ingestFault
         self.otherUserOnSignIn = otherUserOnSignIn
         self.extractionNeedsReview = extractionNeedsReview
     }
@@ -366,7 +369,12 @@ public actor FakeAPI: ScanmeAPI {
 
     public func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {
         try checkAuth()
-        if ingestFails { throw APIError(status: 503, message: "server unavailable") }
+        switch ingestFault {
+        case .none: break
+        case .unavailable: throw APIError(status: 503, message: "server unavailable")
+        case .unreachable: throw URLError(.cannotConnectToHost)
+        case .rejected: throw APIError(status: 422, message: "lead rejected")
+        }
         if expirePhotoUpload, lead.imageObjectKey != nil {
             expirePhotoUpload = false
             throw APIError(status: 422, message: "capture_image_expired")

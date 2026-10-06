@@ -119,7 +119,8 @@ final class AppEnvironment {
             default: .none
             }
             // Local-data seams: UITEST_AUTH_FAULT=disabled|expired (every call 401s after the first
-            // ingest), UITEST_EVENTS_OFFLINE=1, UITEST_INGEST_FAILS=1, UITEST_OTHER_USER=1 (the next
+            // ingest), UITEST_EVENTS_OFFLINE=1, UITEST_INGEST_FAILS=1|unreachable|rejected (503, a
+            // transport error, or a 422 on every ingest), UITEST_OTHER_USER=1 (the next
             // sign-in is another account). The events cache is wiped per launch like the store,
             // unless a test keeps it to prove the offline fallback (UITEST_KEEP_EVENTS_CACHE=1).
             let fault: FakeAPI.AuthFault = switch uiEnv["UITEST_AUTH_FAULT"] {
@@ -127,12 +128,18 @@ final class AppEnvironment {
             case "expired": .expiredAfterFirstLead
             default: .none
             }
+            let ingestFault: FakeAPI.IngestFault = switch uiEnv["UITEST_INGEST_FAILS"] {
+            case "1": .unavailable
+            case "unreachable": .unreachable
+            case "rejected": .rejected
+            default: .none
+            }
             // UITEST_ROLE=member exercises the non-admin views (no create/edit, member empty state).
             // UITEST_EXTRACTION=needs_review ends photo extraction in the server's review state.
             let fake = FakeAPI(
                 authMethods: methods, teammate: teammate, role: uiEnv["UITEST_ROLE"] ?? "owner", authFault: fault,
                 eventsOffline: uiEnv["UITEST_EVENTS_OFFLINE"] == "1",
-                ingestFails: uiEnv["UITEST_INGEST_FAILS"] == "1",
+                ingestFault: ingestFault,
                 otherUserOnSignIn: uiEnv["UITEST_OTHER_USER"] == "1",
                 extractionNeedsReview: uiEnv["UITEST_EXTRACTION"] == "needs_review"
             )
