@@ -192,7 +192,7 @@ struct CaptureView: View {
             Section { ProgressView("Loading event questions…") }
         }
         if !model.customFields.isEmpty {
-            Section("Details") {
+            Section {
                 ForEach(model.customFields) { field in
                     CustomFieldInput(
                         field: field,
@@ -201,6 +201,14 @@ struct CaptureView: View {
                             set: { model.customValues[field.id] = $0 }
                         )
                     )
+                }
+            } header: {
+                Text("Details")
+            } footer: {
+                // Compact height has no Save bar to carry this, so it says why Save is off here.
+                if isCompactHeight && !model.missingRequired.isEmpty {
+                    Text("Answer required event questions to save.")
+                        .font(Theme.Typography.caption)
                 }
             }
         }
