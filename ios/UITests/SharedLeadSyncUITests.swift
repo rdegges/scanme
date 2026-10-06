@@ -10,10 +10,11 @@ final class SharedLeadSyncUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launch(teammate: String) {
+    private func launch(teammate: String, _ env: [String: String] = [:]) {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         app.launchEnvironment["UITEST_TEAMMATE"] = teammate
+        for (key, value) in env { app.launchEnvironment[key] = value }
         app.launch()
     }
 
@@ -46,6 +47,83 @@ final class SharedLeadSyncUITests: XCTestCase {
         let reads = NSPredicate(format: "label == %@", "Captured: \(count)")
         let expectation = XCTNSPredicateExpectation(predicate: reads, object: tile)
         return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    /// Waits until the At a glance tile with this accessibility label exists ("Hot: 1").
+    private func waitForTile(_ label: String, timeout: TimeInterval = 5) -> Bool {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+            .waitForExistence(timeout: timeout)
+    }
+
+    /// The Captured tile never reads `count` within `window`: a duplicate would show up as one more.
+    private func capturedNeverReads(_ count: Int, within window: TimeInterval) -> Bool {
+        !waitForCaptured(count, timeout: window)
+    }
+
+    /// From the event screen: save one manual lead and land back on the event screen.
+    private func captureLead(named first: String) {
+        app.buttons["event.capture"].tap()
+        let field = app.textFields["capture.firstName"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText(first)
+        let save = app.buttons["capture.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 8), "back on the event screen")
+    }
+
+    /// Issue #119 as reported: a rep signs in on a fresh phone and opens the event. At a glance
+    /// must show the team's lead (and its Hot flag) at once, before Leads was ever visited.
+    func testFreshSignInShowsTheTeamsLeadAtAGlance() {
+        launch(teammate: "present", ["UITEST_SIGNED_OUT": "1", "UITEST_AUTH_METHODS": "otp,dev"])
+        let email = app.textFields["signin.email"]
+        XCTAssertTrue(email.waitForExistence(timeout: 10), "starts on the sign-in screen")
+        email.tap()
+        email.typeText("rep@example.com")
+        app.buttons["signin.dev"].tap()
+        XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 10), "signed in")
+        openEvent(eventName: "Fresh Phone Show")
+        XCTAssertTrue(waitForCaptured(1), "Captured counts the teammate's server-only lead")
+        XCTAssertTrue(waitForTile("Hot: 1"), "the teammate's hot flag counts too")
+        XCTAssertTrue(waitForTile("To review: 0"))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "event-at-a-glance-after-sign-in"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    /// The rep's own capture and the teammate's lead each count once: the pull that runs when the
+    /// event screen reappears after Save (while the ingest may still be in flight) must not add a
+    /// copy of the rep's lead, and a trip to Leads and back must not either.
+    func testOwnCaptureAndTeammateLeadEachCountOnce() {
+        launch(teammate: "present")
+        openEvent(eventName: "Shared Show")
+        XCTAssertTrue(waitForCaptured(1), "the teammate's lead")
+        captureLead(named: "Ada")
+        XCTAssertTrue(waitForCaptured(2), "the rep's capture joins the teammate's lead")
+        XCTAssertTrue(capturedNeverReads(3, within: 4), "no duplicate after the return pull settles")
+        app.buttons["event.viewLeads"].tap()
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.firstMatch.tap()  // back to the event screen: it pulls again
+        XCTAssertTrue(waitForCaptured(2))
+        XCTAssertTrue(capturedNeverReads(3, within: 4), "repeat pulls stay at two leads")
+        XCTAssertTrue(waitForTile("Hot: 1"), "only the teammate's lead is hot")
+    }
+
+    /// Pins the call order the auth-fault tests in LocalDataUITests rely on: the event screen
+    /// pulls again every time it reappears, not just on first open. Here the teammate deleted
+    /// their lead after the first pull, so coming back from Capture without saving drops it.
+    func testComingBackToTheEventScreenPullsAgain() {
+        launch(teammate: "vanishes")
+        openEvent(eventName: "Shared Show")
+        XCTAssertTrue(waitForCaptured(1), "first pull: the teammate's lead")
+        app.buttons["event.capture"].tap()
+        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 8))
+        app.navigationBars.buttons.firstMatch.tap()  // leave Capture without saving
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 8), "back on the event screen")
+        XCTAssertTrue(waitForCaptured(0, timeout: 10), "the return pull removes the lead the teammate deleted")
+        XCTAssertTrue(waitForTile("Hot: 0"))
     }
 
     func testTeammateLeadCountsAtAGlanceWithoutOpeningLeads() {
