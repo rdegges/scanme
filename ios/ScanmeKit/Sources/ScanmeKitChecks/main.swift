@@ -106,6 +106,32 @@ func syncChecks() {
     c.eq(SyncDisplay(status: .failed, attempts: 3, nonRetryable: false, hasUnsentEdits: false,
                      editSyncPending: false, policy: RetryPolicy(maxAttempts: 3)), .failed,
          "the budget comes from the policy auto-sync uses")
+
+    // Boundaries: the display flips exactly where `RetryPolicy.shouldRetry` does, for any budget.
+    for budget in [0, 1, 2, 12] {
+        let policy = RetryPolicy(maxAttempts: budget)
+        for attempts in [0, budget - 1, budget, budget + 1] where attempts >= 0 {
+            let shown = SyncDisplay(status: .failed, attempts: attempts, nonRetryable: false, hasUnsentEdits: false,
+                                    editSyncPending: false, policy: policy)
+            c.eq(shown == .queued, policy.shouldRetry(afterAttempt: attempts),
+                 "budget \(budget), \(attempts) attempts: queued exactly when auto-sync retries")
+        }
+    }
+    c.eq(display(.failed, attempts: 0, nonRetryable: true), .failed, "a rejection is failed even on attempt zero")
+    c.eq(display(.failed, attempts: 1, nonRetryable: true, unsentEdits: true, editPending: true), .failed,
+         "a pending edit does not hide a rejected ingest")
+    c.eq(display(.failed, unsentEdits: true, editPending: true), .queued,
+         "a retried ingest carrying a queued edit is still queued")
+    for status in [SyncStatus.pending, .syncing, .failed, .synced] {
+        c.eq(display(status, unsentEdits: true), .failed, "a stalled edit reads failed whatever the ingest status (\(status))")
+        c.eq(display(status, unsentEdits: false, editPending: true), display(status),
+             "editPending without unsent edits changes nothing (\(status))")
+    }
+    // The stored status never reads as Failed on its own: only nonRetryable, the budget, or a stalled edit do.
+    for status in [SyncStatus.pending, .syncing, .synced] {
+        c.ok(display(status, attempts: 99, nonRetryable: true) != .failed,
+             "\(status) with stale failure bookkeeping is not failed")
+    }
 }
 
 // MARK: - API client (mock URLProtocol)

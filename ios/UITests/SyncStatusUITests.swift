@@ -60,6 +60,16 @@ final class SyncStatusUITests: XCTestCase {
         XCTAssertTrue(failedState.waitForExistence(timeout: 10), "the send attempt finished")
     }
 
+    private func anything(labelContainsIgnoringCase text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+    }
+
+    /// Open the lead and return once its detail screen is up.
+    private func openLeadDetail() {
+        app.staticTexts["Ada"].tap()
+        XCTAssertTrue(app.textFields["lead.firstName"].waitForExistence(timeout: 5), "lead detail")
+    }
+
     private var leadRow: XCUIElement { app.cells.containing(.staticText, identifier: "Ada").firstMatch }
 
     /// Swipe the row open and wait for its Retry action (a swipe action may expose only its title).
@@ -86,6 +96,7 @@ final class SyncStatusUITests: XCTestCase {
         XCTAssertFalse(anything(labelContains: "Could not connect").exists, "no raw transport error is shown")
         XCTAssertTrue(anything(labelContains: "1 queued").exists, "the header counts it as queued")
         XCTAssertFalse(anything(labelContains: "failed").exists, "nothing reads as failed")
+        XCTAssertFalse(anything(labelContainsIgnoringCase: "failed").exists, "nothing reads as Failed in any case")
 
         backToEvents()
         XCTAssertTrue(anything(labelContains: "1 leads queued to sync").waitForExistence(timeout: 5),
@@ -105,6 +116,29 @@ final class SyncStatusUITests: XCTestCase {
         backToEvents()
         XCTAssertTrue(app.descendants(matching: .any)["events.failed"].waitForExistence(timeout: 5),
                       "the toolbar shows the failure")
+    }
+
+    /// UITEST_INGEST_FAILS=1 is a 503, the most common outage; it must read the same as a dead host,
+    /// and the lead detail's chip must agree with the row.
+    func testServerUnavailableReadsQueuedInTheRowAndTheDetail() {
+        captureLead(ingestFails: "1")
+        waitForTheSendToFail()
+        XCTAssertTrue(app.staticTexts["Sync status: Queued"].exists, "row chip")
+        XCTAssertTrue(app.staticTexts["lead.queuedNote"].exists, "calm note")
+        XCTAssertFalse(anything(labelContains: "503").exists, "no raw status code is shown")
+        XCTAssertFalse(anything(labelContainsIgnoringCase: "failed").exists, "nothing reads as failed")
+
+        openLeadDetail()
+        XCTAssertTrue(app.staticTexts["Sync status: Queued"].firstMatch.waitForExistence(timeout: 5), "detail chip")
+        XCTAssertFalse(app.staticTexts["Sync status: Failed"].exists, "the detail does not say Failed")
+    }
+
+    func testRejectedLeadDetailStillSaysFailed() {
+        captureLead(ingestFails: "rejected")
+        XCTAssertTrue(app.staticTexts["Sync status: Failed"].waitForExistence(timeout: 10), "row chip")
+        openLeadDetail()
+        XCTAssertTrue(app.staticTexts["Sync status: Failed"].firstMatch.waitForExistence(timeout: 5), "detail chip")
+        XCTAssertFalse(app.staticTexts["Sync status: Queued"].exists)
     }
 
     func testRetryableFailureKeepsManualRetry() {
