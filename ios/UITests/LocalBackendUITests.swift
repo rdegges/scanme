@@ -199,6 +199,85 @@ final class LocalBackendUITests: XCTestCase {
         signOut()
     }
 
+    /// The real worker ends a photo lead as `needs_review` when an event's required question is
+    /// unanswered. The phone must parse that state, merge the stub extraction, and show the name
+    /// in the capture strip and the lead list (the bug: it showed "New lead" and never merged).
+    func testNeedsReviewPhotoShowsTheRealExtractedName() async throws {
+        let config = ProcessInfo.processInfo.environment
+        guard config["SCANME_LOCAL_E2E_CONFIRM"] == "synthetic-data-only",
+              let rawURL = config["SCANME_LOCAL_E2E_URL"],
+              let email = config["SCANME_LOCAL_E2E_EMAIL"] else {
+            throw XCTSkip("Set SCANME_LOCAL_E2E_* for a disposable local stack and simulator.")
+        }
+        continueAfterFailure = false
+        baseURL = try XCTUnwrap(URL(string: rawURL))
+        XCTAssertTrue(["localhost", "127.0.0.1", "::1"].contains(baseURL.host ?? ""),
+                      "This test is restricted to a local, disposable backend")
+        let session = try await object("/v1/auth/dev", method: "POST", body: ["email": email])
+        token = try XCTUnwrap(session["access_token"] as? String)
+
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST"] = "0"
+        app.launch()
+        if app.buttons["events.accountMenu"].waitForExistence(timeout: 3) { signOut() }
+        XCTAssertTrue(app.buttons["signin.settings"].waitForExistence(timeout: 30))
+        app.buttons["signin.settings"].tap()
+        let server = app.textFields["settings.serverURL"]
+        XCTAssertTrue(server.waitForExistence(timeout: 5))
+        if app.buttons["settings.serverURL.clear"].exists { app.buttons["settings.serverURL.clear"].tap() }
+        server.tap()
+        server.typeText(rawURL)
+        app.buttons["Save server URL"].tap()
+        app.buttons["Done"].tap()
+        signIn(email)
+
+        let title = "Native Review QA " + String(UUID().uuidString.prefix(8)).lowercased()
+        let createdData = try await request("/v1/events", method: "POST",
+                                            body: ["name": title, "timezone": "UTC", "starts_at": "2026-09-07"],
+                                            expected: 201)
+        let created = try XCTUnwrap(JSONSerialization.jsonObject(with: createdData) as? [String: Any])
+        let eventID = try XCTUnwrap(created["id"] as? String)
+        _ = try await request("/v1/events/\(eventID)/custom-fields", method: "POST",
+                              body: ["key": "budget", "label": "Budget", "field_type": "text", "required": true],
+                              expected: 201)
+        app.terminate()
+        app.launch()
+        openEvent(title)
+
+        app.buttons["event.scan"].tap()
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 10))
+        await fulfillment(of: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 10)
+        shutter.tap()
+        let photo = try await waitForLead(eventID) {
+            $0["source_type"] as? String == "photo" && $0["extraction_state"] as? String == "needs_review"
+        }
+        XCTAssertEqual(photo["first_name"] as? String, "Ada", "The stub extractor filled the server lead")
+        XCTAssertEqual(photo["needs_review"] as? Bool, true)
+        let chip = app.buttons["capture.recent.review"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10))
+        let named = expectation(for: NSPredicate(format: "label CONTAINS 'Ada Lovelace'"), evaluatedWith: chip)
+        let strip = await XCTWaiter.fulfillment(of: [named], timeout: 20)
+        XCTAssertEqual(strip, .completed, "Strip shows \"\(chip.label)\"")
+        XCTAssertTrue(chip.label.contains("Tap to review"), chip.label)
+        shot("local-backend-needs-review-strip")
+        app.buttons["capture.done"].tap()
+        openLeads()
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: 5))
+        shot("local-backend-needs-review-list")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // Keep the fictional photo lead as evidence; archive only the event this run created.
+        app.buttons["event.edit"].tap()
+        visible(app.buttons["editEvent.archive"]).tap()
+        app.buttons["editEvent.archive.confirm"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 10))
+        let archived = try await object("/v1/events/\(eventID)")
+        XCTAssertEqual(archived["status"] as? String, "archived")
+        signOut()
+    }
+
     private func signIn(_ email: String) {
         let field = app.textFields["signin.email"]
         XCTAssertTrue(field.waitForExistence(timeout: 15))
