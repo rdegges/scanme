@@ -25,7 +25,7 @@ ios/
 
 ## Build
 
-Requires **Xcode 26** with an iOS 26 Simulator. XcodeGen builds the project:
+Requires **Xcode 26 or later** with an iOS 26 Simulator. XcodeGen builds the project:
 
 ```sh
 brew install xcodegen          # one-time
@@ -80,6 +80,9 @@ xcodebuild test -project Scanme.xcodeproj -scheme Scanme \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
   -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
 ```
+
+On Xcode 27, the iPhone 17 Pro simulators exist only on iOS 26.x runtimes, and more than one can
+share the name. Address the simulator by its UDID: `-destination 'id=<UDID>'`.
 
 CI runs both on every pull request that touches `ios/`.
 
