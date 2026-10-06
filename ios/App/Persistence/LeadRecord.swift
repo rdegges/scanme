@@ -125,6 +125,14 @@ final class LeadRecord {
                     hasUnsentEdits: dirtyFieldsJSON != nil, editSyncPending: pendingEditSync)
     }
 
+    /// The `lastError` the SyncService stores when a 401 survives the token refresh. The lead stays
+    /// pending, but the rep must sign in again before it can sync.
+    static let signInExpiredMessage = "Sign-in expired — sign in again to sync."
+
+    /// True when `lastError` asks the rep to act. Keyed on the sign-in error itself, not on a
+    /// pending status: a retryable error survives a reset to pending on the next launch.
+    var lastErrorNeedsRep: Bool { syncDisplay == .failed || lastError == LeadRecord.signInExpiredMessage }
+
     var extractionState: ExtractionState? {
         get { extractionStateRaw.flatMap(ExtractionState.init(rawValue:)) }
         set { extractionStateRaw = newValue?.rawValue }

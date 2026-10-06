@@ -360,7 +360,7 @@ final class SyncService {
             // I2: a 401 escapes only after APIClient's single refresh failed → auth is dead. Don't
             // burn an attempt or mark Failed; leave it pending to drain after re-auth, and re-auth.
             record.status = .pending
-            record.lastError = "Sign-in expired — sign in again to sync."
+            record.lastError = LeadRecord.signInExpiredMessage
             try? context.save()
         } catch let error as APIError {
             fail(record, status: error.status, message: "\(error.status): \(error.message)")

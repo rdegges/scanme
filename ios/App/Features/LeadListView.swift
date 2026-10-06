@@ -285,8 +285,8 @@ private struct LeadRow: View {
             }
 
             if let error = lead.lastError, !error.isEmpty {
-                // A pending lead's error is the sign-in prompt, which the rep must act on.
-                if lead.syncDisplay == .failed || lead.status == .pending {
+                // A failed lead's error and the sign-in prompt both need the rep to act.
+                if lead.lastErrorNeedsRep {
                     Text(error)
                         .font(Theme.Typography.caption)
                         .foregroundStyle(Theme.Palette.error)
