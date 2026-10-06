@@ -127,7 +127,8 @@ final class ManualEntryEdgeUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(form.frame.height, last.frame.height, "No room for even one row: \(form.frame)")
         XCTAssertTrue(form.frame.contains(CGPoint(x: last.frame.midX, y: last.frame.midY)),
                       "Focused Last name is off screen: \(last.frame) vs \(form.frame)")
-        XCTAssertLessThanOrEqual(last.frame.maxY, save.frame.minY + 1, "Save covers Last name")
+        XCTAssertFalse(save.frame.intersects(last.frame),
+                       "Save covers Last name: \(save.frame) vs \(last.frame)")
     }
 
     // MARK: - Helpers
