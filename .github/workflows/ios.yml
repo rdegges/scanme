@@ -47,7 +47,9 @@ jobs:
     # Build with an Xcode 26-capable runner. The app deploys back to iOS 18, but testing an
     # installed iOS 26 simulator does not replace the minimum-version physical-device gate.
     runs-on: macos-26
-    timeout-minutes: 30
+    # The suite passed 87 tests in 30 minutes before the old limit cut it off (snyk-internal run
+    # 37490152299); it now has about 130 tests.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
