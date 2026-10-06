@@ -7,7 +7,11 @@ import XCTest
 /// park before returning it, so an old snapshot lands after a newer pull, or (b) fail like a booth
 /// with no signal or a view whose task was cancelled.
 private actor PullControlAPI: ScanmeAPI {
-    enum Mode: Sendable { case passThrough, parkFirstResponse, parkFirstIngestResponse, fail(any Error & Sendable) }
+    enum Mode: Sendable {
+        case passThrough, parkFirstResponse, parkFirstIngestResponse, fail(any Error & Sendable)
+        /// The first list call parks with the server's answer; every later one fails.
+        case parkFirstResponseThenFail(any Error & Sendable)
+    }
 
     private let base: FakeAPI
     private let mode: Mode
@@ -57,6 +61,11 @@ private actor PullControlAPI: ScanmeAPI {
             // The server answers now; the answer reaches the app later (a slow network leg).
             let response = try await base.listLeads(eventId: eventId)
             guard listCalls == 1 else { return response }
+            await parkHere()
+            return response
+        case .parkFirstResponseThenFail(let error):
+            guard listCalls == 1 else { throw error }
+            let response = try await base.listLeads(eventId: eventId)
             await parkHere()
             return response
         }
@@ -166,6 +175,62 @@ final class EventScreenPullTests: XCTestCase {
         XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "a stale pull must not re-create a deleted lead")
         let calls = await api.listLeadsCallCount()
         XCTAssertEqual(calls, 2)
+    }
+
+    /// The event screen's pull is in flight; the rep moves on, and the next screen's pull is
+    /// cancelled (or fails offline). The failed pull applied nothing, so it must not make the
+    /// older pull drop its good answer: the teammate's lead still lands.
+    func testNewerFailedPullDoesNotDropAnOlderPullsGoodResponse() async throws {
+        let api = PullControlAPI(base: FakeAPI(teammate: .present), mode: .parkFirstResponseThenFail(CancellationError()))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "Cancelled")
+
+        let eventScreenPull = Task { await sync.pullLeads(eventID: eventID) }
+        await api.waitUntilFirstResponseIsParked()
+        await sync.pullLeads(eventID: eventID)  // cancelled before the server answered
+
+        await api.release()
+        await eventScreenPull.value
+
+        let stored = try leads(context, eventID: eventID)
+        XCTAssertEqual(stored.count, 1, "Captured = 1: the older pull's teammate lead lands")
+        XCTAssertEqual(stored.first?.firstName, "Grace")
+        let calls = await api.listLeadsCallCount()
+        XCTAssertEqual(calls, 2)
+    }
+
+    /// The event screen's pull leaves before the rep's photo capture reaches the server, so its
+    /// complete snapshot lacks the capture. The capture's ingest lands first and gives the record
+    /// a server id; the late snapshot cannot prove that lead was deleted, so it must not remove
+    /// the record or its photo.
+    func testPullSnapshotTakenBeforeTheCapturesIngestDoesNotRemoveIt() async throws {
+        let fake = FakeAPI()
+        let api = PullControlAPI(base: fake, mode: .parkFirstResponse)
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "Own photo")
+        let file = try ImageStore.write(Data("fictional badge".utf8), name: "test-\(UUID()).jpg")
+        defer { ImageStore.delete(path: file.path) }
+        let capture = LeadRecord(eventID: eventID, sourceType: "photo", imageLocalPath: file.path)
+        context.insert(capture)
+        try context.save()
+
+        let eventScreenPull = Task { await sync.pullLeads(eventID: eventID) }
+        await api.waitUntilFirstResponseIsParked()  // the server's answer holds no lead
+        await sync.sync(capture)                     // CaptureView's save: the ingest lands
+        XCTAssertEqual(capture.status, .synced)
+        XCTAssertNotNil(capture.serverLeadID)
+
+        await api.release()
+        await eventScreenPull.value
+
+        let stored = try leads(context, eventID: eventID)
+        XCTAssertEqual(stored.count, 1, "the rep's capture is still on the device")
+        XCTAssertEqual(stored.first?.clientUUID, capture.clientUUID)
+        XCTAssertEqual(stored.first?.status, .synced)
+        XCTAssertEqual(stored.first?.imageLocalPath, file.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the photo stays on disk")
     }
 
     /// Control for the overlap test: the same parked snapshot, with no newer pull, does land.
