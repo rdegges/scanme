@@ -25,7 +25,7 @@ ios/
 
 ## Build
 
-Requires **Xcode 26** with an iOS 26 Simulator. XcodeGen builds the project:
+Requires **Xcode 26 or later** with an iOS 26 Simulator. XcodeGen builds the project:
 
 ```sh
 brew install xcodegen          # one-time
