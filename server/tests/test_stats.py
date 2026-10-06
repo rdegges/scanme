@@ -202,9 +202,9 @@ async def test_leaderboard_ranks_categories_and_my_rank(client):
     assert bn[0]["note_rate"] == pytest.approx(2 / 3)
     assert ids["owner"] not in {row["user_id"] for row in bn}
 
-    # Most hot: Bob 2 > Alice 1 > Owner 0.
+    # Most hot: Bob 2 > Alice 1; Owner (0 hot) is not on this board.
     mh = lb["most_hot"]
-    assert [(row["user_id"], row["hot_leads"]) for row in mh][:2] == [
+    assert [(row["user_id"], row["hot_leads"]) for row in mh] == [
         (ids["bob"], 2),
         (ids["alice"], 1),
     ]
@@ -383,6 +383,43 @@ async def test_best_notes_rate_ties_break_on_note_count_then_share_rank(client, 
     assert got[0] == (ids["six"], 1)
     assert set(got[1:3]) == {(ids["three_a"], 2), (ids["three_b"], 2)}
     assert got[3] == (ids["half"], 4)
+
+
+async def test_most_hot_excludes_reps_with_no_hot_leads(client):
+    """A rep with 0 hot leads never ranks in Most Hot, even with more leads (and a higher
+    score) than the rep who has the only hot lead. They keep their main-board rank."""
+    owner = (await otp_login(client, "owner@example.com"))["access_token"]
+    mate = (await otp_login(client, "mate@example.com"))["access_token"]
+    owner_id, mate_id = await _me_id(client, owner), await _me_id(client, mate)
+    eid = (await create_event(client, owner))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    for i in range(3):  # owner: 3 leads with notes, none hot -> score 9, tops the main board
+        await _post_lead(client, owner, eid, captured_at=ts, email=f"o{i}@ex.com", notes="n")
+    await _post_lead(client, mate, eid, captured_at=ts, email="m1@ex.com", hot_flag=True)
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(owner))).json()
+    assert [(r["user_id"], r["rank"], r["hot_leads"]) for r in lb["most_hot"]] == [
+        (mate_id, 1, 1)
+    ]
+    assert lb["most_leads"][0]["user_id"] == owner_id
+    assert lb["my_rank"] == 1
+
+
+async def test_most_hot_is_empty_when_no_rep_has_a_hot_lead(client):
+    """When nobody has a hot lead, Most Hot is an empty list, not every rep tied at 0."""
+    owner = (await otp_login(client, "owner@example.com"))["access_token"]
+    mate = (await otp_login(client, "mate@example.com"))["access_token"]
+    eid = (await create_event(client, owner))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    for i in range(3):
+        await _post_lead(client, owner, eid, captured_at=ts, email=f"o{i}@ex.com")
+    await _post_lead(client, mate, eid, captured_at=ts, email="m1@ex.com", notes="demo")
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(owner))).json()
+    assert len(lb["most_leads"]) == 2
+    assert lb["most_hot"] == []
 
 
 async def test_rank_ties_share_rank_and_skip(client):

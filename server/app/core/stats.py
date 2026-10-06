@@ -276,7 +276,10 @@ async def leaderboard(
     best_notes = _competition_rank(
         eligible, key=lambda t: (-(t.note_rate or 0.0), -t.leads_with_notes)
     )
-    most_hot = _competition_rank(rollup, key=lambda t: (-t.hot_leads, -t.score))
+    # Most hot: a rep with no hot leads never ranks, so the board is empty when nobody has one.
+    most_hot = _competition_rank(
+        [t for t in rollup if t.hot_leads > 0], key=lambda t: (-t.hot_leads, -t.score)
+    )
 
     my_rank = next((s.rank for s in most_leads if s.user_id == caller_id), None)
     return LeaderboardResponse(
