@@ -35,7 +35,9 @@ final class LocalDataUITests: XCTestCase {
     }
 
     /// From event detail: capture one manual lead and come back. With an auth fault armed, the
-    /// event screen's lead pull on return is the first call to fail, so it never settles there.
+    /// first call after the ingest fails and signs out, so it never settles there. The event
+    /// screen's fetch and pull on return can both reach the server before the ingest does; if no
+    /// sign-in screen shows up, open Leads, whose pull comes after it.
     private func captureLead(named first: String, returnsToEvent: Bool = true) {
         app.buttons["event.capture"].tap()
         let field = app.textFields["capture.firstName"]
@@ -45,7 +47,12 @@ final class LocalDataUITests: XCTestCase {
         let save = app.buttons["capture.save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         save.tap()
-        guard returnsToEvent else { return }
+        guard returnsToEvent else {
+            guard !app.staticTexts["signin.notice"].waitForExistence(timeout: 3) else { return }
+            let leads = app.buttons["event.viewLeads"]
+            if leads.waitForExistence(timeout: 5), leads.isHittable { leads.tap() }
+            return
+        }
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 8), "back on event detail")
     }
 
