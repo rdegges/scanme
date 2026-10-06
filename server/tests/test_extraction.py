@@ -302,6 +302,170 @@ async def test_extraction_keeps_a_clear_sent_before_the_field_was_ever_filled(cl
     assert lead["first_name"] == "Ada", "untouched fields still extract normally"
 
 
+async def _corrections_of(lead_id) -> list:
+    from sqlalchemy import select
+
+    from app.database import SessionLocal
+    from app.models import AdminActivity
+
+    async with SessionLocal() as s:
+        return list(
+            (
+                await s.execute(
+                    select(AdminActivity).where(
+                        AdminActivity.action == "lead.corrected",
+                        AdminActivity.target_id == uuid.UUID(lead_id),
+                    )
+                )
+            ).scalars()
+        )
+
+
+async def test_a_pending_clear_claims_only_the_fields_it_names(client, monkeypatch):
+    """#103: the clear claims `company`, and nothing else. Every other empty field (named in
+    the same request or not) is still the extraction's to fill."""
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    teammate = (await otp_login(client, "teammate@example.com"))["access_token"]
+    r = await client.patch(
+        f"/v1/leads/{lead_id}",
+        json={"company": None, "notes": "Met at the booth"},
+        headers=auth(teammate),
+    )
+    assert r.status_code == 200, r.text
+    await _run_worker(client, token, lead_id, key)
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    assert lead["company"] is None
+    assert lead["notes"] == "Met at the booth"
+    assert (lead["first_name"], lead["last_name"]) == ("Ada", "Lovelace")
+    assert lead["job_title"] == "Chief Mathematician"
+    assert lead["country"] == "United Kingdom"
+    assert lead["email"] == "ada@analyticalengines.example"
+
+
+async def test_a_pending_clear_is_a_material_change_an_open_form_notices(client, monkeypatch):
+    """The clear now writes (it claims the field), so like every other write it must move
+    updated_at and name its editor: a portal form read before it is stale."""
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, _ = await _ingest_photo(client, token, event_id)
+    before = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    teammate_login = await otp_login(client, "teammate@example.com")
+    teammate = teammate_login["access_token"]
+    teammate_id = (await client.get("/v1/me", headers=auth(teammate))).json()["id"]
+    r = await client.patch(f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(teammate))
+    assert r.status_code == 200, r.text
+    assert r.json()["updated_at"] > before["updated_at"]
+    assert r.json()["updated_by"] == teammate_id
+    stale = await client.patch(
+        f"/v1/leads/{lead_id}",
+        json={"company": "Stale form", "expected_updated_at": before["updated_at"]},
+        headers=auth(token),
+    )
+    assert stale.status_code == 409, stale.text
+
+
+async def test_repeating_a_pending_clear_is_a_no_op(client, monkeypatch):
+    """Idempotency: once the clear owns the field, the same clear again (a phone retrying a
+    queued edit) changes nothing, so it must not keep invalidating open forms."""
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    first = await client.patch(f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(token))
+    again = await client.patch(f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(token))
+    assert first.status_code == again.status_code == 200
+    assert again.json()["updated_at"] == first.json()["updated_at"]
+    # The owner is an administrator: the claim is one correction, the retry records nothing.
+    rows = await _corrections_of(lead_id)
+    assert [r.changed_fields for r in rows] == [["company"]]
+    await _run_worker(client, token, lead_id, key)
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    assert lead["company"] is None
+
+
+async def test_a_clear_after_extraction_left_a_field_empty_survives_a_retry(client, monkeypatch):
+    """The extraction found no company; the rep confirms "no company". Repeating that clear is
+    a no-op whatever the first one did, and the field stays empty."""
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, json.dumps({"fields": {"first_name": "Ada"}}).encode())
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    await _run_worker(client, token, lead_id, key)
+    first = await client.patch(f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(token))
+    again = await client.patch(f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(token))
+    assert first.status_code == again.status_code == 200
+    assert again.json()["updated_at"] == first.json()["updated_at"]
+    assert again.json()["company"] is None and again.json()["first_name"] == "Ada"
+
+
+async def test_clearing_an_empty_field_on_a_manual_lead_stays_a_no_op(client):
+    """The exception is for photo leads only. A manual lead has no extraction to fence off, so
+    clearing a field that is already empty keeps the "a save that changes nothing" rule: no
+    new updated_at, no last-editor attribution, no activity row."""
+    token, event_id = await _setup(client)
+    body = {
+        "client_uuid": str(uuid.uuid4()),
+        "captured_at": "2026-05-04T10:15:00-07:00",
+        "source_type": "manual",
+        "first_name": "Ada",
+    }
+    created = await client.post(
+        f"/v1/events/{event_id}/leads",
+        json=body,
+        headers={**auth(token), "Idempotency-Key": body["client_uuid"]},
+    )
+    assert created.status_code == 201, created.text
+    lead = created.json()
+    r = await client.patch(
+        f"/v1/leads/{lead['id']}", json={"company": None, "job_title": None}, headers=auth(token)
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["updated_at"] == lead["updated_at"]
+    assert r.json()["updated_by"] is None
+    assert await _corrections_of(lead["id"]) == []
+
+
+async def test_a_pending_clear_of_an_already_owned_field_is_a_no_op(client, monkeypatch):
+    """A field the rep already cleared (it has a value at ingest, so the first clear is a real
+    change) is owned; clearing it again while extraction is pending changes nothing."""
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id, company="Typo Co")
+    first = await client.patch(f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(token))
+    again = await client.patch(f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(token))
+    assert again.json()["updated_at"] == first.json()["updated_at"]
+    assert len(await _corrections_of(lead_id)) == 1
+    await _run_worker(client, token, lead_id, key)
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    assert lead["company"] is None
+
+
+@pytest.mark.xfail(
+    reason="PROPOSED CONTRACT (not agreed): a pending clear sets updated_by, so the worker "
+    "takes the 'teammate already finished this lead' branch and skips review_reasons; the "
+    "lead ends 'done' with no company and needs_review False. A manual lead re-derives the "
+    "flag on the same clear and ends needs_review True.",
+    strict=False,
+)
+async def test_proposed_contract_a_pending_clear_of_company_still_flags_review(
+    client, monkeypatch
+):
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    teammate = (await otp_login(client, "teammate@example.com"))["access_token"]
+    r = await client.patch(f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(teammate))
+    assert r.status_code == 200, r.text
+    poll = await _run_worker(client, token, lead_id, key)
+    assert poll["needs_review"] is True, "missing_company is a review reason (M1 §15)"
+
+
 async def test_transient_failure_retries_then_succeeds(client, monkeypatch):
     # B2(a): a transient blip (image fetch fails once) must RETRY via ARQ and then succeed —
     # not finalize to 'failed' on the first attempt.
