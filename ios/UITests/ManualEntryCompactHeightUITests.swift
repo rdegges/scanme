@@ -1,0 +1,197 @@
+import UIKit
+import XCTest
+
+/// iPhone landscape (compact height) moves manual-entry Save from the bottom bar to the
+/// navigation bar, and moves the required-answers message into the Details section footer
+/// (AI-3938). These pin that move: one Save at a time, in the right place, with the same rule,
+/// and the draft survives the rotation that swaps them.
+@MainActor
+final class ManualEntryCompactHeightUITests: XCTestCase {
+    private var app: XCUIApplication!
+    private let requiredMessage = "Answer required event questions to save."
+
+    override func setUp() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// The landscape flow end to end: Save starts disabled, enables on content, and a tap on it
+    /// with the keyboard still up saves what was typed (no Done first).
+    func testLandscapeNavigationBarSaveSavesWithKeyboardUp() {
+        openCapture(event: "Compact Expo")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let save = app.buttons["capture.save"]
+        XCTAssertTrue(app.navigationBars["New lead"].buttons["capture.save"].waitForExistence(timeout: 5),
+                      "Landscape Save belongs in the navigation bar")
+        assertSingleSave()
+        XCTAssertFalse(save.isEnabled, "An empty lead must not be savable in landscape")
+
+        let first = app.textFields["capture.firstName"]
+        first.tap()
+        first.typeText("Ada")
+        app.keyboards.buttons["next"].tap()
+        let last = app.textFields["capture.lastName"]
+        last.typeText("Lovelace")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "The keyboard must still be up for this case")
+        XCTAssertTrue(save.isEnabled, "Typed content must enable landscape Save")
+        XCTAssertTrue(save.isHittable)
+        shot("compact-save-enabled-keyboard")
+
+        save.tap()
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5), "Landscape Save did not close the form")
+        app.buttons["event.viewLeads"].tap()
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 5),
+                      "Landscape Save lost the field that was focused when Save was tapped")
+    }
+
+    /// Rotating swaps the two Saves. At every step exactly one exists, it sits where the size
+    /// class says, it keeps the enabled rule, and the draft is untouched.
+    func testRotationSwapsSavePlacementAndKeepsDraft() {
+        openCapture(event: "Rotate Expo")
+        let save = app.buttons["capture.save"]
+        let navSave = app.navigationBars["New lead"].buttons["capture.save"]
+        let first = app.textFields["capture.firstName"]
+        first.tap()
+        first.typeText("Grace")
+
+        assertSingleSave()
+        XCTAssertFalse(navSave.exists, "Portrait must not show Save in the navigation bar")
+        XCTAssertEqual(save.label, "Save lead")
+        XCTAssertTrue(save.isEnabled)
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(navSave.waitForExistence(timeout: 5), "Landscape Save belongs in the navigation bar")
+        assertSingleSave()
+        XCTAssertTrue(save.isEnabled, "Rotation must not change the enabled rule")
+        XCTAssertEqual(first.value as? String, "Grace", "Rotation lost the draft")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(navSave.waitForNonExistence(timeout: 5), "Back in portrait, Save leaves the navigation bar")
+        assertSingleSave()
+        XCTAssertEqual(save.label, "Save lead")
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertEqual(first.value as? String, "Grace", "Rotating back lost the draft")
+
+        save.tap()
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+        app.buttons["event.viewLeads"].tap()
+        XCTAssertTrue(app.staticTexts["Grace"].waitForExistence(timeout: 5))
+    }
+
+    /// A required event question blocks Save. Portrait says why under the bar; landscape has no
+    /// bar, so the Details footer says it instead. The message shows once, never twice, and goes
+    /// away with Save's block once the question is answered in landscape.
+    func testRequiredAnswerMessageFollowsSaveIntoCompactHeight() {
+        launch()
+        createEvent("Required Expo")
+        addRequiredQuestion("Budget")
+        app.buttons["event.capture"].tap()
+        let save = app.buttons["capture.save"]
+        let message = app.staticTexts.matching(NSPredicate(format: "label == %@", requiredMessage))
+        let first = app.textFields["capture.firstName"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        first.tap()
+        first.typeText("Ada")
+        app.buttons["capture.keyboardDone"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+
+        XCTAssertFalse(save.isEnabled, "A missing required answer must block portrait Save")
+        XCTAssertEqual(message.count, 1, "Portrait shows the required message once, in the Save bar")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.navigationBars["New lead"].buttons["capture.save"].waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled, "A missing required answer must block landscape Save")
+        let form = app.collectionViews.firstMatch
+        let budget = app.textFields["custom.budget"]
+        // Keyboard is down, so an element swipe scrolls the form (a coordinate drag does not
+        // map reliably once the device is rotated).
+        for _ in 0..<10 where !(message.firstMatch.exists && message.firstMatch.isHittable && budget.isHittable) {
+            form.swipeUp(velocity: .slow)
+        }
+        XCTAssertEqual(message.count, 1, "Landscape shows the required message once, in the Details footer")
+        XCTAssertTrue(message.firstMatch.isHittable, "The landscape required message is off screen")
+        XCTAssertGreaterThan(message.firstMatch.frame.minY, budget.frame.minY,
+                             "The message belongs under the event questions")
+        shot("compact-required-footer")
+
+        budget.tap()
+        budget.typeText("50000")
+        app.buttons["capture.keyboardDone"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(message.firstMatch.waitForNonExistence(timeout: 5), "The message must go once the question is answered")
+        XCTAssertTrue(save.isEnabled, "Answering the question must enable landscape Save")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.navigationBars["New lead"].buttons["capture.save"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(message.count, 0, "Portrait must not bring back the answered message")
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+    }
+
+    // MARK: - Helpers
+
+    /// Two `capture.save` buttons would let a test (or VoiceOver user) reach the wrong one.
+    private func assertSingleSave(file: StaticString = #filePath, line: UInt = #line) {
+        let all = app.buttons.matching(identifier: "capture.save")
+        XCTAssertEqual(all.count, 1, "Exactly one Save must exist", file: file, line: line)
+    }
+
+    private func launch() {
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST"] = "1"
+        app.launch()
+    }
+
+    private func openCapture(event: String) {
+        launch()
+        createEvent(event)
+        app.buttons["event.capture"].tap()
+        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
+    }
+
+    private func createEvent(_ title: String) {
+        XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 10))
+        app.buttons["events.empty.create"].tap()
+        let name = app.textFields["createEvent.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(title)
+        app.buttons["createEvent.submit"].tap()
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
+        app.staticTexts[title].tap()
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+    }
+
+    private func addRequiredQuestion(_ label: String) {
+        app.buttons["event.edit"].tap()
+        let fields = app.buttons["editEvent.fields"]
+        for _ in 0..<8 where !(fields.exists && fields.isHittable) { app.swipeUp() }
+        fields.tap()
+        let field = app.textFields["fields.label"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(label + "\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let required = app.switches["fields.required"]
+        required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(required.value as? String, "1")
+        app.buttons["fields.add"].tap()
+        XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 5))
+        app.navigationBars["Custom fields"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
+        app.navigationBars["Edit Event"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+    }
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
