@@ -1,6 +1,7 @@
 import ScanmeKit
 import SwiftData
 import SwiftUI
+import UIKit
 
 /// Manual lead-entry form (BUILD_PLAN §10). Scanner-first and fully offline: Save inserts a
 /// `LeadRecord`, persists, and dismisses *immediately* — no network on the save path. The
@@ -24,6 +25,26 @@ struct CaptureView: View {
     // Pushed onto the event's navigation stack, so it must not wrap itself in another
     // `NavigationStack` — a nested stack breaks the parent's push (it pops to the root).
     var body: some View {
+        // Save sits below the form, not over it: an inset bar lets fields scroll beneath it,
+        // and with the keyboard up a tap meant for the next field could land on Save.
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                form
+                    // The form ends at Save, so with the keyboard up it shows only a few rows
+                    // and builds no others; a row it has not built cannot take focus. Scroll the
+                    // focused field in when focus moves, and again once the keyboard settles.
+                    .onChange(of: focusedField) { _, field in
+                        if let field { proxy.scrollTo(field) }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                        if let focusedField { proxy.scrollTo(focusedField) }
+                    }
+            }
+            saveBar
+        }
+    }
+
+    private var form: some View {
         Form {
             Section("Lead") {
                 TextField("First name", text: $model.firstName, prompt: Text("Add first name"))
@@ -33,6 +54,7 @@ struct CaptureView: View {
                     .onSubmit { focusedField = .lastName }
                     .accessibilityIdentifier("capture.firstName")
                     .formFieldLabel("First name")
+                    .id(LeadEntryField.firstName)
                 TextField("Last name", text: $model.lastName, prompt: Text("Add last name"))
                     .textContentType(.familyName)
                     .focused($focusedField, equals: .lastName)
@@ -40,6 +62,7 @@ struct CaptureView: View {
                     .onSubmit { focusedField = .company }
                     .accessibilityIdentifier("capture.lastName")
                     .formFieldLabel("Last name")
+                    .id(LeadEntryField.lastName)
                 TextField("Company", text: $model.company, prompt: Text("Add company"))
                     .textContentType(.organizationName)
                     .focused($focusedField, equals: .company)
@@ -47,6 +70,7 @@ struct CaptureView: View {
                     .onSubmit { focusedField = .jobTitle }
                     .accessibilityIdentifier("capture.company")
                     .formFieldLabel("Company")
+                    .id(LeadEntryField.company)
                 TextField("Job title", text: $model.jobTitle, prompt: Text("Add job title"))
                     .textContentType(.jobTitle)
                     .focused($focusedField, equals: .jobTitle)
@@ -54,6 +78,7 @@ struct CaptureView: View {
                     .onSubmit { focusedField = .email }
                     .accessibilityIdentifier("capture.jobTitle")
                     .formFieldLabel("Job title")
+                    .id(LeadEntryField.jobTitle)
             }
 
             Section("Contact") {
@@ -67,12 +92,14 @@ struct CaptureView: View {
                     .onSubmit { focusedField = .phone }
                     .accessibilityIdentifier("capture.email")
                     .formFieldLabel("Email")
+                    .id(LeadEntryField.email)
                 TextField("Phone", text: $model.phone, prompt: Text("Add phone number"))
                     .textContentType(.telephoneNumber)
                     .keyboardType(.phonePad)
                     .focused($focusedField, equals: .phone)
                     .accessibilityIdentifier("capture.phone")
                     .formFieldLabel("Phone")
+                    .id(LeadEntryField.phone)
                 CountryField(label: "Country", value: $model.country)
                     .accessibilityIdentifier("capture.country")
             }
@@ -85,6 +112,7 @@ struct CaptureView: View {
                     .focused($focusedField, equals: .notes)
                     .accessibilityLabel("Notes")
                     .accessibilityIdentifier("capture.notes")
+                    .id(LeadEntryField.notes)
             }
 
             Section {
@@ -114,9 +142,6 @@ struct CaptureView: View {
                 Button("Done") { focusedField = nil; FormKeyboard.dismiss() }
                     .accessibilityIdentifier("capture.keyboardDone")
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            saveBar
         }
         .onAppear {
             guard !didFocus else { return }

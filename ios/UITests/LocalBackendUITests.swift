@@ -86,13 +86,16 @@ final class LocalBackendUITests: XCTestCase {
         for (key, value) in [("firstName", "Native"), ("lastName", "Attendee"),
                              ("company", "Synthetic Team"), ("email", contactEmail)] {
             let field = app.textFields["capture." + key]
+            let save = app.buttons["capture.save"]
             for _ in 0..<6 {
-                if field.exists, field.isHittable,
-                   field.frame.maxY < app.buttons["capture.save"].frame.minY - 8 { break }
-                // Start inside the form, above its sticky Save bar and the keyboard.
-                // A whole-app swipe starts on the keyboard and does not scroll the form.
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.43))
-                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.28)))
+                if field.exists, field.isHittable, field.frame.maxY < save.frame.minY - 8 { break }
+                // Start inside the form, just above its Save bar and the keyboard. A whole-app
+                // swipe starts on the keyboard, and a fixed point can land on the bar. Drag
+                // slowly: a fling scrolls the field up under the navigation bar.
+                let start = app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: app.frame.width * 0.8, dy: save.frame.minY - 24))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -100)),
+                            withVelocity: .slow, thenHoldForDuration: 0.2)
             }
             XCTAssertTrue(field.isHittable, "Capture field must be reachable: \(key)")
             field.tap()
