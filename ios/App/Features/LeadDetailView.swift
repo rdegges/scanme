@@ -272,7 +272,7 @@ struct LeadDetailView: View {
                 }
                 LeadContactActions(email: lead.email, phone: lead.phoneRaw, linkedIn: lead.linkedinUrl)
                 contactLayout {
-                    SyncStatusChip(status: lead.status)
+                    SyncStatusChip(status: lead.syncDisplay)
                     if let attribution = LeadListRules.attribution(
                         capturedBy: lead.capturedBy, capturedByName: lead.capturedByName,
                         updatedBy: lead.updatedBy, updatedByName: lead.updatedByName, me: env.session.me?.id

@@ -85,6 +85,27 @@ func syncChecks() {
     var failedRetryable = SyncItem(lead: lead()); failedRetryable.markSyncing(); failedRetryable.markFailed("e")
     let due = SyncPlanner.dueItems([pending, synced, failedRetryable], policy: RetryPolicy(maxAttempts: 3))
     c.eq(due.count, 2, "planner returns pending + retryable, skips synced")
+
+    // What the rep sees: a failure auto-sync will retry is queued; only what needs the rep is failed.
+    func display(
+        _ status: SyncStatus, attempts: Int = 1, nonRetryable: Bool = false,
+        unsentEdits: Bool = false, editPending: Bool = false
+    ) -> SyncDisplay {
+        SyncDisplay(status: status, attempts: attempts, nonRetryable: nonRetryable,
+                    hasUnsentEdits: unsentEdits, editSyncPending: editPending, policy: RetryPolicy())
+    }
+    c.eq(display(.failed), .queued, "a retryable transport error is queued, not failed")
+    c.eq(display(.failed, attempts: 11), .queued, "still queued with one attempt of the budget left")
+    c.eq(display(.failed, nonRetryable: true), .failed, "a 4xx rejection is failed")
+    c.eq(display(.failed, attempts: 12), .failed, "a spent retry budget (12 attempts) is failed")
+    c.eq(display(.synced, unsentEdits: true), .failed, "a stalled edit is failed")
+    c.eq(display(.synced, unsentEdits: true, editPending: true), .synced, "an edit still syncing is not failed")
+    c.eq(display(.pending, attempts: 0), .queued, "pending is queued")
+    c.eq(display(.syncing), .syncing, "in flight is syncing")
+    c.eq(display(.synced, attempts: 0), .synced, "synced is synced")
+    c.eq(SyncDisplay(status: .failed, attempts: 3, nonRetryable: false, hasUnsentEdits: false,
+                     editSyncPending: false, policy: RetryPolicy(maxAttempts: 3)), .failed,
+         "the budget comes from the policy auto-sync uses")
 }
 
 // MARK: - API client (mock URLProtocol)

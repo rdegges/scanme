@@ -119,6 +119,12 @@ final class LeadRecord {
         set { statusRaw = newValue.rawValue }
     }
 
+    /// What the rep sees: a failure auto-sync will still retry reads as queued (see `SyncDisplay`).
+    var syncDisplay: SyncDisplay {
+        SyncDisplay(status: status, attempts: attempts, nonRetryable: nonRetryable,
+                    hasUnsentEdits: dirtyFieldsJSON != nil, editSyncPending: pendingEditSync)
+    }
+
     var extractionState: ExtractionState? {
         get { extractionStateRaw.flatMap(ExtractionState.init(rawValue:)) }
         set { extractionStateRaw = newValue?.rawValue }
