@@ -363,7 +363,9 @@ async def list_leads(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await _get_event(db, event_id)
-    q = select(Lead).where(Lead.event_id == event_id)
+    # Primary leads only, like stats and export: the phone's list, its totals, and the CSV must
+    # agree. A duplicate absent from this complete list is removed from the phone on the next pull.
+    q = select(Lead).where(Lead.event_id == event_id, Lead.dedup_state == "primary")
     if needs_review is not None:
         q = q.where(Lead.needs_review == needs_review)
     rows = (await db.execute(q.order_by(Lead.captured_at.desc()))).scalars().all()

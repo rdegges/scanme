@@ -267,6 +267,29 @@ async def test_duplicate_badge_photos_finish_extraction(client, monkeypatch):
     assert deleted == []  # originals remain available for human review
 
 
+async def test_lead_list_leaves_out_a_worker_marked_duplicate(client, monkeypatch):
+    """The mobile list matches stats and export: primary leads only. The response stays
+    complete (count == len(leads)), so the phone drops its local copy of the duplicate."""
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"same badge")
+    token, event_id = await _setup(client)
+    first, first_key = await _ingest_photo(client, token, event_id)
+    second, second_key = await _ingest_photo(client, token, event_id)
+    await _run_worker(client, token, first, first_key)
+    await _run_worker(client, token, second, second_key)
+    two = (await client.get(f"/v1/leads/{second}", headers=auth(token))).json()
+    assert two["dedup_state"] == "duplicate"
+
+    for query in ("", "?needs_review=false"):
+        listed = (
+            await client.get(f"/v1/events/{event_id}/leads{query}", headers=auth(token))
+        ).json()
+        assert [lead["id"] for lead in listed["leads"]] == [first], query
+        assert listed["count"] == len(listed["leads"]) == 1, query
+    stats = (await client.get(f"/v1/events/{event_id}/stats", headers=auth(token))).json()
+    assert stats["total_leads"] == 1
+
+
 async def test_extraction_keeps_a_teammates_explicitly_cleared_field(client, monkeypatch):
     _use_stub(monkeypatch)
     _patch_storage(monkeypatch, b"canned badge")
