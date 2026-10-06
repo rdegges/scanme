@@ -445,8 +445,34 @@ async def test_a_pending_clear_of_an_already_owned_field_is_a_no_op(client, monk
     assert lead["company"] is None
 
 
+def test_claimable_clears_match_the_fields_the_worker_writes():
+    """The pending-clear exception in correct() must cover exactly the columns the worker's
+    merge fills: a field missing from it loses its clear, an extra one turns no-ops into writes."""
+    from app.core.leads import EXTRACTION_FIELDS
+    from app.worker import _FIELD_MAP
+
+    assert {attr for _, attr in _FIELD_MAP} == EXTRACTION_FIELDS
+
+
+async def test_clearing_an_empty_field_extraction_never_writes_stays_a_no_op(client, monkeypatch):
+    """Regression: notes is not an extraction field, so clearing an empty one on a finished
+    photo lead changes nothing: no new updated_at, no last-editor attribution, no activity row."""
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    await _run_worker(client, token, lead_id, key)
+    before = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    assert before["notes"] is None and before["updated_by"] is None
+    r = await client.patch(f"/v1/leads/{lead_id}", json={"notes": None}, headers=auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["updated_at"] == before["updated_at"]
+    assert r.json()["updated_by"] is None
+    assert await _corrections_of(lead_id) == []
+
+
 @pytest.mark.xfail(
-    reason="PROPOSED CONTRACT (not agreed): a pending clear sets updated_by, so the worker "
+    reason="Known bug #109: a pending clear sets updated_by, so the worker "
     "takes the 'teammate already finished this lead' branch and skips review_reasons; the "
     "lead ends 'done' with no company and needs_review False. A manual lead re-derives the "
     "flag on the same clear and ends needs_review True.",

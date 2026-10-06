@@ -48,6 +48,19 @@ CORE_FIELDS = (
     "needs_review",
 )
 REVIEW_POLICY_FIELDS = frozenset({"email", "last_name", "company"})
+# Lead columns the extraction worker writes (app/worker.py _FIELD_MAP); a test keeps them equal.
+EXTRACTION_FIELDS = frozenset(
+    {
+        "email",
+        "first_name",
+        "last_name",
+        "full_name_raw",
+        "company",
+        "job_title",
+        "country",
+        "phone_raw",
+    }
+)
 # Column widths (app/models.py Lead); a longer value is a refusal, never a database error.
 LIMITS = {
     "email": 320,
@@ -268,12 +281,14 @@ async def correct(
         # still shows a since-retired question may update that answer explicitly (spec FORM-2).
         keys = await custom_field_keys(db, lead.event_id, set(deduped), include_deleted=True)
     # A save that changes nothing is not a correction: no new updated_at (which would invalidate
-    # every other open form), no stolen last-editor attribution, no activity row. An explicit
-    # clear of a photo lead field the rep does not own yet is the exception: the stored value
-    # may still be empty only because extraction has not landed, and the clear must claim the
-    # field so the worker's merge leaves it empty.
+    # every other open form), no stolen last-editor attribution, no activity row. The one
+    # exception covers only the fields the extraction worker writes: an explicit clear of such a
+    # field on a photo lead, when the rep does not own it yet. Its stored value may be empty only
+    # because extraction has not landed, so the clear must claim the field to keep the worker's
+    # merge from filling it. Clearing any other field (notes, linkedin_url) stays a no-op.
     claims_clear = lead.image_object_key is not None and any(
-        value is None and name not in (lead.edited_fields or []) for name, value in changes.items()
+        value is None and name in EXTRACTION_FIELDS and name not in (lead.edited_fields or [])
+        for name, value in changes.items()
     )
     unchanged_fields = not claims_clear and all(
         getattr(lead, name) == value for name, value in changes.items()
