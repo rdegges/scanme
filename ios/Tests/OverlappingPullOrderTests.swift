@@ -210,4 +210,109 @@ final class OverlappingPullOrderTests: XCTestCase {
 
         XCTAssertEqual(try leads(context, eventID: eventID).count, 1)
     }
+
+    // MARK: - Second rework (bb33897): which leads a late answer may remove
+
+    /// Runs pull `call` to the server and parks it there.
+    private func startParkedPull(
+        _ sync: SyncService, _ api: ParkEveryListAPI, eventID: UUID, call: Int
+    ) async -> Task<Void, Never> {
+        let pull = Task { await sync.pullLeads(eventID: eventID) }
+        await api.waitUntilParked(call: call)
+        return pull
+    }
+
+    /// Three pulls overlap (event screen, lead list, pull-to-refresh). The server holds the
+    /// teammate's lead for reads 1 and 2 and has lost it by read 3. Landing 1, then 3, then 2: the
+    /// newest answer applied last says "gone", so the middle answer, older than one already
+    /// applied, must not bring the lead back.
+    func testAnswerOlderThanAnAppliedOneIsDroppedWhenThreePullsOverlap() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .vanishesAfter(2)))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await api.createEvent(
+            EventCreate(name: "Three pulls", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
+        ).id
+
+        let first = await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let second = await startParkedPull(sync, api, eventID: eventID, call: 2)
+        let third = await startParkedPull(sync, api, eventID: eventID, call: 3)
+
+        await api.release(call: 1)
+        await first.value
+        XCTAssertEqual(try leads(context, eventID: eventID).compactMap(\.firstName), ["Grace"], "read 1 holds the lead")
+        await api.release(call: 3)
+        await third.value
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "read 3, the newest, says it is gone")
+        await api.release(call: 2)
+        await second.value
+
+        XCTAssertEqual(
+            try leads(context, eventID: eventID).count, 0,
+            "read 2 is older than the applied read 3; it must not resurrect the teammate's deleted lead"
+        )
+    }
+
+    /// The rep's photo capture is ingested while two overlapping pulls are parked, both holding
+    /// server reads taken before the ingest. Neither complete answer can prove the capture was
+    /// deleted, so landing in order must leave the capture and its photo in place.
+    func testCaptureIngestedWhileTwoPullsAreParkedSurvivesBothAnswers() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI())
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await api.createEvent(
+            EventCreate(name: "Own capture", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
+        ).id
+        let file = try ImageStore.write(Data("fictional badge".utf8), name: "test-\(UUID()).jpg")
+        defer { ImageStore.delete(path: file.path) }
+        let capture = LeadRecord(eventID: eventID, sourceType: "photo", imageLocalPath: file.path)
+        context.insert(capture)
+        try context.save()
+
+        let (older, newer) = await startTwoParkedPulls(sync, api, eventID: eventID)
+        await sync.sync(capture)  // the ingest lands after both server reads
+        XCTAssertNotNil(capture.serverLeadID)
+        await api.release(call: 1)
+        await older.value
+        await api.release(call: 2)
+        await newer.value
+
+        let stored = try leads(context, eventID: eventID)
+        XCTAssertEqual(stored.map(\.clientUUID), [capture.clientUUID], "the rep's capture is still on the device")
+        XCTAssertEqual(stored.first?.imageLocalPath, file.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the photo stays on disk")
+    }
+
+    /// The exemption above is only for answers that left before the ingest. Once the server
+    /// really deletes the capture (an admin removed it), the next pull, which knew the capture
+    /// when it left, must remove the record and its photo, or the store never converges.
+    func testCaptureSparedByAnOverlappingPullIsRemovedOnceTheServerDeletesIt() async throws {
+        let fake = FakeAPI()
+        let api = ParkEveryListAPI(base: fake)
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await api.createEvent(
+            EventCreate(name: "Spared then deleted", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")
+        ).id
+        let file = try ImageStore.write(Data("fictional badge".utf8), name: "test-\(UUID()).jpg")
+        defer { ImageStore.delete(path: file.path) }
+        let capture = LeadRecord(eventID: eventID, sourceType: "photo", imageLocalPath: file.path)
+        context.insert(capture)
+        try context.save()
+
+        let spared = await startParkedPull(sync, api, eventID: eventID, call: 1)
+        await sync.sync(capture)
+        let serverID = try XCTUnwrap(capture.serverLeadID)
+        await api.release(call: 1)
+        await spared.value
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 1, "precondition: the late answer spared it")
+
+        try await fake.deleteLead(serverID)
+        let next = await startParkedPull(sync, api, eventID: eventID, call: 2)
+        await api.release(call: 2)
+        await next.value
+
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "a pull that knew the capture proves it deleted")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "its photo comes off disk with the row")
+    }
 }
