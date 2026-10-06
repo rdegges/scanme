@@ -268,8 +268,16 @@ async def correct(
         # still shows a since-retired question may update that answer explicitly (spec FORM-2).
         keys = await custom_field_keys(db, lead.event_id, set(deduped), include_deleted=True)
     # A save that changes nothing is not a correction: no new updated_at (which would invalidate
-    # every other open form), no stolen last-editor attribution, no activity row.
-    unchanged_fields = all(getattr(lead, name) == value for name, value in changes.items())
+    # every other open form), no stolen last-editor attribution, no activity row. An explicit
+    # clear of a photo lead field the rep does not own yet is the exception: the stored value
+    # may still be empty only because extraction has not landed, and the clear must claim the
+    # field so the worker's merge leaves it empty.
+    claims_clear = lead.image_object_key is not None and any(
+        value is None and name not in (lead.edited_fields or []) for name, value in changes.items()
+    )
+    unchanged_fields = not claims_clear and all(
+        getattr(lead, name) == value for name, value in changes.items()
+    )
     if unchanged_fields and (custom_values is None or await _same_answers(db, lead, deduped)):
         return lead
     # A queued edit that clears review without the (possibly newly) required answers still

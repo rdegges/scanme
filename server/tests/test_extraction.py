@@ -283,6 +283,25 @@ async def test_extraction_keeps_a_teammates_explicitly_cleared_field(client, mon
     assert lead["first_name"] == "Ada", "untouched fields still extract normally"
 
 
+async def test_extraction_keeps_a_clear_sent_before_the_field_was_ever_filled(client, monkeypatch):
+    """Regression (#103): a photo lead's company is still empty while extraction is pending, so
+    an explicit clear stores no new value. It is still a rep edit the extraction must respect."""
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    token, event_id = await _setup(client)
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    teammate = (await otp_login(client, "teammate@example.com"))["access_token"]
+    cleared = await client.patch(
+        f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(teammate)
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["extraction_state"] == "pending"
+    await _run_worker(client, token, lead_id, key)
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    assert lead["company"] is None, "extraction overwrote an explicit clear sent while pending"
+    assert lead["first_name"] == "Ada", "untouched fields still extract normally"
+
+
 async def test_transient_failure_retries_then_succeeds(client, monkeypatch):
     # B2(a): a transient blip (image fetch fails once) must RETRY via ARQ and then succeed —
     # not finalize to 'failed' on the first attempt.
