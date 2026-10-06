@@ -256,6 +256,135 @@ async def test_best_notes_excludes_reps_with_no_notes(client, db_session):
     assert lb["best_notes"][0]["note_rate"] == pytest.approx(2 / 3)
 
 
+async def test_best_notes_drops_zero_note_rep_without_consuming_a_rank(client):
+    """With qualifying reps present, a 0-note rep (the most leads on the event) is absent from
+    Best Notes, the remaining reps rank 1..n with no gap, and the rep keeps their main-board
+    rank and my_rank."""
+    owner = (await otp_login(client, "owner@example.com"))["access_token"]
+    a = (await otp_login(client, "a@example.com"))["access_token"]
+    b = (await otp_login(client, "b@example.com"))["access_token"]
+    owner_id, a_id, b_id = (
+        await _me_id(client, owner), await _me_id(client, a), await _me_id(client, b)
+    )
+    eid = (await create_event(client, owner))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    for i in range(6):  # owner: 6 hot leads, no notes -> tops the main board
+        await _post_lead(client, owner, eid, captured_at=ts, email=f"o{i}@ex.com", hot_flag=True)
+    # a: 3/3 notes; b: exactly one note in three leads (the smallest rate that qualifies).
+    for i in range(3):
+        await _post_lead(client, a, eid, captured_at=ts, email=f"a{i}@ex.com", notes=f"note {i}")
+    await _post_lead(client, b, eid, captured_at=ts, email="b0@ex.com", notes="one note")
+    await _post_lead(client, b, eid, captured_at=ts, email="b1@ex.com")
+    await _post_lead(client, b, eid, captured_at=ts, email="b2@ex.com")
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(owner))).json()
+    assert [(r["user_id"], r["rank"], r["leads_with_notes"]) for r in lb["best_notes"]] == [
+        (a_id, 1, 3),
+        (b_id, 2, 1),
+    ]
+    assert lb["best_notes"][1]["note_rate"] == pytest.approx(1 / 3)
+    assert lb["most_leads"][0]["user_id"] == owner_id
+    assert lb["my_rank"] == 1
+
+
+async def test_best_notes_ignores_whitespace_and_duplicate_only_notes(client, db_session):
+    """Eligibility uses the same note definition as the score: a rep whose only "notes" are
+    whitespace-only, or sit on a dedup_state='duplicate' lead, has 0 notes and is not ranked."""
+    from app.models import Lead
+
+    ws = (await otp_login(client, "ws@example.com"))["access_token"]
+    dup = (await otp_login(client, "dup@example.com"))["access_token"]
+    ws_id, dup_id = await _me_id(client, ws), await _me_id(client, dup)
+    eid = (await create_event(client, ws))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    for i, note in enumerate(["   ", "\t\n", ""]):
+        await _post_lead(client, ws, eid, captured_at=ts, email=f"w{i}@ex.com", notes=note)
+    for i in range(3):
+        await _post_lead(client, dup, eid, captured_at=ts, email=f"d{i}@ex.com")
+    db_session.add(Lead(
+        event_id=uuid.UUID(eid), captured_by=uuid.UUID(dup_id), client_uuid=uuid.uuid4(),
+        email="d0@ex.com", notes="noted on the duplicate", scorable=True,
+        dedup_state="duplicate", captured_at=datetime(2026, 5, 4, 17, 5, tzinfo=ZoneInfo("UTC")),
+    ))
+    await db_session.commit()
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(ws))).json()
+    assert {r["user_id"] for r in lb["most_leads"]} == {ws_id, dup_id}
+    assert lb["best_notes"] == []
+
+
+@pytest.mark.xfail(
+    reason="PROPOSED CONTRACT: _notes_nonempty uses Postgres `~ '\\S'`, which treats U+00A0 "
+    "(a Unicode White_Space char) as content, so an NBSP-only note earns Best Notes credit.",
+    strict=False,
+)
+async def test_proposed_contract_nbsp_only_notes_do_not_count(client):
+    """PROPOSED CONTRACT: a note made only of Unicode whitespace (NBSP, as pasted from a
+    rich-text source) is as empty as "   " and must not put a rep on Best Notes."""
+    t = (await otp_login(client, "nbsp@example.com"))["access_token"]
+    eid = (await create_event(client, t))["id"]
+    for i in range(3):
+        await _post_lead(client, t, eid, captured_at="2026-05-04T10:00:00-07:00",
+                         email=f"nb{i}@ex.com", notes="  ")
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(t))).json()
+    assert lb["best_notes"] == []
+
+
+async def test_best_notes_settings_gate_still_requires_a_note(client, db_session, monkeypatch):
+    """The settings-driven gate (no explicit best_notes_min_leads) is read, and even at 0 a rep
+    with leads but no notes stays off while a 1-lead noted rep qualifies."""
+    from app.config import settings
+    from app.core import stats
+    from app.models import Event
+
+    monkeypatch.setattr(settings, "leaderboard_best_notes_min_leads", 0)
+    quiet = (await otp_login(client, "quiet@example.com"))["access_token"]
+    noted = (await otp_login(client, "noted@example.com"))["access_token"]
+    noted_id = await _me_id(client, noted)
+    eid = (await create_event(client, quiet))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+    await _post_lead(client, quiet, eid, captured_at=ts, email="q@ex.com")
+    await _post_lead(client, noted, eid, captured_at=ts, email="n@ex.com", notes="demo")
+
+    ev = await db_session.get(Event, uuid.UUID(eid))
+    lb = await stats.leaderboard(db_session, ev, stats.weights_from_settings())
+    assert [(str(s.user_id), s.rank, s.note_rate) for s in lb.best_notes] == [(noted_id, 1, 1.0)]
+
+
+async def test_best_notes_rate_ties_break_on_note_count_then_share_rank(client, db_session):
+    """Equal note rates rank the rep with more notes first; an exact (rate, notes) tie shares a
+    rank and the next rep skips (1,2,2,4). 1/3 and 2/6 must compare as the same rate."""
+    from app.core import stats
+    from app.models import Event
+
+    tok = {}
+    for name in ("six", "three_a", "three_b", "half"):
+        tok[name] = (await otp_login(client, f"{name}@example.com"))["access_token"]
+    ids = {name: await _me_id(client, t) for name, t in tok.items()}
+    eid = (await create_event(client, tok["six"]))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    async def leads(name: str, total: int, noted: int) -> None:
+        for i in range(total):
+            note = f"n{i}" if i < noted else None
+            await _post_lead(client, tok[name], eid, captured_at=ts,
+                             email=f"{name}{i}@ex.com", notes=note)
+
+    await leads("six", 6, 2)      # 2/6 = 1/3, 2 notes
+    await leads("three_a", 3, 1)  # 1/3, 1 note
+    await leads("three_b", 3, 1)  # 1/3, 1 note (exact tie with three_a)
+    await leads("half", 4, 1)     # 1/4 — lower rate, ranks after the tie block
+
+    ev = await db_session.get(Event, uuid.UUID(eid))
+    lb = await stats.leaderboard(db_session, ev, stats.weights_from_settings())
+    got = [(str(s.user_id), s.rank) for s in lb.best_notes]
+    assert got[0] == (ids["six"], 1)
+    assert set(got[1:3]) == {(ids["three_a"], 2), (ids["three_b"], 2)}
+    assert got[3] == (ids["half"], 4)
+
+
 async def test_rank_ties_share_rank_and_skip(client):
     """RANK() semantics: an exact tie (same score AND same notes) shares a rank, and the
     next distinct score skips the consumed rank slots."""
@@ -414,7 +543,7 @@ async def test_leaderboard_toggle_off_disables_board_but_not_stats(client, db_se
 
     lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(token))).json()
     assert lb["enabled"] is False
-    assert lb["most_leads"] == []
+    assert (lb["most_leads"], lb["best_notes"], lb["most_hot"], lb["my_rank"]) == ([], [], [], None)
     # Stats remain available regardless of the leaderboard toggle.
     s = await client.get(f"/v1/events/{eid}/stats", headers=auth(token))
     assert s.status_code == 200 and s.json()["total_leads"] == 1
@@ -434,7 +563,7 @@ async def test_empty_event_stats_and_leaderboard(client):
     assert me["note_rate"] is None
 
     lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(token))).json()
-    assert lb["most_leads"] == [] and lb["my_rank"] is None
+    assert (lb["most_leads"], lb["best_notes"], lb["most_hot"], lb["my_rank"]) == ([], [], [], None)
 
 
 @pytest.mark.parametrize("path", ["stats", "stats/me", "leaderboard"])
