@@ -264,10 +264,11 @@ final class LeadRecord {
     }
 }
 
-/// The async server-side extraction lifecycle for a photo-captured lead.
+/// The async server-side extraction lifecycle for a photo-captured lead. Raw values are the
+/// server's `extraction_state` strings, so they parse straight from the API.
 enum ExtractionState: String, Sendable {
     case pending        // image uploaded; Claude extraction queued/running
     case done           // extracted + merged
-    case needsReview    // extracted but incomplete/low-confidence — needs a human
+    case needsReview = "needs_review"  // extracted but incomplete/low-confidence — needs a human
     case failed         // extraction failed (kept for retry)
 }

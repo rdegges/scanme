@@ -16,11 +16,14 @@ final class CaptureFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchApp(offline: Bool = false) {
+    private func launchApp(offline: Bool = false, extraction: String? = nil) {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         if offline {
             app.launchEnvironment["UITEST_OFFLINE"] = "1"
+        }
+        if let extraction {
+            app.launchEnvironment["UITEST_EXTRACTION"] = extraction
         }
         app.launch()
     }
@@ -170,6 +173,91 @@ final class CaptureFlowUITests: XCTestCase {
             app.staticTexts["Sync status: Synced"].waitForExistence(timeout: 12),
             "Photo lead should reach Synced."
         )
+    }
+
+    /// A badge that extracts to the server's `needs_review` state (a required answer is missing or
+    /// confidence is low) still has a name. The capture strip must show it while the rep is still
+    /// scanning, not "New lead", and must still ask for review.
+    func testNeedsReviewPhotoShowsExtractedNameInCaptureStrip() {
+        launchApp(extraction: "needs_review")
+        let eventName = "Review Booth"
+
+        let createButton = app.buttons["events.empty.create"]
+        XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
+        createButton.tap()
+        let nameField = app.textFields["createEvent.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        nameField.tap()
+        nameField.typeText(eventName)
+        app.buttons["createEvent.submit"].tap()
+
+        let eventRow = app.staticTexts[eventName]
+        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
+        eventRow.tap()
+        expectScreen(app.navigationBars[eventName], "event detail")
+
+        let scan = app.buttons["event.scan"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 5), "Scan a badge action missing.")
+        scan.tap()
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
+        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
+        shutter.tap()
+
+        let chip = app.buttons["capture.recent.review"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5), "Capture strip chip missing.")
+        let named = expectation(for: NSPredicate(format: "label CONTAINS 'Ada Lovelace'"), evaluatedWith: chip)
+        if XCTWaiter().wait(for: [named], timeout: 12) != .completed {
+            XCTFail("Capture strip should show the extracted name; it shows \"\(chip.label)\".")
+        }
+        XCTAssertTrue(chip.label.contains("Tap to review"), "A needs_review lead should still ask for review: \"\(chip.label)\".")
+    }
+
+    /// After the scan loop, a needs_review photo lead must be counted as "To review" on the event
+    /// and listed by its extracted name with the review marker, not as an unnamed lead.
+    func testNeedsReviewPhotoIsListedByNameAndCountedForReview() {
+        launchApp(extraction: "needs_review")
+        let eventName = "Review List Booth"
+
+        let createButton = app.buttons["events.empty.create"]
+        XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
+        createButton.tap()
+        let nameField = app.textFields["createEvent.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        nameField.tap()
+        nameField.typeText(eventName)
+        app.buttons["createEvent.submit"].tap()
+        let eventRow = app.staticTexts[eventName]
+        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
+        eventRow.tap()
+        expectScreen(app.navigationBars[eventName], "event detail")
+
+        app.buttons["event.scan"].tap()
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
+        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
+        shutter.tap()
+        let chip = app.buttons["capture.recent.review"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5), "Capture strip chip missing.")
+        let named = expectation(for: NSPredicate(format: "label CONTAINS 'Ada Lovelace'"), evaluatedWith: chip)
+        XCTAssertEqual(XCTWaiter().wait(for: [named], timeout: 12), .completed, "Strip shows \"\(chip.label)\".")
+        attachScreenshot("needs-review-capture-strip")
+        app.buttons["capture.done"].tap()
+
+        let toReview = app.descendants(matching: .any)["To review: 1"]
+        XCTAssertTrue(toReview.waitForExistence(timeout: 12), "The event should count one lead to review.")
+        app.buttons["event.viewLeads"].tap()
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 12), "The list should show the extracted name.")
+        XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: 5), "The row should carry the review marker.")
+        XCTAssertFalse(app.staticTexts["Lead"].exists, "No unnamed placeholder row should remain.")
+        attachScreenshot("needs-review-lead-list")
+    }
+
+    private func attachScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     /// Review + edit: open an extracted lead, correct a field, save, and confirm the lead list

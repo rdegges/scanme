@@ -636,6 +636,33 @@ c.ok(LeadReconciler.plan(local: [localA, dupEdited], server: [leadA], complete: 
         .contains(.merge(duplicate: dupEdited.clientUUID, into: localA.clientUUID)),
      "an edited duplicate still folds in (the app carries its edits over)")
 
+// The server's lead list holds primary leads only (PR #128). A capture the server later marks a
+// duplicate (OCR, or an email already on file) keeps its server id on this phone, so it has to
+// leave through the complete-pull rule or the phone's count never matches stats and export.
+do {
+    let sidPrimary = UUID(), sidDuplicate = UUID()
+    let mine = LocalLeadSnapshot(clientUUID: UUID(), serverLeadID: sidPrimary, dirtyFields: [])
+    let myDuplicate = LocalLeadSnapshot(clientUUID: UUID(), serverLeadID: sidDuplicate, dirtyFields: [])
+    let primaryOnly = [serverLead(sidPrimary, client: mine.clientUUID)]
+    let pulled = LeadReconciler.plan(local: [mine, myDuplicate], server: primaryOnly, complete: true)
+    c.ok(pulled.contains(.remove(clientUUID: myDuplicate.clientUUID)),
+         "a synced local the server now lists out as a duplicate is removed on a complete pull")
+    c.eq(pulled.filter { if case .remove = $0 { return true } else { return false } }.count, 1,
+         "only the duplicate is removed")
+    c.ok(pulled.contains(.update(clientUUID: mine.clientUUID, with: primaryOnly[0], preserving: [])),
+         "the primary is kept and updated")
+    c.ok(!LeadReconciler.plan(local: [mine, myDuplicate], server: primaryOnly, complete: false)
+            .contains { if case .remove = $0 { return true } else { return false } },
+         "an incomplete pull keeps the duplicate (not in this response is not gone)")
+
+    // Characterization, not a contract: the remove rule ignores dirty fields, so a rep's unsynced
+    // edit on a capture that became a duplicate is dropped with the record. See the PR #128 report.
+    let editedDuplicate = LocalLeadSnapshot(clientUUID: UUID(), serverLeadID: sidDuplicate, dirtyFields: [.notes])
+    c.ok(LeadReconciler.plan(local: [mine, editedDuplicate], server: primaryOnly, complete: true)
+            .contains(.remove(clientUUID: editedDuplicate.clientUUID)),
+         "today a duplicate with unsynced edits is removed too (edits are not carried to the primary)")
+}
+
 // MARK: - In-flight edits: only fields still holding the sent value become clean
 print("LeadPatch.unchanged")
 do {

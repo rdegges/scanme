@@ -128,11 +128,13 @@ final class AppEnvironment {
             default: .none
             }
             // UITEST_ROLE=member exercises the non-admin views (no create/edit, member empty state).
+            // UITEST_EXTRACTION=needs_review ends photo extraction in the server's review state.
             let fake = FakeAPI(
                 authMethods: methods, teammate: teammate, role: uiEnv["UITEST_ROLE"] ?? "owner", authFault: fault,
                 eventsOffline: uiEnv["UITEST_EVENTS_OFFLINE"] == "1",
                 ingestFails: uiEnv["UITEST_INGEST_FAILS"] == "1",
-                otherUserOnSignIn: uiEnv["UITEST_OTHER_USER"] == "1"
+                otherUserOnSignIn: uiEnv["UITEST_OTHER_USER"] == "1",
+                extractionNeedsReview: uiEnv["UITEST_EXTRACTION"] == "needs_review"
             )
             // UITEST_APPEARANCE=dark renders the whole app in dark mode for the screenshot tour.
             forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil
