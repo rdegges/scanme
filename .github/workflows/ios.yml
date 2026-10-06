@@ -165,12 +165,17 @@ jobs:
           QUARANTINE=()
           for test in $HOSTED_QUARANTINE; do QUARANTINE+=("-skip-testing:ScanmeUITests/$test"); done
           echo "Hosted quarantine (AI-3961): $HOSTED_QUARANTINE"
+          # A hung test fails after 300 s instead of holding the job until its timeout. That is
+          # about twice the slowest observed hosted test (140 s).
           env NSUnbufferedIO=YES xcodebuild test \
             -project ios/Scanme.xcodeproj \
             -scheme Scanme \
             -destination "id=$DEST_ID" \
             -resultBundlePath "TestResults-${GITHUB_RUN_ATTEMPT}.xcresult" \
             -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 300 \
+            -maximum-test-execution-time-allowance 300 \
             "${SELECTION[@]}" \
             "${QUARANTINE[@]}" \
             CODE_SIGNING_ALLOWED=NO
