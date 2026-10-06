@@ -129,13 +129,29 @@ final class CaptureReliabilityUITests: XCTestCase {
         let alert = app.alerts["Badge not saved"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         // Each failed retry must bring the alert back, not only the first one.
-        for attempt in 1...2 {
+        for attempt in 1...3 {
             alert.buttons["Try again"].tap()
             XCTAssertTrue(alert.waitForExistence(timeout: 5), "alert is shown again after failed retry \(attempt)")
+            XCTAssertTrue(alert.staticTexts["This badge could not be saved on your iPhone. Free up storage, then try again."].exists,
+                          "retry \(attempt) explains the storage failure")
+            XCTAssertTrue(alert.buttons["Try again"].exists, "retry \(attempt) still offers another retry")
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "badge-not-saved-after-retry-\(attempt)"
+            shot.lifetime = .keepAlways
+            add(shot)
         }
         alert.buttons["Cancel"].tap()
-        XCTAssertFalse(app.staticTexts["capture.count"].exists)
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["capture.count"].exists, "no failed retry is reported as a capture")
         XCTAssertTrue(shutter.isEnabled)
+
+        // After Cancel the loop is usable again: a new shot fails loudly with a fresh retryable alert.
+        shutter.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "a new failed shot after Cancel shows the alert again")
+        XCTAssertTrue(alert.buttons["Try again"].exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["capture.count"].exists)
     }
 
     func testRequiredQuestionsSurviveAnOfflineRelaunch() {
