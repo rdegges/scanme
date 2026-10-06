@@ -11,6 +11,7 @@ struct EventDetailView: View {
     @State private var event: EventOut
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(SyncService.self) private var sync
     @Environment(EventsModel.self) private var eventsModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
@@ -44,7 +45,10 @@ struct EventDetailView: View {
         .background(Theme.Palette.background)
         .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "Event" : event.name)
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
-        .task { await model.load(eventID: event.id, api: env.api) }
+        .task {
+            await model.load(eventID: event.id, api: env.api)
+            await sync.pullLeads(eventID: event.id)
+        }
         .toolbar {
             if Role.isAdmin(env.session.role) {
                 ToolbarItem(placement: .topBarTrailing) {

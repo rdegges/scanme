@@ -17,8 +17,8 @@ final class SharedLeadSyncUITests: XCTestCase {
         app.launch()
     }
 
-    /// Create an event and open its lead list (the list pulls from the server on appear).
-    private func openLeadList(eventName: String) {
+    /// Create an event and open it (the event screen pulls the event's leads on appear).
+    private func openEvent(eventName: String) {
         let create = app.buttons["events.empty.create"]
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
@@ -30,9 +30,29 @@ final class SharedLeadSyncUITests: XCTestCase {
         let row = app.staticTexts[eventName]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
+    }
+
+    /// Create an event and open its lead list (the list pulls from the server on appear).
+    private func openLeadList(eventName: String) {
+        openEvent(eventName: eventName)
         let leads = app.buttons["event.viewLeads"]
         XCTAssertTrue(leads.waitForExistence(timeout: 5))
         leads.tap()
+    }
+
+    /// Waits until the At a glance "Captured" tile reads `count`.
+    private func waitForCaptured(_ count: Int, timeout: TimeInterval = 5) -> Bool {
+        let tile = app.descendants(matching: .any).matching(identifier: "event.count").firstMatch
+        let reads = NSPredicate(format: "label == %@", "Captured: \(count)")
+        let expectation = XCTNSPredicateExpectation(predicate: reads, object: tile)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    func testTeammateLeadCountsAtAGlanceWithoutOpeningLeads() {
+        launch(teammate: "present")
+        openEvent(eventName: "Shared Show")
+        // The teammate's lead exists only on the server; opening the event must pull it.
+        XCTAssertTrue(waitForCaptured(1), "At a glance counts the team's lead without visiting Leads")
     }
 
     func testTeammateLeadAppearsAfterPull() {
@@ -83,15 +103,18 @@ final class SharedLeadSyncUITests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
-    func testLeadDeletedOnServerDisappearsOnRefresh() {
+    func testLeadDeletedOnServerDisappearsOnTheNextPull() {
         launch(teammate: "vanishes")
-        openLeadList(eventName: "Shared Show")
-        let row = app.staticTexts["Grace Hopper"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "present on the first pull")
-        // Pull to refresh: the fake no longer returns the lead, and a complete pull removes it.
-        pullToRefresh()
-        let gone = NSPredicate(format: "exists == false")
-        let expectation = XCTNSPredicateExpectation(predicate: gone, object: row)
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 15), .completed, "removed after a complete pull")
+        // Opening the event is the first pull, so the teammate's lead is counted there.
+        openEvent(eventName: "Shared Show")
+        XCTAssertTrue(waitForCaptured(1), "present on the first pull")
+        // The list's pull: the fake no longer returns the lead, and a complete pull removes it.
+        let leads = app.buttons["event.viewLeads"]
+        XCTAssertTrue(leads.waitForExistence(timeout: 5))
+        leads.tap()
+        XCTAssertTrue(app.buttons["leads.empty.scan"].waitForExistence(timeout: 15), "removed after a complete pull")
+        XCTAssertFalse(app.staticTexts["Grace Hopper"].exists)
+        app.navigationBars.buttons.firstMatch.tap()  // back to event detail
+        XCTAssertTrue(waitForCaptured(0), "At a glance drops the deleted lead")
     }
 }
