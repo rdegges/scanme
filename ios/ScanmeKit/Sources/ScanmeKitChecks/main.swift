@@ -883,4 +883,24 @@ do {
     c.ok(east >= west, "today is never earlier in a further-east timezone")
 }
 
+// MARK: - Stats hour labels show the event-local hour on any device zone
+print("LeadsOverTimeBucket.hourLabel")
+do {
+    let deviceZone = NSTimeZone.default
+    defer { NSTimeZone.default = deviceZone }
+    // UTC-7 (a US West Coast demo, PDT in October), then UTC+9, then back to the first zone.
+    for zone in ["America/Los_Angeles", "Asia/Tokyo", "America/Los_Angeles"] {
+        NSTimeZone.default = TimeZone(identifier: zone)!
+        c.eq(LeadsOverTimeBucket.hourLabel("2026-10-05T23:00:00"), "23",
+             "an 11 PM event-local bucket is labeled 23 on a \(zone) device")
+        c.eq(LeadsOverTimeBucket.hourLabel("2026-10-05T00:00:00"), "0",
+             "a midnight bucket is labeled 0 on a \(zone) device")
+        c.eq(LeadsOverTimeBucket.hourLabel("2026-03-08T02:00:00"), "2",
+             "an hour the device zone skips for DST still shows on a \(zone) device")
+    }
+    c.eq(LeadsOverTimeBucket.hourLabel("not a time"), "not a time", "an unreadable value is shown as-is")
+    c.eq(LeadsOverTimeBucket.hourLabel("2026-10-05T23:00"), "23",
+         "a value without seconds falls back to the text between T and the first colon")
+}
+
 c.summary()

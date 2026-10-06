@@ -147,7 +147,7 @@ struct EventStatsView: View {
                     SectionHeader(title: "Leads over time", systemImage: "chart.bar.fill")
                     Chart(s.leadsOverTime) { bucket in
                         BarMark(
-                            x: .value("Hour", Self.hourLabel(bucket.hour)),
+                            x: .value("Hour", LeadsOverTimeBucket.hourLabel(bucket.hour)),
                             y: .value("Leads", bucket.count)
                         )
                         .foregroundStyle(Theme.Palette.accent.gradient)
@@ -253,21 +253,6 @@ struct EventStatsView: View {
         withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let date = withFractional.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
         return date.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? iso
-    }
-
-    /// The bucket hour is an event-local naive ISO string ("2026-05-04T10:00:00"); show just the hour.
-    static func hourLabel(_ iso: String) -> String {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        if let date = ISO8601DateFormatter().date(from: iso + "Z") ?? f.date(from: iso) {
-            let h = Calendar.current.component(.hour, from: date)
-            return "\(h)"
-        }
-        // Fallback: take the "HH" out of "...THH:.."
-        if let t = iso.split(separator: "T").last, let hh = t.split(separator: ":").first {
-            return String(hh)
-        }
-        return iso
     }
 }
 
