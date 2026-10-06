@@ -101,4 +101,45 @@ final class SyncRecoveryTests: XCTestCase {
         XCTAssertEqual(rejected.status, .failed)
         XCTAssertTrue(rejected.nonRetryable)
     }
+
+    /// The Events toolbar turns red on `failedCount`. A failure auto-sync will still retry counts
+    /// as queued; only what needs the rep counts as failed.
+    func testRetriedFailuresCountAsQueuedAndOnlyStuckLeadsAsFailed() throws {
+        let container = try ModelContainer(for: LeadRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let event = UUID()
+        func lead(_ name: String, _ status: SyncStatus, attempts: Int = 0) -> LeadRecord {
+            let record = LeadRecord(eventID: event, firstName: name)
+            record.status = status
+            record.attempts = attempts
+            context.insert(record)
+            return record
+        }
+        _ = lead("Pending", .pending)
+        let unreachable = lead("Unreachable", .failed, attempts: 1)
+        unreachable.lastError = "Could not connect to the server."
+        let rejected = lead("Rejected", .failed, attempts: 1)
+        rejected.nonRetryable = true
+        _ = lead("Out of attempts", .failed, attempts: RetryPolicy().maxAttempts)
+        let stalled = lead("Stalled edit", .synced)
+        stalled.dirtyFields = [.notes]  // the server refused the edit; pendingEditSync is off
+        let editing = lead("Edit in flight", .synced)
+        editing.markDirty(.notes)
+        _ = lead("Synced", .synced)
+        try context.save()
+
+        let sync = SyncService(api: FakeAPI(), context: context)
+        XCTAssertEqual(sync.pendingCount, 2, "pending + the retried transport failure")
+        XCTAssertEqual(sync.failedCount, 3, "rejected + out of attempts + stalled edit")
+
+        unreachable.nonRetryable = true
+        sync.refreshPendingCount()
+        XCTAssertEqual(sync.pendingCount, 1)
+        XCTAssertEqual(sync.failedCount, 4, "a rejection moves the lead to failed")
+
+        unreachable.nonRetryable = false
+        sync.refreshPendingCount()
+        XCTAssertEqual(sync.pendingCount, 2)
+        XCTAssertEqual(sync.failedCount, 3, "and back to queued once it is retryable again")
+    }
 }

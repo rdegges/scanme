@@ -1,0 +1,115 @@
+import XCTest
+
+/// A lead the app will retry on its own must not look lost. When the server cannot be reached
+/// while Wi-Fi is up (no offline banner), the lead reads as queued everywhere: its chip, its
+/// row, the list header, and the Events toolbar. A lead the server rejected still reads as failed.
+@MainActor
+final class SyncStatusUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    /// Launch with every ingest failing the given way, capture one lead, and open the lead list.
+    private func captureLead(ingestFails fault: String) {
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST"] = "1"
+        app.launchEnvironment["UITEST_INGEST_FAILS"] = fault
+        app.launch()
+
+        let create = app.buttons["events.empty.create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10), "Events home")
+        create.tap()
+        let name = app.textFields["createEvent.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Retry Show")
+        app.buttons["createEvent.submit"].tap()
+        let row = app.staticTexts["Retry Show"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+
+        let capture = app.buttons["event.capture"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 5))
+        capture.tap()
+        let first = app.textFields["capture.firstName"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        first.tap()
+        first.typeText("Ada")
+        let save = app.buttons["capture.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+
+        let leads = app.buttons["event.viewLeads"]
+        XCTAssertTrue(leads.waitForExistence(timeout: 8), "back on event detail")
+        leads.tap()
+        XCTAssertTrue(app.staticTexts["Ada"].waitForExistence(timeout: 5), "the lead is listed")
+    }
+
+    private func anything(labelContains text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// The row shows either a Failed chip or the calm note once the send has failed. Waiting for
+    /// that keeps a check from passing on a lead that simply has not been sent yet.
+    private func waitForTheSendToFail() {
+        let failedState = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "lead.queuedNote", "Sync status: Failed"
+        )).firstMatch
+        XCTAssertTrue(failedState.waitForExistence(timeout: 10), "the send attempt finished")
+    }
+
+    private var leadRow: XCUIElement { app.cells.containing(.staticText, identifier: "Ada").firstMatch }
+
+    /// Swipe the row open and wait for its Retry action (a swipe action may expose only its title).
+    private func swipeOpenRetry() -> Bool {
+        leadRow.swipeLeft()
+        return app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "lead.retry", "Retry"))
+            .firstMatch.waitForExistence(timeout: 5)
+    }
+
+    private func backToEvents() {
+        app.navigationBars.buttons.firstMatch.tap()  // leads -> event detail
+        app.navigationBars.buttons.firstMatch.tap()  // event detail -> Events
+        XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 5))
+    }
+
+    func testUnreachableServerShowsTheLeadAsQueued() {
+        captureLead(ingestFails: "unreachable")
+        waitForTheSendToFail()
+        let note = app.staticTexts["lead.queuedNote"]
+        XCTAssertFalse(app.staticTexts["Sync status: Failed"].exists, "the chip does not say Failed")
+        XCTAssertTrue(app.staticTexts["Sync status: Queued"].exists, "the chip says Queued")
+        XCTAssertTrue(note.exists, "a retryable failure gets the calm note")
+        XCTAssertEqual(note.label, "Saved on this phone. Syncs automatically.")
+        XCTAssertFalse(anything(labelContains: "Could not connect").exists, "no raw transport error is shown")
+        XCTAssertTrue(anything(labelContains: "1 queued").exists, "the header counts it as queued")
+        XCTAssertFalse(anything(labelContains: "failed").exists, "nothing reads as failed")
+
+        backToEvents()
+        XCTAssertTrue(anything(labelContains: "1 leads queued to sync").waitForExistence(timeout: 5),
+                      "the toolbar counts it as queued")
+        XCTAssertFalse(app.descendants(matching: .any)["events.failed"].exists, "the toolbar is not red")
+    }
+
+    func testRejectedLeadStillShowsFailed() {
+        captureLead(ingestFails: "rejected")
+        XCTAssertTrue(app.staticTexts["Sync status: Failed"].waitForExistence(timeout: 10), "a 4xx is Failed")
+        XCTAssertTrue(app.staticTexts["422: lead rejected"].exists, "the server's reason is shown")
+        XCTAssertFalse(app.staticTexts["lead.queuedNote"].exists, "no calm note for a rejection")
+        XCTAssertTrue(anything(labelContains: "1 failed").exists, "the header counts it as failed")
+
+        XCTAssertTrue(swipeOpenRetry(), "Retry stays available")
+        leadRow.swipeRight()  // close the swipe actions before navigating back
+        backToEvents()
+        XCTAssertTrue(app.descendants(matching: .any)["events.failed"].waitForExistence(timeout: 5),
+                      "the toolbar shows the failure")
+    }
+
+    func testRetryableFailureKeepsManualRetry() {
+        captureLead(ingestFails: "unreachable")
+        waitForTheSendToFail()
+        XCTAssertTrue(swipeOpenRetry(), "the stored status is still failed, so the rep can force a retry")
+    }
+}
