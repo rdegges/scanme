@@ -84,8 +84,14 @@ struct BadgeCaptureView: View {
         .alert("Badge not saved", isPresented: Binding(get: { captureError != nil }, set: { if !$0 { captureError = nil } })) {
             if pendingCapture != nil {
                 Button("Try again") {
+                    // SwiftUI finishes tearing down the dismissed alert a frame or two after this
+                    // action. iOS 27 drops a re-presentation requested before then, so a second
+                    // failure would show nothing. Wait well past that teardown before retrying, and
+                    // keep the shutter off meanwhile so a new shot cannot replace the pending badge.
                     Task {
-                        await Task.yield()
+                        capturing = true
+                        try? await Task.sleep(for: .milliseconds(300))
+                        capturing = false
                         retryCapture()
                     }
                 }

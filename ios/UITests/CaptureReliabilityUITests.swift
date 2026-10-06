@@ -128,8 +128,11 @@ final class CaptureReliabilityUITests: XCTestCase {
         shutter.tap()
         let alert = app.alerts["Badge not saved"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        alert.buttons["Try again"].tap()
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        // Each failed retry must bring the alert back, not only the first one.
+        for attempt in 1...2 {
+            alert.buttons["Try again"].tap()
+            XCTAssertTrue(alert.waitForExistence(timeout: 5), "alert is shown again after failed retry \(attempt)")
+        }
         alert.buttons["Cancel"].tap()
         XCTAssertFalse(app.staticTexts["capture.count"].exists)
         XCTAssertTrue(shutter.isEnabled)
