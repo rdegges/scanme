@@ -167,6 +167,50 @@ async def test_stale_running_job_is_handed_back_to_the_queue(client, monkeypatch
     assert pool.calls[0]["_job_id"] == f"extract:{job_id}"
 
 
+async def test_stale_running_job_out_of_attempts_goes_to_review(client, monkeypatch):
+    """The last attempt was cut off mid-flight (ARQ job_timeout or a killed worker), so
+    nothing finalized it. The sweep must fail the job and route the lead to review, keeping
+    the photo, instead of leaving it 'running' and the lead 'pending' forever (issue #97)."""
+    from app.config import settings
+    from app.worker import extract_vision, sweep_stuck_jobs
+
+    token, lead_id, key, job_id = await _setup(client, monkeypatch)
+    await _set(job_id, state="running", attempts=settings.extraction_max_tries)
+    async with SessionLocal() as s:
+        await s.execute(
+            text("UPDATE extraction_job SET started_at = now() WHERE id = :id"), {"id": job_id}
+        )
+        await s.commit()
+    # Still inside the stale threshold: the attempt may yet finish, so leave it alone.
+    assert await sweep_stuck_jobs({"redis": FakePool()}) == 0
+    assert (await _row(job_id))["state"] == "running"
+
+    async with SessionLocal() as s:
+        stmt = "UPDATE extraction_job SET started_at = now() - interval '10 minutes' WHERE id = :id"
+        await s.execute(text(stmt), {"id": job_id})
+        await s.commit()
+    pool = FakePool()
+    assert await sweep_stuck_jobs({"redis": pool}) == 0
+    assert pool.calls == []  # no attempts left: never handed back to the queue
+    row = await _row(job_id)
+    assert row["state"] == "failed"
+    assert row["attempts"] == settings.extraction_max_tries
+    assert row["error"] == "attempt_cut_off"
+    got = (await client.get(f"/v1/leads/{lead_id}", headers=auth(token))).json()
+    assert got["extraction_state"] == "failed"
+    assert got["needs_review"] is True
+    async with SessionLocal() as s:
+        kept = await s.execute(
+            text("SELECT image_object_key FROM lead WHERE id = :id"), {"id": lead_id}
+        )
+        assert kept.scalar_one() == key  # the photo stays for the reviewer
+
+    # A later sweep and a stray delivery both leave the finished job alone.
+    assert await sweep_stuck_jobs({"redis": FakePool()}) == 0
+    assert await extract_vision({}, job_id=job_id, lead_id=lead_id, object_key=key) == "failed"
+    assert await _row(job_id) == row
+
+
 async def test_fresh_running_job_is_left_alone(client, monkeypatch):
     from app.worker import sweep_stuck_jobs
 
