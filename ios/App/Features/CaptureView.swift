@@ -14,6 +14,7 @@ struct CaptureView: View {
     @Environment(SyncService.self) private var sync
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var model = CaptureModel()
     @State private var questions = EventQuestionsModel()
@@ -40,9 +41,13 @@ struct CaptureView: View {
                         if let focusedField { proxy.scrollTo(focusedField) }
                     }
             }
-            saveBar
+            if !isCompactHeight { saveBar }
         }
     }
+
+    /// iPhone landscape: with the keyboard up, a bottom bar would leave the form almost no
+    /// height, so Save moves to the navigation bar there.
+    private var isCompactHeight: Bool { verticalSizeClass == .compact }
 
     private var form: some View {
         Form {
@@ -135,6 +140,13 @@ struct CaptureView: View {
                 Button("Cancel") {
                     if model.hasContent || model.hot || model.optedIn { confirmingDiscard = true }
                     else { dismiss() }
+                }
+            }
+            if isCompactHeight {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .disabled(!model.canSave || !questions.isReady)
+                        .accessibilityIdentifier("capture.save")
                 }
             }
             ToolbarItemGroup(placement: .keyboard) {
