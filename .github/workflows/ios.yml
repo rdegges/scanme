@@ -65,6 +65,12 @@ jobs:
       SHARD1_CLASSES: >-
         CaptureFlowUITests CaptureReliabilityUITests EventPhotoUITests EventsAdminUITests
         ExportUITests LocalDataUITests NativeAppearanceUITests
+      # Settings-app-driven UI tests are unreliable on hosted runners:
+      # https://snyksec.atlassian.net/browse/AI-3961. Both shards skip these; they must pass in
+      # the local full-suite run before a release (docs/testing.md).
+      HOSTED_QUARANTINE: >-
+        NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
+        NativeAppearanceUITests/testReducedMotion
     # Measured in run 37504246636: shard 1 job 36m5s, shard 2 job 31m54s. With 45 min, the slower
     # shard has about 9 min spare.
     timeout-minutes: 45
@@ -156,6 +162,9 @@ jobs:
           for class in $SHARD1_CLASSES; do SELECTION+=("-$SELECT:ScanmeUITests/$class"); done
           if [ "${#SELECTION[@]}" -eq 0 ]; then echo "::error::SHARD1_CLASSES is empty"; exit 1; fi
           echo "Shard ${{ matrix.shard }}: ${SELECTION[*]}"
+          QUARANTINE=()
+          for test in $HOSTED_QUARANTINE; do QUARANTINE+=("-skip-testing:ScanmeUITests/$test"); done
+          echo "Hosted quarantine (AI-3961): $HOSTED_QUARANTINE"
           env NSUnbufferedIO=YES xcodebuild test \
             -project ios/Scanme.xcodeproj \
             -scheme Scanme \
@@ -163,6 +172,7 @@ jobs:
             -resultBundlePath "TestResults-${GITHUB_RUN_ATTEMPT}.xcresult" \
             -parallel-testing-enabled NO \
             "${SELECTION[@]}" \
+            "${QUARANTINE[@]}" \
             CODE_SIGNING_ALLOWED=NO
 
       # Upload the .xcresult only on failure so broken/flaky runs are diagnosable (logs,
