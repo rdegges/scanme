@@ -377,6 +377,73 @@ async def test_a_save_that_changes_nothing_is_not_a_correction(browser, client):
         assert len(rows) == before  # the booth edit above is recorded; the no-op save is not
 
 
+async def _pending_photo_lead(browser, client, monkeypatch):
+    from tests.test_extraction import _ingest_photo, _patch_storage, _use_stub
+
+    _use_stub(monkeypatch)
+    _patch_storage(monkeypatch, b"canned badge")
+    headers, event_id = await _setup(browser, client)
+    token = headers["Authorization"].split(" ", 1)[1]
+    lead_id, key = await _ingest_photo(client, token, event_id)
+    return headers, token, lead_id, key
+
+
+async def _corrections_of(lead_id) -> int:
+    async with SessionLocal() as db:
+        return len(
+            (
+                await db.execute(
+                    select(AdminActivity).where(
+                        AdminActivity.action == "lead.corrected",
+                        AdminActivity.target_id == uuid.UUID(lead_id),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def test_an_unchanged_portal_save_of_a_pending_photo_lead_claims_nothing(
+    browser, client, monkeypatch
+):
+    """#103 lets an explicit clear claim an empty photo-lead field. The portal form submits
+    every field, blanks included, so a blank it merely rendered must not count as a clear:
+    the save stays a no-op and the extraction still fills every empty field."""
+    from tests.test_extraction import _run_worker
+
+    headers, token, lead_id, key = await _pending_photo_lead(browser, client, monkeypatch)
+    before = (await client.get(f"/v1/leads/{lead_id}", headers=headers)).json()
+    pairs = await _detail_form(browser, lead_id)
+    assert dict(pairs).get("company") == ""
+    assert (await _submit(browser, f"/admin/leads/{lead_id}", pairs)).status_code == 303
+    after = (await client.get(f"/v1/leads/{lead_id}", headers=headers)).json()
+    assert after["updated_at"] == before["updated_at"]
+    assert after["updated_by"] is None
+    assert await _corrections_of(lead_id) == 0
+    await _run_worker(client, token, lead_id, key)
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=headers)).json()
+    assert lead["company"] == "Analytical Engines"
+    assert lead["email"] == "ada@analyticalengines.example"
+
+
+async def test_a_portal_notes_edit_on_a_pending_photo_lead_leaves_blanks_to_extraction(
+    browser, client, monkeypatch
+):
+    from tests.test_extraction import _run_worker
+
+    headers, token, lead_id, key = await _pending_photo_lead(browser, client, monkeypatch)
+    pairs = await _detail_form(browser, lead_id)
+    pairs = [(n, "Spoke at the booth" if n == "notes" else v) for n, v in pairs]
+    assert (await _submit(browser, f"/admin/leads/{lead_id}", pairs)).status_code == 303
+    assert await _corrections_of(lead_id) == 1
+    await _run_worker(client, token, lead_id, key)
+    lead = (await client.get(f"/v1/leads/{lead_id}", headers=headers)).json()
+    assert lead["notes"] == "Spoke at the booth"
+    assert lead["company"] == "Analytical Engines"
+    assert lead["job_title"] == "Chief Mathematician"
+
+
 @pytest.mark.parametrize(
     "field_type,options,submitted,stored",
     [
