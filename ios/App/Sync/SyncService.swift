@@ -31,8 +31,11 @@ final class SyncService {
     // One PATCH round per lead at a time (by client uuid); the round re-checks dirty fields when
     // it finishes, so an edit made while a request is in flight goes out next.
     private var editsInFlight: Set<UUID> = []
-    // Per event: a pull whose response arrives after a newer pull started is dropped.
+    // Per event: each pull's start number, and the newest one whose response was applied. A
+    // response is dropped only when a newer pull already applied; a newer pull that failed or was
+    // cancelled must not throw away an older pull's good answer.
     private var pullGeneration: [UUID: Int] = [:]
+    private var appliedPullGeneration: [UUID: Int] = [:]
     /// Bumped by every local wipe. A poll or refresh captures it before its first await and
     /// stops if it changed: a batch delete does not mark held records deleted, and `sealed`
     /// is false again as soon as the next account signs in, so neither can tell a response
@@ -221,7 +224,8 @@ final class SyncService {
             response = nil
         }
         guard session == sessionGeneration, !sealed else { return }  // a wipe happened meanwhile
-        guard pullGeneration[eventID] == generation else { return }  // a newer pull supersedes this one
+        guard let response else { return }  // a failed pull changes nothing and supersedes nothing
+        guard (appliedPullGeneration[eventID] ?? 0) <= generation else { return }  // a newer pull already applied
         let local = (try? context.fetch(
             FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
         )) ?? []
@@ -231,10 +235,10 @@ final class SyncService {
         }
         // Complete only when the server says the list is whole; a capped or paged response must
         // never make a lead missing from it look deleted.
-        let complete = response.map { $0.count == $0.leads.count } ?? false
+        let complete = response.count == response.leads.count
         // Images come off disk only after the rows that pointed at them are durably gone.
         var imagesToDelete: [String] = []
-        for action in LeadReconciler.plan(local: snapshots, server: response?.leads, complete: complete) {
+        for action in LeadReconciler.plan(local: snapshots, server: response.leads, complete: complete) {
             switch action {
             case .update(let clientUUID, let lead, let preserving):
                 byClient[clientUUID]?.apply(lead, preserving: preserving)
@@ -261,6 +265,7 @@ final class SyncService {
                 }
             }
         }
+        appliedPullGeneration[eventID] = generation
         if (try? context.save()) != nil {
             imagesToDelete.forEach { ImageStore.delete(path: $0) }
         }
