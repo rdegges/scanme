@@ -16,7 +16,12 @@ private actor ParkEveryListAPI: ScanmeAPI {
 
     init(base: FakeAPI) { self.base = base }
 
+    private var failing: Set<Int> = []
+
     func listCallCount() -> Int { listCalls }
+
+    /// List call `call` (1-based) throws a network error once released, as when the rep is offline.
+    func fail(call: Int) { failing.insert(call) }
 
     /// The most list calls that were between request and reply at one time.
     func maxInFlightCount() -> Int { maxInFlight }
@@ -56,6 +61,7 @@ private actor ParkEveryListAPI: ScanmeAPI {
             }
         }
         try Task.checkCancellation()  // like URLSession: a cancelled request throws
+        if failing.contains(call) { throw URLError(.notConnectedToInternet) }
         return response  // and the answer reaches the app when released
     }
 
@@ -438,5 +444,179 @@ final class OverlappingPullOrderTests: XCTestCase {
 
         XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "a pull that knew the capture proves it deleted")
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "its photo comes off disk with the row")
+    }
+
+    // MARK: - Single flight edges (acceptance-gate tester coverage, PR #8)
+
+    /// Between a wipe and the next sign-in the device is sealed: a pull sends no read and leaves
+    /// no running pull behind for later calls to wait on.
+    func testPullWhileSealedSendsNoReadAndLeavesNothingRunning() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        await api.openGate()
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "Sealed")
+
+        XCTAssertTrue(sync.wipeLocalData())
+        await sync.pullLeads(eventID: eventID)
+        let whileSealed = await api.listCallCount()
+        XCTAssertEqual(whileSealed, 0, "a sealed device asks the server nothing")
+
+        sync.unseal()
+        await sync.pullLeads(eventID: eventID)
+        let afterUnseal = await api.listCallCount()
+        XCTAssertEqual(afterUnseal, 1, "the next account's first pull reads")
+        XCTAssertEqual(try leads(context, eventID: eventID).compactMap(\.firstName), ["Grace"])
+    }
+
+    /// The old account's read is still parked when the next account signs in and opens the same
+    /// event. That call joins the stale pull, so it must still get a read of its own that applies
+    /// under the new session: returning with the dropped stale answer would leave the screen empty.
+    func testNextAccountsCallDuringAStaleReadGetsItsOwnRead() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "Stale read")
+
+        let stale = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        XCTAssertTrue(sync.wipeLocalData())
+        sync.unseal()
+        let returned = Returned()
+        let nextAccount = Task {
+            await sync.pullLeads(eventID: eventID)
+            returned.value = true
+            return (try? self.leads(context, eventID: eventID).compactMap(\.firstName)) ?? ["fetch failed"]
+        }
+        try await letCallersArrive()
+        await api.release(call: 1)
+        try await expectParked(api, call: 2)
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "the stale answer inserts nothing")
+        XCTAssertFalse(returned.value, "the new account's call waits for its own read")
+
+        await api.release(call: 2)
+        let seen = await nextAccount.value
+        await stale.value
+        XCTAssertEqual(seen, ["Grace"], "it returns with a read made for the new session applied")
+    }
+
+    /// The running read fails (offline) while another call waits on it. The waiting caller still
+    /// gets the read it asked for, and that read's answer lands.
+    func testAJoinerStillGetsItsReadWhenTheRunningReadFails() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        await api.fail(call: 1)
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "First read fails")
+
+        let first = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let joiner = Task {
+            await sync.pullLeads(eventID: eventID)
+            return (try? self.leads(context, eventID: eventID).compactMap(\.firstName)) ?? ["fetch failed"]
+        }
+        try await letCallersArrive()
+        await api.release(call: 1)
+        try await expectParked(api, call: 2)
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 0, "the failed read changed nothing")
+        await api.release(call: 2)
+
+        let seen = await joiner.value
+        await first.value
+        XCTAssertEqual(seen, ["Grace"])
+    }
+
+    /// A failed read that nobody joined is not retried in a loop: one call, one read.
+    func testAFailedReadNobodyJoinedIsNotRetried() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        await api.fail(call: 1)
+        await api.openGate()
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "No retry loop")
+
+        await sync.pullLeads(eventID: eventID)
+        let calls = await api.listCallCount()
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 0)
+
+        await sync.pullLeads(eventID: eventID)  // the next call reads again
+        let afterNext = await api.listCallCount()
+        XCTAssertEqual(afterNext, 2)
+        XCTAssertEqual(try leads(context, eventID: eventID).compactMap(\.firstName), ["Grace"])
+    }
+
+    /// Single flight is per event: a parked read for one event must not hold back another
+    /// event's pull (the rep switches events while the first one's read is slow).
+    func testAParkedReadForOneEventDoesNotBlockAnotherEvent() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let slowEvent = try await makeEvent(api, "Slow")
+        let otherEvent = try await makeEvent(api, "Other")
+
+        let slow = try await startParkedPull(sync, api, eventID: slowEvent, call: 1)
+        let other = try await startParkedPull(sync, api, eventID: otherEvent, call: 2)
+        await api.release(call: 2)
+        await other.value
+        XCTAssertEqual(try leads(context, eventID: otherEvent).compactMap(\.firstName), ["Grace"],
+                       "the other event's pull finished while the slow read was still parked")
+        XCTAssertEqual(try leads(context, eventID: slowEvent).count, 0)
+
+        await api.release(call: 1)
+        await slow.value
+        XCTAssertEqual(try leads(context, eventID: slowEvent).compactMap(\.firstName), ["Grace"])
+        let calls = await api.listCallCount()
+        XCTAssertEqual(calls, 2, "no rerun: nobody joined either pull")
+    }
+
+    /// Every caller's task is cancelled while the shared read is parked (the rep left both
+    /// screens). The read still finishes, and the event is free again: the next call reads.
+    func testCancellingEveryCallerStillFreesTheEventForTheNextPull() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "All cancelled")
+
+        let first = try await startParkedPull(sync, api, eventID: eventID, call: 1)
+        let joiner = Task { await sync.pullLeads(eventID: eventID) }
+        try await letCallersArrive()
+        first.cancel()
+        joiner.cancel()
+        await api.release(call: 1)
+        try await expectParked(api, call: 2)
+        await api.release(call: 2)
+        await first.value
+        await joiner.value
+        XCTAssertEqual(try leads(context, eventID: eventID).compactMap(\.firstName), ["Grace"])
+
+        await api.openGate()
+        await sync.pullLeads(eventID: eventID)
+        let calls = await api.listCallCount()
+        XCTAssertEqual(calls, 3, "the event's pull slot was released")
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 1, "Captured = 1 after three reads")
+    }
+
+    /// Many callers at once with no parking: reads never overlap, every caller returns, there is
+    /// never more than one read per caller, and the store holds the lead once.
+    func testABurstOfCallersNeverOverlapsReads() async throws {
+        let api = ParkEveryListAPI(base: FakeAPI(teammate: .present))
+        await api.openGate()
+        let context = container.mainContext
+        let sync = SyncService(api: api, context: context)
+        let eventID = try await makeEvent(api, "Burst")
+
+        let callers = 200
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<callers { group.addTask { await sync.pullLeads(eventID: eventID) } }
+        }
+        let maxInFlight = await api.maxInFlightCount()
+        let calls = await api.listCallCount()
+        XCTAssertEqual(maxInFlight, 1, "reads for one event never overlap")
+        XCTAssertGreaterThanOrEqual(calls, 1)
+        XCTAssertLessThanOrEqual(calls, callers, "at most one read per caller")
+        XCTAssertEqual(try leads(context, eventID: eventID).count, 1)
+
+        await sync.pullLeads(eventID: eventID)
+        let afterBurst = await api.listCallCount()
+        XCTAssertEqual(afterBurst, calls + 1, "the burst left no running pull behind")
     }
 }
