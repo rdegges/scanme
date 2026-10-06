@@ -92,13 +92,16 @@ public actor FakeAPI: ScanmeAPI {
     private let ingestFails: Bool
     /// The next sign-in belongs to a different account (a shared or handed-over phone).
     private let otherUserOnSignIn: Bool
+    /// Extraction finishes as `needs_review` (a required answer is missing or confidence is low),
+    /// with the fields still filled, instead of `done`.
+    private let extractionNeedsReview: Bool
     private var signedInAsOther = false
     private let otherUserId = UUID()
 
     public init(
         authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFails: Bool = false,
-        otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false
+        otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
@@ -119,6 +122,7 @@ public actor FakeAPI: ScanmeAPI {
         self.eventsOffline = eventsOffline
         self.ingestFails = ingestFails
         self.otherUserOnSignIn = otherUserOnSignIn
+        self.extractionNeedsReview = extractionNeedsReview
     }
 
     private var onUnauthorized: (@Sendable (APIError) -> Void)?
@@ -439,7 +443,7 @@ public actor FakeAPI: ScanmeAPI {
             return ExtractionStatusOut(leadId: leadId, extractionState: base.extractionState)
         }
         return ExtractionStatusOut(
-            leadId: leadId, jobId: UUID(), extractionState: "done", needsReview: false,
+            leadId: leadId, jobId: UUID(), extractionState: extractedState, needsReview: extractionNeedsReview,
             overallConfidence: 0.95, jobState: "done", modelUsed: "stub", attempts: 1
         )
     }
@@ -448,6 +452,9 @@ public actor FakeAPI: ScanmeAPI {
         guard let base = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
         return withSimulatedExtraction(base)
     }
+
+    /// The server's terminal `extraction_state` for a simulated extraction.
+    private var extractedState: String { extractionNeedsReview ? "needs_review" : "done" }
 
     /// A photo lead as the server returns it once the (stubbed) Claude extraction has run:
     /// rep-edits-win, so only the fields left empty are filled.
@@ -462,7 +469,7 @@ public actor FakeAPI: ScanmeAPI {
             lastName: fill(base.lastName, Self.cannedLast), company: fill(base.company, Self.cannedCompany),
             jobTitle: fill(base.jobTitle, Self.cannedTitle), country: fill(base.country, Self.cannedCountry),
             notes: base.notes, hotFlag: base.hotFlag, scorable: true, sourceType: base.sourceType,
-            extractionState: "done", needsReview: false, consentBasis: base.consentBasis,
+            extractionState: extractedState, needsReview: extractionNeedsReview, consentBasis: base.consentBasis,
             consentMethod: base.consentMethod, dedupState: base.dedupState,
             capturedAt: base.capturedAt, createdAt: base.createdAt,
             phoneRaw: base.phoneRaw, linkedinUrl: base.linkedinUrl

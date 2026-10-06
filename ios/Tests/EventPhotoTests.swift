@@ -97,4 +97,35 @@ final class EventPhotoTests: XCTestCase {
         XCTAssertEqual(record.imageLocalPath, file.path)
         XCTAssertEqual(try Data(contentsOf: file), Data("fictional original".utf8))
     }
+
+    /// The server ends extraction as `needs_review` for a low-confidence badge or a missing
+    /// required answer. The extracted fields must still merge, and a later pull must keep the state.
+    func testNeedsReviewExtractionMergesTheExtractedFields() async throws {
+        let api = FakeAPI(extractionNeedsReview: true)
+        let event = try await api.createEvent(EventCreate(name: "Review", timezone: "UTC", startsAt: "2026-09-07"))
+        let container = try ModelContainer(for: LeadRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let file = try ImageStore.write(Data("fictional original".utf8), name: "test-\(UUID()).jpg")
+        defer { ImageStore.delete(path: file.path) }
+        let record = LeadRecord(eventID: event.id, sourceType: "photo", imageLocalPath: file.path)
+        container.mainContext.insert(record)
+        try container.mainContext.save()
+        let sync = SyncService(api: api, context: container.mainContext)
+        await sync.sync(record)
+        XCTAssertEqual(record.status, .synced)
+        XCTAssertEqual(record.firstName, "Ada")
+        XCTAssertEqual(record.lastName, "Lovelace")
+        XCTAssertEqual(record.extractionState, .needsReview)
+        XCTAssertTrue(record.needsReview)
+        await sync.pullLeads(eventID: event.id)
+        XCTAssertEqual(record.extractionState, .needsReview, "a pull must not clear the review state")
+        await sync.refreshFromServer(record)
+        XCTAssertEqual(record.extractionState, .needsReview, "opening the lead must not clear it either")
+    }
+
+    /// Every `extraction_state` the server sends (server/app/models.py EXTRACTION_STATES) maps to a state.
+    func testEveryServerExtractionStateIsKnown() {
+        for wire in ["pending", "done", "needs_review", "failed"] {
+            XCTAssertEqual(ExtractionState(rawValue: wire)?.rawValue, wire, "server state \(wire)")
+        }
+    }
 }
