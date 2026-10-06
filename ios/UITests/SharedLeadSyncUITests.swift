@@ -111,9 +111,9 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(waitForTile("Hot: 1"), "only the teammate's lead is hot")
     }
 
-    /// Pins the call order the auth-fault tests in LocalDataUITests rely on: the event screen
-    /// pulls again every time it reappears, not just on first open. Here the teammate deleted
-    /// their lead after the first pull, so coming back from Capture without saving drops it.
+    /// The event screen pulls again every time it reappears, not just on first open. Here the
+    /// teammate deleted their lead after the first pull, so coming back from Capture without
+    /// saving drops it.
     func testComingBackToTheEventScreenPullsAgain() {
         launch(teammate: "vanishes")
         openEvent(eventName: "Shared Show")

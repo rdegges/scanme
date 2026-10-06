@@ -293,8 +293,8 @@ final class SyncSealedSessionTests: XCTestCase {
         XCTAssertEqual(try leadCount(context), 0)
     }
 
-    /// `pullLeads` guards its write-back with the pull generation rather than `sealed`; a wipe has
-    /// to invalidate an in-flight pull the same way, or a teammate's leads land on a signed-out phone.
+    /// `pullLeads` guards its write-back on `sessionGeneration` and `sealed`; a wipe has to
+    /// invalidate an in-flight pull that way, or a teammate's leads land on a signed-out phone.
     func testPullResponseArrivingAfterSignOutInsertsNothing() async throws {
         let api = LateResponseAPI(base: FakeAPI(teammate: .present), gate: .listLeads)
         let context = try makeContext()
