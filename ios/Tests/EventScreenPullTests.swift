@@ -243,9 +243,8 @@ final class EventScreenPullTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the photo stays on disk")
     }
 
-    /// Control for the overlap test: the same parked snapshot, with no newer pull, does land.
-    /// Without it the test above could pass because the parked response is never applied at all.
-    func testParkedPullStillAppliesWhenNoNewerPullStarted() async throws {
+    /// A parked answer lands once released when no other call for the event came in, so the parking helper itself never hides an applied answer.
+    func testParkedPullAppliesWhenReleased() async throws {
         let api = PullControlAPI(base: FakeAPI(teammate: .vanishes), mode: .parkFirstResponse)
         let context = container.mainContext
         let sync = SyncService(api: api, context: context)
