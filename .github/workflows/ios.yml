@@ -43,13 +43,31 @@ jobs:
         run: swift run ScanmeKitChecks
 
   ui-tests:
-    name: Scanme XCUITest
+    name: Scanme XCUITest (shard ${{ matrix.shard }}/2)
     # Build with an Xcode 26-capable runner. The app deploys back to iOS 18, but testing an
     # installed iOS 26 simulator does not replace the minimum-version physical-device gate.
     runs-on: macos-26
-    # The suite passed 87 tests in 30 minutes before the old limit cut it off (snyk-internal run
-    # 37490152299); it now has about 130 tests.
-    timeout-minutes: 60
+    # One runner took 44.4 min for the tests (snyk-internal run 37494812936), so the suite is
+    # split by test class. Shard 1 runs only the classes in SHARD1_CLASSES; shard 2 skips exactly
+    # those, so it also runs the unit tests and any new test class. A new class can never be
+    # silently left out of both shards.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            select: only-testing
+          - shard: 2
+            select: skip-testing
+    env:
+      # Balanced on that run's per-class times: shard 1 = 1334 s, shard 2 = 1331 s of UI tests
+      # plus 3 s of unit tests. To rebalance, move class names into or out of this list.
+      SHARD1_CLASSES: >-
+        CaptureFlowUITests CaptureReliabilityUITests EventPhotoUITests EventsAdminUITests
+        ExportUITests LocalDataUITests NativeAppearanceUITests
+    # Expected per shard: about 22 min of tests + about 10 min of setup, build, and simulator boot
+    # (54.8 min job - 44.4 min tests in that run) = about 33 min. 45 min keeps about 12 min spare.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -130,14 +148,21 @@ jobs:
       # logs. One simulator runs tests serially; failures remain visible rather than being
       # hidden behind automatic retries. Re-run a failed job only after inspecting its result.
       - name: Run XCUITests
+        env:
+          SELECT: ${{ matrix.select }}
         run: |
           set -o pipefail
+          SELECTION=()
+          for class in $SHARD1_CLASSES; do SELECTION+=("-$SELECT:ScanmeUITests/$class"); done
+          if [ "${#SELECTION[@]}" -eq 0 ]; then echo "::error::SHARD1_CLASSES is empty"; exit 1; fi
+          echo "Shard ${{ matrix.shard }}: ${SELECTION[*]}"
           env NSUnbufferedIO=YES xcodebuild test \
             -project ios/Scanme.xcodeproj \
             -scheme Scanme \
             -destination "id=$DEST_ID" \
             -resultBundlePath "TestResults-${GITHUB_RUN_ATTEMPT}.xcresult" \
             -parallel-testing-enabled NO \
+            "${SELECTION[@]}" \
             CODE_SIGNING_ALLOWED=NO
 
       # Upload the .xcresult only on failure so broken/flaky runs are diagnosable (logs,
@@ -146,7 +171,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: xcresult-${{ github.run_id }}-${{ github.run_attempt }}
+          name: xcresult-${{ github.run_id }}-${{ github.run_attempt }}-shard${{ matrix.shard }}
           path: TestResults-*.xcresult
           if-no-files-found: ignore
           retention-days: 7
