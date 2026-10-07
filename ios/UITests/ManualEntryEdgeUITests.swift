@@ -90,7 +90,9 @@ final class ManualEntryEdgeUITests: XCTestCase {
         let budget = app.textFields["custom.budget"]
         for _ in 0..<8 where !(budget.exists && budget.isHittable) { dragForm(form, by: -form.frame.height * 0.3) }
         XCTAssertTrue(budget.isHittable, "Could not reach the event question")
-        while budget.frame.maxY < save.frame.minY - 140 { dragForm(form, by: 60) }
+        for _ in 0..<8 where budget.frame.maxY < save.frame.minY - 140 { dragForm(form, by: 60) }
+        XCTAssertGreaterThanOrEqual(budget.frame.maxY, save.frame.minY - 140,
+                                    "Could not scroll the event question down to the keyboard's spot")
         XCTAssertLessThanOrEqual(budget.frame.maxY, save.frame.minY, "Save covers the event question before the tap")
         budget.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -177,10 +179,11 @@ final class ManualEntryEdgeUITests: XCTestCase {
     }
 
     /// Drag slowly in the form's right margin (a press on a field would select text instead).
-    /// Negative `dy` scrolls the form toward its end.
+    /// Negative `dy` scrolls the form toward its end. A downward drag starts inside the form's
+    /// visible content, below the navigation bar, and never at the screen edge.
     private func dragForm(_ form: XCUIElement, by dy: CGFloat) {
         let frame = form.frame
-        let y = dy < 0 ? frame.maxY - 12 : frame.minY + 12
+        let y = dy < 0 ? frame.maxY - 12 : max(frame.minY, app.navigationBars.firstMatch.frame.maxY) + 24
         let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.maxX - 6, dy: y))
         start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
                     withVelocity: .slow, thenHoldForDuration: 0.3)

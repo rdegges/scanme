@@ -32,7 +32,7 @@ final class ContactActionsUITests: XCTestCase {
         email.tap()
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         alert.buttons["lead.action.failure.copy"].firstMatch.tap()
-        XCTAssertTrue(copy.label.contains("Copied"))
+        XCTAssertTrue(copy.staticTexts["Copied"].waitForExistence(timeout: 5), "copy confirms")
         XCTAssertEqual(email.frame.minY, copy.frame.minY, accuracy: 1, "confirmation must not reflow the row")
         XCTAssertEqual(email.frame.width, copy.frame.width, accuracy: 1)
         XCTAssertTrue(app.buttons["lead.save"].exists, "a failed launch must leave the lead open")
@@ -99,6 +99,7 @@ final class ContactActionsUITests: XCTestCase {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         app.launchEnvironment["UITEST_TEAMMATE"] = "present"
+        app.launchEnvironment["UITEST_COPY_CONFIRM_HOLD"] = "30"
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", size.rawValue]
         app.launch()
         let create = app.buttons["events.empty.create"]
