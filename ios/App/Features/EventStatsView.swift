@@ -397,7 +397,8 @@ private struct Avatar: View {
 }
 
 /// One below-the-podium leaderboard row: rank, name, supporting detail, and the category's measure.
-private struct StandingRow: View {
+/// Internal, not private, so unit tests can check the caption.
+struct StandingRow: View {
     let standing: LeaderboardStanding
     let category: EventStatsView.Category
     let isMe: Bool
@@ -431,11 +432,15 @@ private struct StandingRow: View {
                             + "\(category.spokenMeasure(standing)), \(metric)")
     }
 
-    private var metric: String {
+    var metric: String {
         switch category {
         case .mostLeads: "\(standing.scorableLeads) leads · \(standing.leadsWithNotes) notes"
-        case .bestNotes: "\(standing.leadsWithNotes) of \(standing.totalLeads) leads have notes"
-        case .mostHot: "\(standing.hotLeads) of \(standing.totalLeads) leads are hot"
+        case .bestNotes: standing.totalLeads == 1
+            ? "\(standing.leadsWithNotes) of 1 lead has notes"
+            : "\(standing.leadsWithNotes) of \(standing.totalLeads) leads have notes"
+        case .mostHot: standing.totalLeads == 1
+            ? "\(standing.hotLeads) of 1 lead is hot"
+            : "\(standing.hotLeads) of \(standing.totalLeads) leads are hot"
         }
     }
 

@@ -59,6 +59,16 @@ final class LeaderboardCategoryTests: XCTestCase {
         XCTAssertEqual(Category.mostHot.spokenMeasure(standing(hot: 2)), "2 hot leads")
     }
 
+    /// A rep with one lead reads "of 1 lead has notes", not "of 1 leads have notes".
+    func testRowCaptionIsSingularForOneLead() {
+        let one = standing(notes: 1, total: 1, hot: 1, noteRate: 1)
+        XCTAssertEqual(StandingRow(standing: one, category: .bestNotes, isMe: false).metric, "1 of 1 lead has notes")
+        XCTAssertEqual(StandingRow(standing: one, category: .mostHot, isMe: false).metric, "1 of 1 lead is hot")
+        let two = standing(notes: 1, total: 2, hot: 1, noteRate: 0.5)
+        XCTAssertEqual(StandingRow(standing: two, category: .bestNotes, isMe: false).metric, "1 of 2 leads have notes")
+        XCTAssertEqual(StandingRow(standing: two, category: .mostHot, isMe: false).metric, "1 of 2 leads are hot")
+    }
+
     /// Every board has its own empty message, and its icon is a real SF Symbol: an unknown symbol
     /// name renders nothing, with no error, so a typo would silently drop the icon.
     func testEveryBoardHasDistinctEmptyCopyWithARealIcon() {
