@@ -66,7 +66,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         let field = app.textFields["capture.firstName"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         field.tap()
-        field.typeText(first)
+        field.focusAndType(first)
         let save = app.buttons["capture.save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         save.tap()
@@ -80,7 +80,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         let email = app.textFields["signin.email"]
         XCTAssertTrue(email.waitForExistence(timeout: 10), "starts on the sign-in screen")
         email.tap()
-        email.typeText("rep@example.com")
+        email.focusAndType("rep@example.com")
         app.buttons["signin.dev"].tap()
         XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 10), "signed in")
         openEvent(eventName: "Fresh Phone Show")

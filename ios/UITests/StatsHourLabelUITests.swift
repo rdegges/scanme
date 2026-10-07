@@ -31,7 +31,7 @@ final class StatsHourLabelUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5), "Create-event sheet did not appear.", file: file, line: line)
         name.tap()
-        name.typeText("Hours Booth")
+        name.focusAndType("Hours Booth", file: file, line: line)
         app.buttons["createEvent.submit"].tap()
         app.staticTexts["Hours Booth"].tap()
 
