@@ -21,6 +21,37 @@ struct EventStatsView: View {
         case bestNotes = "Best Notes"
         case mostHot = "Most Hot"
         var id: String { rawValue }
+
+        /// The number this board ranks by, so the podium and the rows lead with it.
+        func measure(_ s: LeaderboardStanding) -> String {
+            switch self {
+            case .mostLeads: "\(s.score)"
+            case .bestNotes: EventStatsView.percent(s.noteRate)
+            case .mostHot: "\(s.hotLeads) hot"
+            }
+        }
+
+        /// `measure` with its unit, for VoiceOver.
+        func spokenMeasure(_ s: LeaderboardStanding) -> String {
+            switch self {
+            case .mostLeads: "score \(s.score)"
+            case .bestNotes: "note rate \(EventStatsView.percent(s.noteRate))"
+            case .mostHot: "\(s.hotLeads) hot lead\(s.hotLeads == 1 ? "" : "s")"
+            }
+        }
+
+        /// Best Notes and Most Hot rank only reps who qualify, so they can be empty while Most Leads
+        /// is not; Most Leads is empty only before the event's first lead. The Best Notes copy leaves
+        /// out the minimum lead count: it is a server setting the leaderboard response does not carry.
+        var empty: (icon: String, title: String, message: String) {
+            switch self {
+            case .mostLeads: ("person.crop.rectangle.badge.plus", "No leads yet",
+                              "Scan a badge or add a lead to start the board.")
+            case .bestNotes: ("note.text", "No one qualifies yet",
+                              "Reps need a few leads, including at least one with notes.")
+            case .mostHot: ("flame", "No hot leads yet", "Flag a lead as hot to put a rep on this board.")
+            }
+        }
     }
 
     var body: some View {
@@ -177,16 +208,26 @@ struct EventStatsView: View {
                         .accessibilityIdentifier("leaderboard.category")
 
                         let rows = standings(board)
-                        if !dynamicTypeSize.isAccessibilitySize {
-                            Podium(top: Array(rows.prefix(3)), category: category, meId: env.session.me?.id)
+                        if rows.isEmpty {
+                            ScanmeEmptyState(icon: category.empty.icon, title: category.empty.title,
+                                             message: category.empty.message) { EmptyView() }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("leaderboard.empty")
+                        } else {
+                            if !dynamicTypeSize.isAccessibilitySize {
+                                Podium(top: Array(rows.prefix(3)), category: category, meId: env.session.me?.id)
+                            }
+                            ForEach(rows.dropFirst(dynamicTypeSize.isAccessibilitySize ? 0 : 3)) { row in
+                                StandingRow(standing: row, category: category, isMe: row.userId == env.session.me?.id)
+                            }
                         }
-                        ForEach(rows.dropFirst(dynamicTypeSize.isAccessibilitySize ? 0 : 3)) { row in
-                            StandingRow(standing: row, category: category, isMe: row.userId == env.session.me?.id)
+                        // Only Most Leads shows the score; the other boards lead with their own measure.
+                        if category == .mostLeads {
+                            Text("Score = scorable + \(board.weights.notes)×notes + "
+                                 + "\(board.weights.hot)×hot + \(board.weights.custom)×custom fields.")
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        Text("Score = scorable + \(board.weights.notes)×notes + "
-                             + "\(board.weights.hot)×hot + \(board.weights.custom)×custom fields.")
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(.secondary)
                     } else {
                         Text("The leaderboard is turned off for this event.")
                             .font(Theme.Typography.secondary)
@@ -282,7 +323,7 @@ private struct Podium: View {
                 Text(s.displayName + (s.userId == meId ? " (you)" : ""))
                     .font(Theme.Typography.caption.weight(.semibold))
                     .lineLimit(1).minimumScaleFactor(0.7)
-                Text("\(s.score)")
+                Text(category.measure(s))
                     .font(Theme.Typography.heading.monospacedDigit())
                     .foregroundStyle(Theme.Palette.accent)
                 RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
@@ -295,7 +336,8 @@ private struct Podium: View {
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("standing.\(rank)")
-            .accessibilityLabel("Rank \(rank), \(s.displayName), score \(s.score)")
+            .accessibilityLabel("Rank \(rank), \(s.displayName)\(s.userId == meId ? " (you)" : ""), "
+                                + category.spokenMeasure(s))
         } else {
             Color.clear.frame(maxWidth: .infinity)
         }
@@ -339,8 +381,9 @@ private struct Avatar: View {
     }
 }
 
-/// One below-the-podium leaderboard row: rank, name, the category's headline metric, and the score.
-private struct StandingRow: View {
+/// One below-the-podium leaderboard row: rank, name, supporting detail, and the category's measure.
+/// Internal, not private, so unit tests can check the caption.
+struct StandingRow: View {
     let standing: LeaderboardStanding
     let category: EventStatsView.Category
     let isMe: Bool
@@ -358,7 +401,7 @@ private struct StandingRow: View {
                 Text(metric).font(Theme.Typography.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: Theme.Spacing.sm)
-            Text("\(standing.score)")
+            Text(category.measure(standing))
                 .font(Theme.Typography.title.monospacedDigit())
                 .foregroundStyle(Theme.Palette.accent)
         }
@@ -370,13 +413,19 @@ private struct StandingRow: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("standing.\(standing.rank)")
+        .accessibilityLabel("Rank \(standing.rank), \(standing.displayName)\(isMe ? " (you)" : ""), "
+                            + "\(category.spokenMeasure(standing)), \(metric)")
     }
 
-    private var metric: String {
+    var metric: String {
         switch category {
         case .mostLeads: "\(standing.scorableLeads) leads · \(standing.leadsWithNotes) notes"
-        case .bestNotes: "\(EventStatsView.percent(standing.noteRate)) note rate"
-        case .mostHot: "\(standing.hotLeads) hot"
+        case .bestNotes: standing.totalLeads == 1
+            ? "\(standing.leadsWithNotes) of 1 lead has notes"
+            : "\(standing.leadsWithNotes) of \(standing.totalLeads) leads have notes"
+        case .mostHot: standing.totalLeads == 1
+            ? "\(standing.hotLeads) of 1 lead is hot"
+            : "\(standing.hotLeads) of \(standing.totalLeads) leads are hot"
         }
     }
 

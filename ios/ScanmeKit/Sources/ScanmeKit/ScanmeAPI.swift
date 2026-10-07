@@ -101,13 +101,16 @@ public actor FakeAPI: ScanmeAPI {
     /// Extraction finishes as `needs_review` (a required answer is missing or confidence is low),
     /// with the fields still filled, instead of `done`.
     private let extractionNeedsReview: Bool
+    /// The leaderboard has no one on any board, as before an event's first lead.
+    private let leaderboardEmpty: Bool
     private var signedInAsOther = false
     private let otherUserId = UUID()
 
     public init(
         authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFault: IngestFault = .none,
-        otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false
+        otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false,
+        leaderboardEmpty: Bool = false
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
@@ -129,6 +132,7 @@ public actor FakeAPI: ScanmeAPI {
         self.ingestFault = ingestFault
         self.otherUserOnSignIn = otherUserOnSignIn
         self.extractionNeedsReview = extractionNeedsReview
+        self.leaderboardEmpty = leaderboardEmpty
     }
 
     private var onUnauthorized: (@Sendable (APIError) -> Void)?
@@ -617,11 +621,11 @@ public actor FakeAPI: ScanmeAPI {
         try requireEvent(eventId)
         let reps = demoReps()
         // note-rate and hot orderings happen to match the score order for this canned board.
-        let ranked = reps.enumerated().map { standing($0.element, rank: $0.offset + 1) }
+        let ranked = leaderboardEmpty ? [] : reps.enumerated().map { standing($0.element, rank: $0.offset + 1) }
         return LeaderboardResponse(
             eventId: eventId, enabled: true,
             weights: LeaderboardWeights(scorable: 1, notes: 2, hot: 3, custom: 2),
-            myRank: 2, mostLeads: ranked, bestNotes: ranked, mostHot: ranked,
+            myRank: leaderboardEmpty ? nil : 2, mostLeads: ranked, bestNotes: ranked, mostHot: ranked,
             computedAt: Self.computedAt
         )
     }
