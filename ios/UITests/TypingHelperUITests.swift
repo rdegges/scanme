@@ -34,6 +34,7 @@ final class TypingHelperUITests: XCTestCase {
         // An empty text field reports its prompt as its value.
         let lastValue = last.value as? String ?? ""
         XCTAssertTrue(lastValue.isEmpty || lastValue == last.placeholderValue, "Last name got text: \(lastValue)")
+        XCTAssertEqual(first.value as? String, "Ada", "the text went into the wrong field")
     }
 
     /// Every way focus can fail to arrive fails the test loudly, with the helper's own message,
