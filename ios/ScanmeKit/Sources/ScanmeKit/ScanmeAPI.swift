@@ -68,6 +68,8 @@ public actor FakeAPI: ScanmeAPI {
     private var leadsById: [UUID: LeadOut] = [:]
     // Leads ingested with an image — simulate async vision extraction filling their fields.
     private var extractable: Set<UUID> = []
+    /// When each extractable lead's extraction lands; until then it reads as pending.
+    private var extractionLandsAt: [UUID: ContinuousClock.Instant] = [:]
 
     /// Which sign-in methods the fake advertises ("otp", "oidc", "dev"); empty = unreachable server.
     private let authMethods: Set<String>
@@ -101,6 +103,8 @@ public actor FakeAPI: ScanmeAPI {
     /// Extraction finishes as `needs_review` (a required answer is missing or confidence is low),
     /// with the fields still filled, instead of `done`.
     private let extractionNeedsReview: Bool
+    /// How long after ingest the simulated extraction lands, so a test can open a lead mid-extraction.
+    private let extractionDelay: Duration
     /// The leaderboard has no one on any board, as before an event's first lead.
     private let leaderboardEmpty: Bool
     /// A fourth rep ties Grace on Best Notes, which the server ranks 1, 1, 3, 4.
@@ -112,7 +116,7 @@ public actor FakeAPI: ScanmeAPI {
         authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFault: IngestFault = .none,
         otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false,
-        leaderboardEmpty: Bool = false, leaderboardTied: Bool = false
+        extractionDelay: Duration = .zero, leaderboardEmpty: Bool = false, leaderboardTied: Bool = false
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
@@ -134,6 +138,7 @@ public actor FakeAPI: ScanmeAPI {
         self.ingestFault = ingestFault
         self.otherUserOnSignIn = otherUserOnSignIn
         self.extractionNeedsReview = extractionNeedsReview
+        self.extractionDelay = extractionDelay
         self.leaderboardEmpty = leaderboardEmpty
         self.leaderboardTied = leaderboardTied
     }
@@ -413,7 +418,10 @@ public actor FakeAPI: ScanmeAPI {
         imageKeys[out.id] = lead.imageObjectKey
         leadsByEvent[eventId] = existing
         leadsById[out.id] = out
-        if lead.imageObjectKey != nil { extractable.insert(out.id) }
+        if lead.imageObjectKey != nil {
+            extractable.insert(out.id)
+            extractionLandsAt[out.id] = .now + extractionDelay
+        }
         if authFault != .none { faultArmed = true }  // the next call finds the account gone or the token dead
         return out
     }
@@ -465,7 +473,7 @@ public actor FakeAPI: ScanmeAPI {
         guard let base = leadsById[leadId] else {
             throw APIError(status: 404, message: "lead not found")
         }
-        guard extractable.contains(leadId) else {
+        guard extractable.contains(leadId), hasExtracted(leadId) else {
             return ExtractionStatusOut(leadId: leadId, extractionState: base.extractionState)
         }
         return ExtractionStatusOut(
@@ -479,13 +487,17 @@ public actor FakeAPI: ScanmeAPI {
         return withSimulatedExtraction(base)
     }
 
+    private func hasExtracted(_ id: UUID) -> Bool {
+        extractionLandsAt[id].map { $0 <= .now } ?? true
+    }
+
     /// The server's terminal `extraction_state` for a simulated extraction.
     private var extractedState: String { extractionNeedsReview ? "needs_review" : "done" }
 
     /// A photo lead as the server returns it once the (stubbed) Claude extraction has run:
     /// rep-edits-win, so only the fields left empty are filled.
     private func withSimulatedExtraction(_ base: LeadOut) -> LeadOut {
-        guard extractable.contains(base.id) else { return base }
+        guard extractable.contains(base.id), hasExtracted(base.id) else { return base }
         func fill(_ current: String?, _ canned: String) -> String? {
             (current?.isEmpty ?? true) ? canned : current
         }
@@ -546,7 +558,8 @@ public actor FakeAPI: ScanmeAPI {
             arr[idx] = updated
             leadsByEvent[updated.eventId] = arr
         }
-        extractable.remove(id)  // reviewed/edited — stop simulating extraction for it
+        // Reviewed/edited — stop simulating extraction for it. One still running lands later, as on the server.
+        if hasExtracted(id) { extractable.remove(id) }
         return updated
     }
 

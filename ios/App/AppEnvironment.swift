@@ -138,6 +138,7 @@ final class AppEnvironment {
             }
             // UITEST_ROLE=member exercises the non-admin views (no create/edit, member empty state).
             // UITEST_EXTRACTION=needs_review ends photo extraction in the server's review state.
+            // UITEST_EXTRACTION_DELAY=<seconds> keeps photo extraction pending that long after ingest.
             // UITEST_LEADERBOARD_EMPTY=1 serves a leaderboard with no one on any board;
             // UITEST_LEADERBOARD_TIED=1 serves one with two reps tied for first on Best Notes.
             let fake = FakeAPI(
@@ -146,6 +147,7 @@ final class AppEnvironment {
                 ingestFault: ingestFault,
                 otherUserOnSignIn: uiEnv["UITEST_OTHER_USER"] == "1",
                 extractionNeedsReview: uiEnv["UITEST_EXTRACTION"] == "needs_review",
+                extractionDelay: .seconds(uiEnv["UITEST_EXTRACTION_DELAY"].flatMap(Double.init) ?? 0),
                 leaderboardEmpty: uiEnv["UITEST_LEADERBOARD_EMPTY"] == "1",
                 leaderboardTied: uiEnv["UITEST_LEADERBOARD_TIED"] == "1"
             )
