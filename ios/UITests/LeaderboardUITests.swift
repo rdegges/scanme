@@ -64,6 +64,25 @@ final class LeaderboardUITests: XCTestCase {
         expectStanding(4, "Rank 4, Alan Turing, note rate 25%, 1 of 4 leads have notes")
     }
 
+    /// Tied reps stand on the same podium step: the two #1 columns are the same height, side by side,
+    /// and taller than the #3 column on the right.
+    func testTiedRepsStandOnTheSameStep() {
+        launch(tiedBoard: true)
+        openStats()
+        select("Best Notes")
+        expectStandings(1, ["Rank 1, Grace Hopper, note rate 83%", "Rank 1, Ada Lovelace, note rate 83%"])
+        let firsts = app.descendants(matching: .any).matching(identifier: "standing.1").allElementsBoundByIndex
+            .map(\.frame).sorted { $0.minX < $1.minX }
+        let third = anyElement("standing.3").frame
+        XCTAssertEqual(firsts.count, 2)
+        guard firsts.count == 2 else { return }
+        XCTAssertEqual(firsts[0].height, firsts[1].height, accuracy: 0.5, "Tied columns differ: \(firsts)")
+        XCTAssertEqual(firsts[0].maxY, firsts[1].maxY, accuracy: 0.5, "Tied columns differ: \(firsts)")
+        XCTAssertLessThanOrEqual(firsts[0].maxX, firsts[1].minX, "Tied columns overlap: \(firsts)")
+        XCTAssertLessThan(third.height, firsts[0].height, "#3 is not on a lower step: \(third) vs \(firsts)")
+        XCTAssertGreaterThanOrEqual(third.minX, firsts[1].maxX, "#3 is not the right column: \(third)")
+    }
+
     /// At accessibility sizes every standing is a row, so tied reps are two rows with the same rank.
     func testTiedRepsAreBothShownAtLargestTextSize() {
         launch(tiedBoard: true, largestText: true)

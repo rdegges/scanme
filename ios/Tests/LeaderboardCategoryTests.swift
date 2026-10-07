@@ -165,4 +165,121 @@ final class LeaderboardCategoryTests: XCTestCase {
             XCTAssertEqual(layout.rows, standings, "ranks \(ranks)")
         }
     }
+
+    /// A tie for second (1, 2, 2, 4) puts both #2 reps on the podium, left and right.
+    func testTieForSecondPutsBothRepsBesideTheWinner() {
+        let standings = board([1, 2, 2, 4])
+        let layout = PodiumLayout(standings, showsPodium: true)
+        XCTAssertEqual(shown(layout).columns, ["B#2", "A#1", "C#2"])
+        XCTAssertEqual(shown(layout).rows, ["D#4"])
+        assertEveryRepShownOnce(standings, layout)
+    }
+
+    /// Four reps tied for first: three fill the podium and the fourth leads the rows, still as #1.
+    func testFourWayTieForFirstContinuesInTheRows() {
+        let standings = board([1, 1, 1, 1])
+        let layout = PodiumLayout(standings, showsPodium: true)
+        XCTAssertEqual(shown(layout).columns, ["B#1", "A#1", "C#1"])
+        XCTAssertEqual(shown(layout).rows, ["D#1"])
+        assertEveryRepShownOnce(standings, layout)
+    }
+
+    func testEmptyBoardHasNoOneOnThePodiumOrInTheRows() {
+        let layout = PodiumLayout([], showsPodium: true)
+        XCTAssertEqual(shown(layout).columns, ["-", "-", "-"])
+        XCTAssertEqual(shown(layout).rows, [])
+        XCTAssertEqual(PodiumLayout([], showsPodium: false).rows, [])
+    }
+
+    /// Every way the server's competition ranking can tie a board of up to eight reps. Reading the
+    /// podium center, left, right and then the rows gives back the server's order, so no rep is lost,
+    /// repeated, or moved; a podium column never shows a better rank than the column it stands
+    /// beside on a lower step; and no podium rank is worse than 3, so medal and height always match
+    /// a real step.
+    func testEveryCompetitionRankedBoardKeepsEveryRepOnceInServerOrder() {
+        var boards = 0
+        for count in 0...8 {
+            // Bit i set: rep i + 1 ties rep i. Competition ranking then repeats the rank and skips after.
+            for ties in 0..<max(1, 1 << max(0, count - 1)) {
+                var ranks: [Int] = []
+                for i in 0..<count {
+                    ranks.append(i > 0 && ties & (1 << (i - 1)) != 0 ? ranks[i - 1] : i + 1)
+                }
+                let standings = board(ranks)
+                let layout = PodiumLayout(standings, showsPodium: true)
+                let context = "ranks \(ranks) shown \(shown(layout))"
+                XCTAssertEqual(layout.columns.count, 3, context)
+                let (left, center, right) = (layout.columns[0], layout.columns[1], layout.columns[2])
+                let readingOrder = [center, left, right].compactMap { $0 } + layout.rows
+                XCTAssertEqual(readingOrder.map(\.userId), standings.map(\.userId), context)
+                assertEveryRepShownOnce(standings, layout)
+                for column in layout.columns.compactMap({ $0 }) {
+                    XCTAssertLessThanOrEqual(column.rank, 3, context)
+                }
+                if let center, let left { XCTAssertLessThanOrEqual(center.rank, left.rank, context) }
+                if let left, let right { XCTAssertLessThanOrEqual(left.rank, right.rank, context) }
+                XCTAssertEqual(PodiumLayout(standings, showsPodium: false).rows, standings, context)
+                boards += 1
+            }
+        }
+        XCTAssertEqual(boards, 256, "Every tie pattern for 0 to 8 reps should have been checked.")
+    }
+
+    // MARK: - Canned boards match the server's ranking
+
+    /// The UI tests trust `FakeAPI`'s boards, so each must be a board the server could send: in the
+    /// server's sort order with competition ranks (`_competition_rank` in server/app/core/stats.py),
+    /// scores that follow the weights, Best Notes limited to reps with 3+ leads and a note, Most Hot
+    /// limited to reps with a hot lead, and `myRank` taken from Most Leads.
+    func testCannedBoardsAreBoardsTheServerCouldSend() async throws {
+        for (mode, api) in [("default", FakeAPI()), ("tied", FakeAPI(leaderboardTied: true)),
+                            ("empty", FakeAPI(leaderboardEmpty: true))] {
+            let event = try await newEvent(api)
+            let board = try await api.leaderboard(eventId: event.id)
+            let w = board.weights
+            for s in board.mostLeads + board.bestNotes + board.mostHot {
+                XCTAssertEqual(s.score, s.scorableLeads * w.scorable + s.leadsWithNotes * w.notes
+                               + s.hotLeads * w.hot + s.leadsWithCustomFields * w.custom,
+                               "\(mode): \(s.displayName)'s score does not follow the weights")
+            }
+            let everyone = board.mostLeads
+            assertCompetitionRanked(board.mostLeads, everyone, "\(mode) Most Leads") {
+                [-Double($0.score), -Double($0.leadsWithNotes)]
+            }
+            assertCompetitionRanked(board.bestNotes,
+                                    everyone.filter { $0.totalLeads >= 3 && $0.leadsWithNotes > 0 },
+                                    "\(mode) Best Notes") { [-($0.noteRate ?? 0), -Double($0.leadsWithNotes)] }
+            assertCompetitionRanked(board.mostHot, everyone.filter { $0.hotLeads > 0 }, "\(mode) Most Hot") {
+                [-Double($0.hotLeads), -Double($0.score)]
+            }
+            let me = try await api.me()
+            XCTAssertEqual(board.myRank, board.mostLeads.first { $0.userId == me.id }?.rank, "\(mode) myRank")
+        }
+        // The tied fixture exists to put two reps on one step; make sure it still does.
+        let tied = FakeAPI(leaderboardTied: true)
+        let event = try await newEvent(tied)
+        let notes = try await tied.leaderboard(eventId: event.id).bestNotes
+        XCTAssertEqual(notes.map(\.rank), [1, 1, 3, 4])
+    }
+
+    private func newEvent(_ api: FakeAPI) async throws -> EventOut {
+        var draft = EventFormDraft()
+        draft.name = "Board check"
+        return try await api.createEvent(draft.create)
+    }
+
+    private func assertCompetitionRanked(_ board: [LeaderboardStanding], _ eligible: [LeaderboardStanding],
+                                         _ name: String, key: (LeaderboardStanding) -> [Double],
+                                         file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(Set(board.map(\.userId)), Set(eligible.map(\.userId)),
+                       "\(name) has the wrong reps", file: file, line: line)
+        for (i, s) in board.enumerated() where i > 0 {
+            let (previous, current) = (key(board[i - 1]), key(s))
+            XCTAssertFalse(current.lexicographicallyPrecedes(previous),
+                           "\(name) is out of order at \(s.displayName)", file: file, line: line)
+            let expected = previous == current ? board[i - 1].rank : i + 1
+            XCTAssertEqual(s.rank, expected, "\(name) rank of \(s.displayName)", file: file, line: line)
+        }
+        if let first = board.first { XCTAssertEqual(first.rank, 1, "\(name) starts at 1", file: file, line: line) }
+    }
 }
