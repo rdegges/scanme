@@ -64,7 +64,7 @@ jobs:
       # plus 3 s of unit tests. To rebalance, move class names into or out of this list.
       SHARD1_CLASSES: >-
         CaptureFlowUITests CaptureReliabilityUITests EventPhotoUITests EventsAdminUITests
-        ExportUITests LocalDataUITests NativeAppearanceUITests
+        ExportUITests LeaderboardUITests LocalDataUITests NativeAppearanceUITests
     # Measured in run 37504246636: shard 1 job 36m5s, shard 2 job 31m54s. With 45 min, the slower
     # shard has about 9 min spare.
     timeout-minutes: 45
