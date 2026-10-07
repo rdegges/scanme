@@ -422,6 +422,103 @@ async def test_most_hot_is_empty_when_no_rep_has_a_hot_lead(client):
     assert lb["most_hot"] == []
 
 
+async def test_most_hot_ties_break_on_score_then_share_rank_without_zero_hot_gaps(client):
+    """Among reps who qualify, equal hot counts rank the higher score first and an exact
+    (hot, score) tie shares a rank with a skip (1,2,3,3). The 0-hot rep with the top score
+    is not on the board and does not consume a rank slot."""
+    tok = {}
+    for name in ("two", "one_noted", "one_a", "one_b", "cold"):
+        tok[name] = (await otp_login(client, f"{name}@example.com"))["access_token"]
+    ids = {name: await _me_id(client, t) for name, t in tok.items()}
+    eid = (await create_event(client, tok["two"]))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+
+    async def lead(name: str, i: int, **fields) -> None:
+        await _post_lead(client, tok[name], eid, captured_at=ts, email=f"{name}{i}@ex.com",
+                         **fields)
+
+    await lead("two", 0, hot_flag=True)                 # 2 hot, score 2 + 6 = 8
+    await lead("two", 1, hot_flag=True)
+    await lead("one_noted", 0, hot_flag=True, notes="n")  # 1 hot, score 1 + 2 + 3 = 6
+    await lead("one_a", 0, hot_flag=True)               # 1 hot, score 4
+    await lead("one_b", 0, hot_flag=True)               # 1 hot, score 4 (exact tie with one_a)
+    for i in range(5):                                  # 0 hot, score 5 + 10 = 15
+        await lead("cold", i, notes="n")
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(tok["two"]))).json()
+    got = [(r["user_id"], r["rank"], r["hot_leads"], r["score"]) for r in lb["most_hot"]]
+    assert got[:2] == [(ids["two"], 1, 2, 8), (ids["one_noted"], 2, 1, 6)]
+    assert set(got[2:]) == {(ids["one_a"], 3, 1, 4), (ids["one_b"], 3, 1, 4)}
+    assert len(got) == 4
+    assert lb["most_leads"][0]["user_id"] == ids["cold"]
+
+
+async def test_most_hot_gate_ignores_best_notes_min_leads(client, db_session):
+    """The Best Notes min-leads knob does not leak into Most Hot: a 1-lead hot rep ranks and a
+    many-lead 0-hot rep stays off at every min_leads value."""
+    from app.core import stats
+    from app.models import Event
+
+    hot = (await otp_login(client, "hot@example.com"))["access_token"]
+    cold = (await otp_login(client, "cold@example.com"))["access_token"]
+    hot_id = await _me_id(client, hot)
+    eid = (await create_event(client, hot))["id"]
+    ts = "2026-05-04T10:00:00-07:00"
+    await _post_lead(client, hot, eid, captured_at=ts, email="h0@ex.com", hot_flag=True)
+    for i in range(4):
+        await _post_lead(client, cold, eid, captured_at=ts, email=f"c{i}@ex.com", notes="n")
+
+    ev = await db_session.get(Event, uuid.UUID(eid))
+    for min_leads in (0, 1, 3, 100):
+        lb = await stats.leaderboard(
+            db_session, ev, stats.weights_from_settings(), best_notes_min_leads=min_leads
+        )
+        assert [(str(s.user_id), s.rank) for s in lb.most_hot] == [(hot_id, 1)], min_leads
+
+
+async def test_most_hot_ignores_hot_flag_on_duplicate_leads(client, db_session):
+    """A rep whose only hot flag sits on a dedup_state='duplicate' lead has 0 hot leads and is
+    not on Most Hot (the gate uses the same primary-only count as the score)."""
+    from app.models import Lead
+
+    token = (await otp_login(client, "dup@example.com"))["access_token"]
+    uid = uuid.UUID(await _me_id(client, token))
+    eid = (await create_event(client, token))["id"]
+    await _post_lead(client, token, eid, captured_at="2026-05-04T10:00:00-07:00",
+                     email="dupe@ex.com")
+    db_session.add(Lead(
+        event_id=uuid.UUID(eid), captured_by=uid, client_uuid=uuid.uuid4(),
+        email="dupe@ex.com", hot_flag=True, scorable=True, dedup_state="duplicate",
+        captured_at=datetime(2026, 5, 4, 17, 5, tzinfo=ZoneInfo("UTC")),
+    ))
+    await db_session.commit()
+
+    lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(token))).json()
+    assert [r["user_id"] for r in lb["most_leads"]] == [str(uid)]
+    assert lb["most_hot"] == []
+
+
+async def test_clearing_the_last_hot_flag_drops_rep_from_most_hot(client):
+    """Integration through the lead edit path: un-flagging a rep's only hot lead takes them off
+    Most Hot on the next read, and re-flagging puts them back (no cached standing)."""
+    token = (await otp_login(client, "flip@example.com"))["access_token"]
+    uid = await _me_id(client, token)
+    eid = (await create_event(client, token))["id"]
+    lead = await _post_lead(client, token, eid, captured_at="2026-05-04T10:00:00-07:00",
+                            email="f0@ex.com", hot_flag=True)
+
+    async def board() -> list[tuple[str, int]]:
+        lb = (await client.get(f"/v1/events/{eid}/leaderboard", headers=auth(token))).json()
+        return [(r["user_id"], r["hot_leads"]) for r in lb["most_hot"]]
+
+    assert await board() == [(uid, 1)]
+    for flag, expected in ((False, []), (True, [(uid, 1)])):
+        r = await client.patch(f"/v1/leads/{lead['id']}", json={"hot_flag": flag},
+                               headers=auth(token))
+        assert r.status_code == 200, r.text
+        assert await board() == expected
+
+
 async def test_rank_ties_share_rank_and_skip(client):
     """RANK() semantics: an exact tie (same score AND same notes) shares a rank, and the
     next distinct score skips the consumed rank slots."""
