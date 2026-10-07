@@ -28,7 +28,7 @@ final class LeadFiltersUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText("Filter Show")
+        name.typeOnceFocused("Filter Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Filter Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -37,7 +37,7 @@ final class LeadFiltersUITests: XCTestCase {
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: 8))
         first.tap()
-        first.typeText("Ada")
+        first.typeOnceFocused("Ada")
         let save = app.buttons["capture.save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         var scrolls = 0
@@ -70,7 +70,7 @@ final class LeadFiltersUITests: XCTestCase {
         let searchField = app.searchFields.firstMatch
         XCTAssertTrue(searchField.waitForExistence(timeout: 5), "search field")
         searchField.tap()
-        searchField.typeText("navy")
+        searchField.typeOnceFocused("navy")
         XCTAssertTrue(ada.waitForNonExistence(timeout: 5), "search excludes the other lead")
         XCTAssertTrue(grace.exists, "search matches company")
     }

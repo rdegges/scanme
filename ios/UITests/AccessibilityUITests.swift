@@ -33,7 +33,7 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         try auditDescriptions()
         nameField.tap()
-        nameField.typeText("A11y Event")
+        nameField.typeOnceFocused("A11y Event")
         app.buttons["createEvent.submit"].tap()
 
         // Event detail.

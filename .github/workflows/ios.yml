@@ -64,7 +64,7 @@ jobs:
       # plus 3 s of unit tests. To rebalance, move class names into or out of this list.
       SHARD1_CLASSES: >-
         CaptureFlowUITests CaptureReliabilityUITests EventPhotoUITests EventsAdminUITests
-        ExportUITests LocalDataUITests NativeAppearanceUITests
+        ExportUITests LocalDataUITests NativeAppearanceUITests TypingHelperUITests
       # Settings-app-driven UI tests are unreliable on hosted runners:
       # https://snyksec.atlassian.net/browse/AI-3961. Both shards skip these; they must pass in
       # the local full-suite run before a release (docs/testing.md).
