@@ -27,7 +27,7 @@ final class EventPhotoUITests: XCTestCase {
             app.swipeDown()
         }
         app.textFields["createEvent.name"].tap()
-        app.textFields["createEvent.name"].typeText(name)
+        app.textFields["createEvent.name"].typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 5))
         app.staticTexts[name].tap()
@@ -44,12 +44,12 @@ final class EventPhotoUITests: XCTestCase {
         let description = app.textFields["editEvent.description"]
         reveal(description)
         description.tap()
-        description.typeText("Meet developers at booth 4.")
+        description.typeOnceFocused("Meet developers at booth 4.")
         app.buttons["editEvent.keyboardDone"].tap()
         let campaign = app.textFields["editEvent.campaignName"]
         reveal(campaign)
         campaign.tap()
-        campaign.typeText("FY27 Community")
+        campaign.typeOnceFocused("FY27 Community")
         app.buttons["editEvent.save"].tap()
         XCTAssertTrue(app.buttons["event.edit"].waitForExistence(timeout: 5))
         app.buttons["event.edit"].tap()

@@ -20,7 +20,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText("Reliability Show")
+        name.typeOnceFocused("Reliability Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Reliability Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -35,7 +35,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         let name = app.textFields["capture.firstName"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText("Ada")
+        name.typeOnceFocused("Ada")
         app.buttons["capture.save"].tap()
         let alert = app.alerts["Lead not saved"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
@@ -59,7 +59,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         empty.lifetime = .keepAlways
         add(empty)
         name.tap()
-        name.typeText("Ada")
+        name.typeOnceFocused("Ada")
         XCTAssertEqual(name.label, "First name", "the field keeps its accessible label after typing")
         let done = app.buttons["capture.keyboardDone"]
         XCTAssertTrue(done.waitForExistence(timeout: 5))
@@ -104,7 +104,7 @@ final class CaptureReliabilityUITests: XCTestCase {
                 let name = app.textFields["capture.firstName"]
                 XCTAssertTrue(name.waitForExistence(timeout: 5))
                 name.tap()
-                name.typeText("Ada Lovelace")
+                name.typeOnceFocused("Ada Lovelace")
                 app.buttons["capture.save"].tap()
             } else {
                 let shutter = app.buttons["capture.shutter"]
@@ -166,7 +166,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         let label = app.textFields["fields.label"]
         XCTAssertTrue(label.waitForExistence(timeout: 5))
         label.tap()
-        label.typeText("Product interest\n")
+        label.typeOnceFocused("Product interest\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         let required = app.switches["fields.required"]
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
@@ -188,7 +188,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         let name = app.textFields["capture.firstName"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText("Ada")
+        name.typeOnceFocused("Ada")
         let save = app.buttons["capture.save"]
         XCTAssertFalse(save.isEnabled, "required questions must not disappear offline")
         app.buttons["capture.keyboardDone"].tap()
@@ -197,7 +197,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         while !answer.isHittable, scrolls < 5 { app.swipeUp(); scrolls += 1 }
         XCTAssertTrue(answer.waitForExistence(timeout: 5))
         answer.tap()
-        answer.typeText("Platform")
+        answer.typeOnceFocused("Platform")
         app.buttons["capture.keyboardDone"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Done also dismisses event-question keyboards")
         XCTAssertTrue(save.isEnabled)

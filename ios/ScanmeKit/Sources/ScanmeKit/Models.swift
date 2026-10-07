@@ -493,6 +493,28 @@ public struct LeadsOverTimeBucket: Codable, Sendable, Equatable, Identifiable {
     public var id: String { hour }
     public let hour: String  // event-local hour, ISO-8601 naive (no offset)
     public let count: Int
+
+    /// The hour of day ("23") exactly as the event-local string says. The string has no offset,
+    /// so it is read on a fixed UTC calendar: reading it as an instant in the device zone would
+    /// move the label by the device's UTC offset.
+    public static func hourLabel(_ hour: String) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        f.isLenient = false
+        if let date = f.date(from: hour) {
+            return "\(calendar.component(.hour, from: date))"
+        }
+        // Fallback: take the "HH" out of "...THH:.."
+        if let t = hour.split(separator: "T").last, let hh = t.split(separator: ":").first {
+            return String(hh)
+        }
+        return hour
+    }
 }
 
 public struct EventStatsOut: Codable, Sendable, Equatable {

@@ -55,7 +55,7 @@ final class CaptureFlowUITests: XCTestCase {
         let nameField = app.textFields["createEvent.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         nameField.tap()
-        nameField.typeText(eventName)
+        nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
 
         // 2. The new event appears in the list; open it.
@@ -77,10 +77,8 @@ final class CaptureFlowUITests: XCTestCase {
         type(into: "capture.firstName", "Ada")
         // Exercise the form's Next-key focus chain. A field's accessibility frame can extend
         // behind the sticky Save bar, so do not tap an occluded row using its stale coordinates.
-        app.keyboards.buttons["next"].tap()
-        app.textFields["capture.lastName"].typeText("Lovelace")
-        app.keyboards.buttons["next"].tap()
-        app.textFields["capture.company"].typeText("Analytical Engines")
+        app.textFields["capture.lastName"].typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Lovelace")
+        app.textFields["capture.company"].typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Analytical Engines")
 
         // Hide the keyboard before scrolling: a whole-screen swipe can otherwise land on
         // the keyboard instead of the form. Then flag the lead in the follow-up section.
@@ -134,7 +132,7 @@ final class CaptureFlowUITests: XCTestCase {
         let nameField = app.textFields["createEvent.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         nameField.tap()
-        nameField.typeText(eventName)
+        nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
 
         let eventRow = app.staticTexts[eventName]
@@ -188,7 +186,7 @@ final class CaptureFlowUITests: XCTestCase {
         let nameField = app.textFields["createEvent.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         nameField.tap()
-        nameField.typeText(eventName)
+        nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
 
         let eventRow = app.staticTexts[eventName]
@@ -225,7 +223,7 @@ final class CaptureFlowUITests: XCTestCase {
         let nameField = app.textFields["createEvent.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         nameField.tap()
-        nameField.typeText(eventName)
+        nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
         let eventRow = app.staticTexts[eventName]
         XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
@@ -272,7 +270,7 @@ final class CaptureFlowUITests: XCTestCase {
         let nameField = app.textFields["createEvent.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         nameField.tap()
-        nameField.typeText(eventName)
+        nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
         app.staticTexts[eventName].tap()
         expectScreen(app.navigationBars[eventName], "event detail")
@@ -319,7 +317,7 @@ final class CaptureFlowUITests: XCTestCase {
         let nameField = app.textFields["createEvent.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         nameField.tap()
-        nameField.typeText(eventName)
+        nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
         app.staticTexts[eventName].tap()
         expectScreen(app.navigationBars[eventName], "event detail")
@@ -386,16 +384,18 @@ final class CaptureFlowUITests: XCTestCase {
     /// Tap a text field by accessibility identifier and type into it. Re-resolves the element
     /// after tapping and waits for the keyboard, so typing never races the focus change /
     /// keyboard animation (which can otherwise yield a stale, empty snapshot).
-    private func type(into identifier: String, _ text: String) {
+    private func type(into identifier: String, _ text: String,
+                      file: StaticString = #filePath, line: UInt = #line) {
         let field = app.textFields[identifier]
         XCTAssertTrue(field.waitForExistence(timeout: 8), "Text field \(identifier) not found.")
         field.tap()
         _ = app.keyboards.element.waitForExistence(timeout: 4)
-        app.textFields[identifier].typeText(text)
+        app.textFields[identifier].typeOnceFocused(text, file: file, line: line)
     }
 
     /// Clear a text field's current contents, then type a replacement.
-    private func clearAndType(into identifier: String, _ text: String) {
+    private func clearAndType(into identifier: String, _ text: String,
+                              file: StaticString = #filePath, line: UInt = #line) {
         let field = app.textFields[identifier]
         XCTAssertTrue(field.waitForExistence(timeout: 5), "Text field \(identifier) not found.")
         field.tap()
@@ -403,8 +403,8 @@ final class CaptureFlowUITests: XCTestCase {
         let current = (field.value as? String) ?? ""
         if !current.isEmpty {
             let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count)
-            app.textFields[identifier].typeText(deletes)
+            app.textFields[identifier].typeOnceFocused(deletes, file: file, line: line)
         }
-        app.textFields[identifier].typeText(text)
+        app.textFields[identifier].typeOnceFocused(text, file: file, line: line)
     }
 }
