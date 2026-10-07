@@ -316,10 +316,12 @@ final class LocalBackendUITests: XCTestCase {
         return element
     }
 
-    private func replace(_ field: XCUIElement, with value: String) {
+    private func replace(_ field: XCUIElement, with value: String,
+                         file: StaticString = #filePath, line: UInt = #line) {
         field.tap()
         let previous = field.value as? String ?? ""
-        field.typeOnceFocused(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + value)
+        field.typeOnceFocused(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + value,
+                              file: file, line: line)
     }
 
     private func pullToRefresh() {

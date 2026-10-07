@@ -384,16 +384,18 @@ final class CaptureFlowUITests: XCTestCase {
     /// Tap a text field by accessibility identifier and type into it. Re-resolves the element
     /// after tapping and waits for the keyboard, so typing never races the focus change /
     /// keyboard animation (which can otherwise yield a stale, empty snapshot).
-    private func type(into identifier: String, _ text: String) {
+    private func type(into identifier: String, _ text: String,
+                      file: StaticString = #filePath, line: UInt = #line) {
         let field = app.textFields[identifier]
         XCTAssertTrue(field.waitForExistence(timeout: 8), "Text field \(identifier) not found.")
         field.tap()
         _ = app.keyboards.element.waitForExistence(timeout: 4)
-        app.textFields[identifier].typeOnceFocused(text)
+        app.textFields[identifier].typeOnceFocused(text, file: file, line: line)
     }
 
     /// Clear a text field's current contents, then type a replacement.
-    private func clearAndType(into identifier: String, _ text: String) {
+    private func clearAndType(into identifier: String, _ text: String,
+                              file: StaticString = #filePath, line: UInt = #line) {
         let field = app.textFields[identifier]
         XCTAssertTrue(field.waitForExistence(timeout: 5), "Text field \(identifier) not found.")
         field.tap()
@@ -401,8 +403,8 @@ final class CaptureFlowUITests: XCTestCase {
         let current = (field.value as? String) ?? ""
         if !current.isEmpty {
             let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count)
-            app.textFields[identifier].typeOnceFocused(deletes)
+            app.textFields[identifier].typeOnceFocused(deletes, file: file, line: line)
         }
-        app.textFields[identifier].typeOnceFocused(text)
+        app.textFields[identifier].typeOnceFocused(text, file: file, line: line)
     }
 }
