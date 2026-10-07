@@ -115,7 +115,7 @@ final class LeaderboardUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         name.tap()
-        name.typeText("Leaderboard Booth")
+        name.typeOnceFocused("Leaderboard Booth")
         app.buttons["createEvent.submit"].tap()
         let event = app.staticTexts["Leaderboard Booth"]
         XCTAssertTrue(event.waitForExistence(timeout: 5), "New event missing from the list.")
