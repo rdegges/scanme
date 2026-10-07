@@ -110,10 +110,14 @@ final class AppEnvironment {
             // the seeded session so the sign-in UI itself can be tested.
             let methods = Set((uiEnv["UITEST_AUTH_METHODS"] ?? "otp").split(separator: ",").map(String.init))
             // UITEST_TEAMMATE: "present" seeds another rep's lead in every event; "vanishes" shows it
-            // on the first list and removes it afterwards (the teammate deleted it).
-            let teammate: FakeAPI.Teammate = switch uiEnv["UITEST_TEAMMATE"] {
+            // on the first list and removes it afterwards (the teammate deleted it);
+            // "vanishesAfter:N" shows it on the first N lists of an event and removes it after.
+            let teammateMode = uiEnv["UITEST_TEAMMATE"] ?? ""
+            let teammate: FakeAPI.Teammate = switch teammateMode {
             case "present": .present
             case "vanishes": .vanishes
+            case _ where teammateMode.hasPrefix("vanishesAfter:"):
+                .vanishesAfter(Int(teammateMode.dropFirst("vanishesAfter:".count)) ?? 1)
             default: .none
             }
             // Local-data seams: UITEST_AUTH_FAULT=disabled|expired (every call 401s after the first

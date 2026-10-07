@@ -986,4 +986,17 @@ func statsHourLabelAPIChecks() async {
 }
 await statsHourLabelAPIChecks()
 
+// MARK: - FakeAPI teammate that deletes their lead after N list calls (pull-to-refresh UI test)
+print("FakeAPI teammate")
+do {
+    let fake = FakeAPI(teammate: .vanishesAfter(2))
+    let event = try await fake.createEvent(EventCreate(name: "Vanishing", timezone: "UTC", startsAt: "2026-09-07"))
+    let counts = [try await fake.listLeads(eventId: event.id), try await fake.listLeads(eventId: event.id),
+                  try await fake.listLeads(eventId: event.id), try await fake.listLeads(eventId: event.id)]
+        .map { $0.leads.filter { $0.capturedBy == FakeAPI.teammateId }.count }
+    c.eq(counts, [1, 1, 0, 0], "vanishesAfter(2): the teammate's lead is listed twice, then gone")
+    let other = try await fake.createEvent(EventCreate(name: "Fresh", timezone: "UTC", startsAt: "2026-09-07"))
+    c.eq(try await fake.listLeads(eventId: other.id).count, 1, "the call count is per event")
+} catch { c.ok(false, "FakeAPI vanishesAfter threw: \(error)") }
+
 c.summary()

@@ -34,8 +34,11 @@ final class LocalDataUITests: XCTestCase {
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
     }
 
-    /// From event detail: capture one manual lead and come back.
-    private func captureLead(named first: String) {
+    /// From event detail: capture one manual lead and come back. With an auth fault armed, the
+    /// first call after the ingest fails and signs out, so it never settles there. The event
+    /// screen's fetch and pull on return can both reach the server before the ingest does; if no
+    /// sign-in screen shows up, open Leads, whose pull comes after it.
+    private func captureLead(named first: String, returnsToEvent: Bool = true) {
         app.buttons["event.capture"].tap()
         let field = app.textFields["capture.firstName"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
@@ -44,6 +47,12 @@ final class LocalDataUITests: XCTestCase {
         let save = app.buttons["capture.save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         save.tap()
+        guard returnsToEvent else {
+            guard !app.staticTexts["signin.notice"].waitForExistence(timeout: 3) else { return }
+            let leads = app.buttons["event.viewLeads"]
+            if leads.waitForExistence(timeout: 5), leads.isHittable { leads.tap() }
+            return
+        }
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 8), "back on event detail")
     }
 
@@ -99,8 +108,7 @@ final class LocalDataUITests: XCTestCase {
     func testDeactivatedAccountIsWipedAndToldWhy() {
         launch(["UITEST_AUTH_FAULT": "disabled"])
         createEvent("Gone Show")
-        captureLead(named: "Ada")  // ingest succeeds, then every call 401s with account_disabled
-        app.buttons["event.viewLeads"].tap()
+        captureLead(named: "Ada", returnsToEvent: false)  // ingest succeeds, then every call 401s with account_disabled
         let notice = app.staticTexts["signin.notice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 10), "back at sign-in with an explanation")
         XCTAssertTrue(notice.label.contains("deactivated"), notice.label)
@@ -112,8 +120,7 @@ final class LocalDataUITests: XCTestCase {
     func testExpiredSessionKeepsTheDeviceData() {
         launch(["UITEST_AUTH_FAULT": "expired"])
         createEvent("Expiry Show")
-        captureLead(named: "Ada")
-        app.buttons["event.viewLeads"].tap()
+        captureLead(named: "Ada", returnsToEvent: false)
         let notice = app.staticTexts["signin.notice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 10), "back at sign-in")
         XCTAssertTrue(notice.label.contains("expired"), notice.label)
@@ -125,8 +132,7 @@ final class LocalDataUITests: XCTestCase {
     func testAnotherAccountSigningInStartsFromAnEmptyDevice() {
         launch(["UITEST_AUTH_FAULT": "expired", "UITEST_OTHER_USER": "1"])
         createEvent("Handover Show")
-        captureLead(named: "Ada")
-        app.buttons["event.viewLeads"].tap()
+        captureLead(named: "Ada", returnsToEvent: false)
         XCTAssertTrue(app.staticTexts["signin.notice"].waitForExistence(timeout: 10))
         devSignIn()  // a different account this time
         openSettings()
