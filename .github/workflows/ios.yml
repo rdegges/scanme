@@ -60,8 +60,8 @@ jobs:
           - shard: 2
             select: skip-testing
     env:
-      # Measured in run 37504246636: shard 1 = 1491 s of UI tests, shard 2 = 1401 s of UI tests
-      # plus 3 s of unit tests. To rebalance, move class names into or out of this list.
+      # Measured in run 37641383034: shard 1 = 1525 s of UI tests, shard 2 = 1714 s of UI tests
+      # plus 8 s of unit tests. To rebalance, move class names into or out of this list.
       SHARD1_CLASSES: >-
         CaptureFlowUITests CaptureReliabilityUITests EventPhotoUITests EventsAdminUITests
         ExportUITests LeaderboardUITests LocalDataUITests NativeAppearanceUITests
@@ -72,8 +72,8 @@ jobs:
       HOSTED_QUARANTINE: >-
         NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
         NativeAppearanceUITests/testReducedMotion
-    # Measured in run 37504246636: shard 1 job 36m5s, shard 2 job 31m54s. With 45 min, the slower
-    # shard has about 9 min spare.
+    # Measured in run 37641383034: shard 1 job 39m19s, shard 2 job 38m4s. With 45 min, the slower
+    # shard has 5m41s spare.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
