@@ -27,7 +27,7 @@ final class ScreenshotTourUITests: XCTestCase {
         app.buttons["events.empty.create"].tap()
         let name = app.textFields["createEvent.name"]
         _ = name.waitForExistence(timeout: 5)
-        name.tap(); name.focusAndType("KubeCon 2026")
+        name.tap(); name.typeOnceFocused("KubeCon 2026")
         app.buttons["createEvent.keyboardDone"].tap()
         shot("01b-new-event")
         app.buttons["createEvent.submit"].tap()

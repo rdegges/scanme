@@ -32,7 +32,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
 
         let first = app.textFields["capture.firstName"]
         first.tap()
-        first.focusAndType("Ada")
+        first.typeOnceFocused("Ada")
         let last = app.textFields["capture.lastName"]
         last.typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Lovelace")
         XCTAssertTrue(app.keyboards.firstMatch.exists, "The keyboard must still be up for this case")
@@ -55,7 +55,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         let navSave = app.navigationBars["New lead"].buttons["capture.save"]
         let first = app.textFields["capture.firstName"]
         first.tap()
-        first.focusAndType("Grace")
+        first.typeOnceFocused("Grace")
 
         assertSingleSave()
         XCTAssertFalse(navSave.exists, "Portrait must not show Save in the navigation bar")
@@ -94,7 +94,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         first.tap()
-        first.focusAndType("Ada")
+        first.typeOnceFocused("Ada")
         app.buttons["capture.keyboardDone"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
 
@@ -118,7 +118,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         shot("compact-required-footer")
 
         budget.tap()
-        budget.focusAndType("50000")
+        budget.typeOnceFocused("50000")
         app.buttons["capture.keyboardDone"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(message.firstMatch.waitForNonExistence(timeout: 5), "The message must go once the question is answered")
@@ -159,7 +159,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType(title)
+        name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
         app.staticTexts[title].tap()
@@ -174,7 +174,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         let field = app.textFields["fields.label"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
-        field.focusAndType(label + "\n")
+        field.typeOnceFocused(label + "\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         let required = app.switches["fields.required"]
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()

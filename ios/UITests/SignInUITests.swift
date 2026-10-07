@@ -60,7 +60,7 @@ final class SignInUITests: XCTestCase {
         let email = app.textFields["signin.email"]
         XCTAssertTrue(email.waitForExistence(timeout: 10))
         email.tap()
-        email.focusAndType("rep@example.com")
+        email.typeOnceFocused("rep@example.com")
         let dev = app.buttons["signin.dev"]
         XCTAssertTrue(dev.isEnabled, "developer sign-in enables once a valid email is typed")
         dev.tap()

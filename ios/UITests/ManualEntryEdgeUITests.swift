@@ -25,7 +25,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         let save = app.buttons["capture.save"]
         let first = app.textFields["capture.firstName"]
         first.tap()
-        first.focusAndType("Grace")
+        first.typeOnceFocused("Grace")
         app.buttons["capture.keyboardDone"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertLessThanOrEqual(form.frame.maxY, save.frame.minY + 1, "Form runs under Save: \(form.frame) vs \(save.frame)")
@@ -50,7 +50,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         for _ in 0..<4 where !(notes.exists && notes.isHittable) { dragForm(form, by: 120) }
         notes.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        notes.focusAndType("Wants a demo")
+        notes.typeOnceFocused("Wants a demo")
         XCTAssertTrue(app.navigationBars["New lead"].exists)
         XCTAssertTrue(form.frame.contains(CGPoint(x: notes.frame.midX, y: notes.frame.maxY - 4)),
                       "Focused Notes is off screen: \(notes.frame) vs \(form.frame)")
@@ -81,7 +81,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         first.tap()
-        first.focusAndType("Grace")
+        first.typeOnceFocused("Grace")
         app.buttons["capture.keyboardDone"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
 
@@ -97,7 +97,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         budget.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["New lead"].exists, "Tapping the question saved the lead")
-        budget.focusAndType("50000")
+        budget.typeOnceFocused("50000")
         XCTAssertEqual(budget.value as? String, "50000")
         // Give the keyboard and any scroll-to-focus time to settle before judging visibility.
         let visible = eventually { self.showsFirstLine(of: budget, in: form) }
@@ -115,7 +115,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         let save = app.buttons["capture.save"]
         let first = app.textFields["capture.firstName"]
         first.tap()
-        first.focusAndType("Ada")
+        first.typeOnceFocused("Ada")
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         let firstVisible = eventually { self.showsFirstLine(of: first, in: form) }
         shot("edge-landscape-first-keyboard")
@@ -153,7 +153,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType(title)
+        name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
         app.staticTexts[title].tap()
@@ -168,7 +168,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         let field = app.textFields["fields.label"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
-        field.focusAndType(label)
+        field.typeOnceFocused(label)
         app.buttons["fields.add"].tap()
         XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 5))
         app.navigationBars["Custom fields"].buttons.firstMatch.tap()

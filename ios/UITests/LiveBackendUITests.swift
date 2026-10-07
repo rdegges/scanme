@@ -30,7 +30,7 @@ final class LiveBackendUITests: XCTestCase {
         XCTAssertTrue(url.waitForExistence(timeout: 5))
         if app.buttons["settings.serverURL.clear"].exists { app.buttons["settings.serverURL.clear"].tap() }
         url.tap()
-        url.focusAndType(server)
+        url.typeOnceFocused(server)
         XCTAssertEqual(url.value as? String, server)
         app.buttons["Save server URL"].tap()
         app.buttons["Done"].tap()
@@ -45,12 +45,12 @@ final class LiveBackendUITests: XCTestCase {
         let login = app.webViews.textFields.firstMatch
         if login.waitForExistence(timeout: 15) {
             login.tap()
-            login.focusAndType(email)
+            login.typeOnceFocused(email)
             let secret = app.webViews.secureTextFields.firstMatch
             XCTAssertTrue(secret.exists)
             secret.tap()
-            secret.focusAndType(password)
-            secret.focusAndType("\n")  // submit without tapping through the keyboard's accessory bar
+            secret.typeOnceFocused(password)
+            secret.typeOnceFocused("\n")  // submit without tapping through the keyboard's accessory bar
         }
         XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 40), "OIDC must return to the native app")
         let create = app.buttons["events.create"]
@@ -59,7 +59,7 @@ final class LiveBackendUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType(title)
+        name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 20))
         app.staticTexts[title].tap()
@@ -77,7 +77,7 @@ final class LiveBackendUITests: XCTestCase {
                 scrolls += 1
             }
             field.tap()
-            field.focusAndType(value)
+            field.typeOnceFocused(value)
         }
         app.buttons["capture.save"].tap()
         XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5))

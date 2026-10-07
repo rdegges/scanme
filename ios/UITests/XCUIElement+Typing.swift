@@ -9,9 +9,8 @@ extension XCUIElement {
     private static let focused = "exists == true AND hasKeyboardFocus == true"
     private static let hittable = "exists == true AND isHittable == true"
 
-    /// Types `text` once this element has keyboard focus, tapping it first if it is not focused.
-    func focusAndType(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
-        if !NSPredicate(format: Self.focused).evaluate(with: self) { tap() }
+    /// Types `text` once this element has keyboard focus. It never taps; the caller gives focus, so a tap that misses still fails the test.
+    func typeOnceFocused(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         guard waitUntil(Self.focused, "get keyboard focus", file: file, line: line) else { return }
         self.typeText(text)
     }

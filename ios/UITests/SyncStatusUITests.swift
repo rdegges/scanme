@@ -24,7 +24,7 @@ final class SyncStatusUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType("Retry Show")
+        name.typeOnceFocused("Retry Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Retry Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -36,7 +36,7 @@ final class SyncStatusUITests: XCTestCase {
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: 8))
         first.tap()
-        first.focusAndType("Ada")
+        first.typeOnceFocused("Ada")
         let save = app.buttons["capture.save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         save.tap()

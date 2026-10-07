@@ -21,7 +21,7 @@ final class LeadDetailUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType("Card Show")
+        name.typeOnceFocused("Card Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Card Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -42,7 +42,7 @@ final class LeadDetailUITests: XCTestCase {
         XCTAssertTrue(company.waitForExistence(timeout: 5))
         company.tap()
         let previous = company.value as? String ?? ""
-        company.focusAndType(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + "Changed company")
+        company.typeOnceFocused(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + "Changed company")
         XCTAssertEqual(company.label, "Company")
         app.buttons["lead.close"].tap()
         XCTAssertTrue(app.buttons["lead.discard"].firstMatch.waitForExistence(timeout: 5))

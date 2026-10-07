@@ -33,7 +33,7 @@ final class ManualEntryLayoutUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType("Layout Expo")
+        name.typeOnceFocused("Layout Expo")
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts["Layout Expo"].waitForExistence(timeout: 5))
         app.staticTexts["Layout Expo"].tap()
@@ -45,7 +45,7 @@ final class ManualEntryLayoutUITests: XCTestCase {
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         first.tap()
-        first.focusAndType("Ada")
+        first.typeOnceFocused("Ada")
         app.textFields["capture.lastName"].typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Lovelace")
         XCTAssertTrue(app.keyboards.element.exists)
         shot(shotName + "-keyboard")
@@ -61,7 +61,7 @@ final class ManualEntryLayoutUITests: XCTestCase {
                 // that a field is under the Save bar.
                 field.tap()
                 XCTAssertTrue(app.navigationBars["New lead"].exists && save.exists, "Tapping \(key) saved the lead")
-                field.focusAndType(value)
+                field.typeOnceFocused(value)
             } else {
                 field.typeAfterMovingFocus(with: app.keyboards.buttons["next"], value)
             }

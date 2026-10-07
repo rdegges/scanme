@@ -26,7 +26,7 @@ final class LocalDataUITests: XCTestCase {
         let field = app.textFields["createEvent.name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
-        field.focusAndType(name)
+        field.typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts[name]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -43,7 +43,7 @@ final class LocalDataUITests: XCTestCase {
         let field = app.textFields["capture.firstName"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         field.tap()
-        field.focusAndType(first)
+        field.typeOnceFocused(first)
         let save = app.buttons["capture.save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         save.tap()
@@ -79,7 +79,7 @@ final class LocalDataUITests: XCTestCase {
         let email = app.textFields["signin.email"]
         XCTAssertTrue(email.waitForExistence(timeout: 10), "sign-in screen")
         email.tap()
-        email.focusAndType("rep@example.com")
+        email.typeOnceFocused("rep@example.com")
         app.buttons["signin.dev"].tap()
         XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 10))
     }

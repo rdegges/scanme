@@ -73,7 +73,7 @@ final class ContactActionsUITests: XCTestCase {
         let phone = app.textFields["lead.phone"]
         reveal(phone)
         phone.tap()
-        phone.focusAndType("+14155550100")
+        phone.typeOnceFocused("+14155550100")
         app.buttons["lead.keyboardDone"].tap()
         app.buttons["lead.save"].tap()
         XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 5))
@@ -108,7 +108,7 @@ final class ContactActionsUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType("Contact Actions QA")
+        name.typeOnceFocused("Contact Actions QA")
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts["Contact Actions QA"].waitForExistence(timeout: 5))
         app.staticTexts["Contact Actions QA"].tap()

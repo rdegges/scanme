@@ -25,7 +25,7 @@ final class EventsAdminUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType("Admin Show")
+        name.typeOnceFocused("Admin Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Admin Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -45,7 +45,7 @@ final class EventsAdminUITests: XCTestCase {
         let label = app.textFields["fields.label"]
         XCTAssertTrue(label.waitForExistence(timeout: 5))
         label.tap()
-        label.focusAndType("Budget (USD)")
+        label.typeOnceFocused("Budget (USD)")
         let add = app.buttons["fields.add"]
         XCTAssertTrue(add.isEnabled, "a label is enough for a text field")
         add.tap()

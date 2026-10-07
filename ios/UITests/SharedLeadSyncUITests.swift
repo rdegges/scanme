@@ -26,7 +26,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType(eventName)
+        name.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts[eventName]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -66,7 +66,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         let field = app.textFields["capture.firstName"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         field.tap()
-        field.focusAndType(first)
+        field.typeOnceFocused(first)
         let save = app.buttons["capture.save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         save.tap()
@@ -80,7 +80,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         let email = app.textFields["signin.email"]
         XCTAssertTrue(email.waitForExistence(timeout: 10), "starts on the sign-in screen")
         email.tap()
-        email.focusAndType("rep@example.com")
+        email.typeOnceFocused("rep@example.com")
         app.buttons["signin.dev"].tap()
         XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 10), "signed in")
         openEvent(eventName: "Fresh Phone Show")
@@ -149,7 +149,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         let notes = visibleNotesField()
         XCTAssertTrue(notes.waitForExistence(timeout: 5), "lead detail opened for the teammate's lead")
         notes.tap()
-        notes.focusAndType(" Follow up Tuesday.")
+        notes.typeOnceFocused(" Follow up Tuesday.")
         app.buttons["lead.save"].tap()
         // Back on the list: the fields we did not touch are still the teammate's.
         XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10))

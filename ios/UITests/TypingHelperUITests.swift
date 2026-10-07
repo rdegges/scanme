@@ -23,12 +23,12 @@ final class TypingHelperUITests: XCTestCase {
         let first = app.textFields["capture.firstName"]
         let last = app.textFields["capture.lastName"]
         first.tap()
-        first.focusAndType("Ada")
+        first.typeOnceFocused("Ada")
         XCTAssertEqual(first.value as? String, "Ada")
         XCTAssertEqual(hasFocus(first), true)
 
         XCTAssertNotEqual(hasFocus(last), true, "precondition: Last name must start unfocused")
-        last.focusAndType("Lovelace")
+        last.typeOnceFocused("Lovelace")
         XCTAssertEqual(last.value as? String, "Lovelace")
         XCTAssertEqual(first.value as? String, "Ada", "the text went into the wrong field")
     }
@@ -43,7 +43,7 @@ final class TypingHelperUITests: XCTestCase {
         let company = app.textFields["capture.company"]
         let next = app.keyboards.buttons["next"]
         first.tap()
-        first.focusAndType("Ada")
+        first.typeOnceFocused("Ada")
 
         // A key that never becomes hittable: nothing is tapped or typed.
         expectOnlyHelperFailure(containing: "did not become hittable") {
@@ -71,7 +71,7 @@ final class TypingHelperUITests: XCTestCase {
         let title = app.navigationBars["New lead"].staticTexts.firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         expectOnlyHelperFailure(containing: "did not get keyboard focus within 5 s") {
-            title.focusAndType("Grace")
+            title.typeOnceFocused("Grace")
         }
         for field in [first, last, company] {
             XCTAssertFalse((field.value as? String ?? "").contains("Grace"), "typed into \(field) after a failed focus")
@@ -105,7 +105,7 @@ final class TypingHelperUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.focusAndType(event)
+        name.typeOnceFocused(event)
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts[event].waitForExistence(timeout: 5))
         app.staticTexts[event].tap()

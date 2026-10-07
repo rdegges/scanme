@@ -48,7 +48,7 @@ final class NativeAppearanceUITests: XCTestCase {
         let eventName = app.textFields["createEvent.name"]
         XCTAssertTrue(eventName.waitForExistence(timeout: 5))
         eventName.tap()
-        eventName.focusAndType("Native Design QA")
+        eventName.typeOnceFocused("Native Design QA")
         app.buttons["createEvent.submit"].tap()
         app.staticTexts["Native Design QA"].tap()
         XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5))
@@ -79,7 +79,7 @@ final class NativeAppearanceUITests: XCTestCase {
         XCTAssertTrue(firstName.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["capture.save"].isEnabled)
         firstName.tap()
-        firstName.focusAndType("Grace")
+        firstName.typeOnceFocused("Grace")
         app.buttons["capture.keyboardDone"].tap()
         XCTAssertTrue(app.buttons["capture.save"].isEnabled)
         shot(app, name + "-manual")
