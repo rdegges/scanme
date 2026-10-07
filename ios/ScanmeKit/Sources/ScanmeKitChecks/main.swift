@@ -883,6 +883,109 @@ do {
     c.ok(east >= west, "today is never earlier in a further-east timezone")
 }
 
+// MARK: - Stats hour labels show the event-local hour on any device zone
+print("LeadsOverTimeBucket.hourLabel")
+do {
+    let deviceZone = NSTimeZone.default
+    defer { NSTimeZone.default = deviceZone }
+    // UTC-7 (a US West Coast demo, PDT in October), then UTC+9, then back to the first zone.
+    for zone in ["America/Los_Angeles", "Asia/Tokyo", "America/Los_Angeles"] {
+        NSTimeZone.default = TimeZone(identifier: zone)!
+        c.eq(LeadsOverTimeBucket.hourLabel("2026-10-05T23:00:00"), "23",
+             "an 11 PM event-local bucket is labeled 23 on a \(zone) device")
+        c.eq(LeadsOverTimeBucket.hourLabel("2026-10-05T00:00:00"), "0",
+             "a midnight bucket is labeled 0 on a \(zone) device")
+        c.eq(LeadsOverTimeBucket.hourLabel("2026-03-08T02:00:00"), "2",
+             "an hour the device zone skips for DST still shows on a \(zone) device")
+    }
+    c.eq(LeadsOverTimeBucket.hourLabel("not a time"), "not a time", "an unreadable value is shown as-is")
+    c.eq(LeadsOverTimeBucket.hourLabel("2026-10-05T23:00"), "23",
+         "a value without seconds falls back to the text between T and the first colon")
+}
+
+
+// MARK: - Stats hour labels: every hour, every kind of device zone
+// The label must be the hour written in the event-local string, whatever zone the device is
+// in. Sweep all 24 hours on ordinary, DST-change, leap, and year-end days under zones with
+// whole, half, and quarter-hour offsets from UTC-11 to UTC+14.
+print("LeadsOverTimeBucket.hourLabel (zone sweep)")
+let zoneBeforeSweep = NSTimeZone.default.identifier
+do {
+    let deviceZone = NSTimeZone.default
+    defer { NSTimeZone.default = deviceZone }
+    let zones = ["UTC", "America/Los_Angeles", "America/New_York", "America/St_Johns", "Europe/London",
+                 "Asia/Kolkata", "Asia/Kathmandu", "Australia/Lord_Howe", "Pacific/Chatham",
+                 "Pacific/Kiritimati", "Pacific/Pago_Pago"]
+    // Spring-forward and fall-back days in the US and EU, a leap day, and the last day of a year.
+    let days = ["2026-10-05", "2026-03-08", "2026-11-01", "2026-03-29", "2026-10-25", "2028-02-29", "2026-12-31"]
+    for zone in zones {
+        let tz = TimeZone(identifier: zone)!
+        NSTimeZone.default = tz
+        // Without this, a sweep that silently stayed in one zone would prove nothing. The override
+        // reaches Calendar.current and DateFormatter (the old bug's path), not TimeZone.current.
+        c.eq(Calendar.current.timeZone.identifier, tz.identifier, "the device calendar really is in \(zone) for the sweep")
+        var wrong: [String] = []
+        for day in days {
+            for h in 0..<24 {
+                let hour = "\(day)T\(h < 10 ? "0" : "")\(h):00:00"
+                let label = LeadsOverTimeBucket.hourLabel(hour)
+                if label != "\(h)" { wrong.append("\(hour)->\(label)") }
+            }
+        }
+        c.ok(wrong.isEmpty, "every event-local hour keeps its own label on a \(zone) device: \(wrong.prefix(4))")
+    }
+}
+c.eq(NSTimeZone.default.identifier, zoneBeforeSweep, "the device zone is restored after the sweep")
+
+// MARK: - Stats hour labels: odd values never crash and keep the hour digits
+print("LeadsOverTimeBucket.hourLabel (odd values)")
+do {
+    c.eq(LeadsOverTimeBucket.hourLabel(""), "", "an empty value is shown as-is")
+    c.eq(LeadsOverTimeBucket.hourLabel("2026-10-05T23:00:00.000"), "23",
+         "fractional seconds still give the event-local hour")
+    // Not a real date, so the strict parse refuses it; the hour digits still come through.
+    c.eq(LeadsOverTimeBucket.hourLabel("2026-02-30T10:00:00"), "10", "an impossible date keeps its hour text")
+    let long = String(repeating: "x", count: 100_000)
+    c.eq(LeadsOverTimeBucket.hourLabel(long), long, "a very long unreadable value is returned unchanged")
+}
+
+// MARK: - Stats hour labels from a server stats body, through the real API client
+@MainActor
+func statsHourLabelAPIChecks() async {
+    print("LeadsOverTimeBucket.hourLabel (APIClient + FakeAPI)")
+    let deviceZone = NSTimeZone.default
+    defer { NSTimeZone.default = deviceZone }
+    // A Pacific-time device viewing an evening that runs past midnight, event-local. The bucket
+    // shape is what the server's Pydantic model serializes for a naive datetime.
+    NSTimeZone.default = TimeZone(identifier: "America/Los_Angeles")!
+    let eventId = UUID()
+    MockURLProtocol.handler = { req in
+        c.ok(req.url!.path.hasSuffix("/v1/events/\(eventId.uuidString)/stats"), "stats path")
+        return ok200(#"{"event_id":"\#(eventId.uuidString)","total_leads":6,"unique_reps":1,"hot_leads":0,"# +
+            #""leads_with_notes":0,"note_rate":0.0,"leads_over_time":[{"hour":"2026-10-05T22:00:00","count":1},"# +
+            #"{"hour":"2026-10-05T23:00:00","count":3},{"hour":"2026-10-06T00:00:00","count":2}],"# +
+            #""by_teammate":[],"computed_at":"2026-10-06T07:05:00Z"}"#, req)
+    }
+    do {
+        let stats = try await makeClient(InMemoryTokenStore(accessToken: "t", refreshToken: "r"))
+            .eventStats(eventId: eventId)
+        c.eq(stats.leadsOverTime.map { LeadsOverTimeBucket.hourLabel($0.hour) }, ["22", "23", "0"],
+             "a server stats body is labeled with its event-local hours on a Pacific-time device")
+    } catch { c.ok(false, "eventStats threw: \(error)") }
+
+    // The UI tests' fake stats (10:00-12:00 event-local) must read the same on a UTC+14 device,
+    // where reading them as UTC instants would show 0, 1, 2.
+    NSTimeZone.default = TimeZone(identifier: "Pacific/Kiritimati")!
+    do {
+        let fake = FakeAPI()
+        let event = try await fake.createEvent(EventCreate(name: "Hours", timezone: "UTC", startsAt: "2026-05-04"))
+        let stats = try await fake.eventStats(eventId: event.id)
+        c.eq(stats.leadsOverTime.map { LeadsOverTimeBucket.hourLabel($0.hour) }, ["10", "11", "12"],
+             "FakeAPI stats keep their event-local hour labels on a UTC+14 device")
+    } catch { c.ok(false, "FakeAPI eventStats threw: \(error)") }
+}
+await statsHourLabelAPIChecks()
+
 // MARK: - FakeAPI teammate that deletes their lead after N list calls (pull-to-refresh UI test)
 print("FakeAPI teammate")
 do {
