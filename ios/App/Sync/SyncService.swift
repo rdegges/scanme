@@ -31,8 +31,13 @@ final class SyncService {
     // One PATCH round per lead at a time (by client uuid); the round re-checks dirty fields when
     // it finishes, so an edit made while a request is in flight goes out next.
     private var editsInFlight: Set<UUID> = []
-    // Per event: a pull whose response arrives after a newer pull started is dropped.
-    private var pullGeneration: [UUID: Int] = [:]
+    // Per event: at most one server read is in flight. Overlapping reads can land in any order,
+    // and an older answer applied after a newer one brings back a deleted lead or drops a live
+    // one. With one read at a time, the answer applied last is always the newest.
+    private var pullTasks: [UUID: Task<Void, Never>] = [:]
+    // Events whose pull was asked for while a read was in flight. That read may predate what the
+    // caller wants to see, so the running pull reads once more before it ends.
+    private var pullAgain: Set<UUID> = []
     /// Bumped by every local wipe. A poll or refresh captures it before its first await and
     /// stops if it changed: a batch delete does not mark held records deleted, and `sealed`
     /// is false again as soon as the next account signs in, so neither can tell a response
@@ -204,11 +209,40 @@ final class SyncService {
     /// appear, their edits land on fields the rep has not changed here, and leads deleted on the
     /// server disappear. `LeadReconciler` (ScanmeKit) holds the rules; this applies them. A failed
     /// pull changes nothing.
+    ///
+    /// Returns once a server read that started after this call has been applied (or has failed).
+    /// A call made while the event's pull is in flight joins it and gets one more read, so
+    /// pull to refresh never returns with an answer older than the gesture.
     func pullLeads(eventID: UUID) async {
         guard !sealed else { return }
+        if let running = pullTasks[eventID] {
+            pullAgain.insert(eventID)
+            await running.value
+            return
+        }
+        // Unstructured on purpose: a caller whose task is cancelled (the event screen when the
+        // rep navigates away) must not cancel the read the other callers are waiting on.
+        let task = Task {
+            repeat {
+                pullAgain.remove(eventID)
+                await pullOnce(eventID: eventID)
+            } while pullAgain.contains(eventID)
+            // No await between the last check and this line, so a caller that arrives later
+            // either gets the rerun above or finds no entry and starts a new pull.
+            pullTasks[eventID] = nil
+        }
+        pullTasks[eventID] = task
+        await task.value
+    }
+
+    private func pullOnce(eventID: UUID) async {
+        guard !sealed else { return }
         let session = sessionGeneration
-        let generation = (pullGeneration[eventID] ?? 0) + 1
-        pullGeneration[eventID] = generation
+        // Only leads the server already knew when the request left can be proven deleted by its
+        // answer. A capture whose ingest lands while the pull is in flight is absent from it.
+        let knownToServer = Set(((try? context.fetch(
+            FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
+        )) ?? []).filter { $0.serverLeadID != nil }.map(\.clientUUID))
         let response: LeadListResponse?
         do {
             response = try await api.listLeads(eventId: eventID)
@@ -218,7 +252,7 @@ final class SyncService {
             response = nil
         }
         guard session == sessionGeneration, !sealed else { return }  // a wipe happened meanwhile
-        guard pullGeneration[eventID] == generation else { return }  // a newer pull supersedes this one
+        guard let response else { return }  // a failed pull changes nothing
         let local = (try? context.fetch(
             FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
         )) ?? []
@@ -228,16 +262,17 @@ final class SyncService {
         }
         // Complete only when the server says the list is whole; a capped or paged response must
         // never make a lead missing from it look deleted.
-        let complete = response.map { $0.count == $0.leads.count } ?? false
+        let complete = response.count == response.leads.count
         // Images come off disk only after the rows that pointed at them are durably gone.
         var imagesToDelete: [String] = []
-        for action in LeadReconciler.plan(local: snapshots, server: response?.leads, complete: complete) {
+        for action in LeadReconciler.plan(local: snapshots, server: response.leads, complete: complete) {
             switch action {
             case .update(let clientUUID, let lead, let preserving):
                 byClient[clientUUID]?.apply(lead, preserving: preserving)
             case .create(let lead):
                 context.insert(LeadRecord.from(lead))
             case .remove(let clientUUID):
+                guard knownToServer.contains(clientUUID) else { continue }
                 if let record = byClient[clientUUID] {
                     if let path = record.imageLocalPath { imagesToDelete.append(path) }
                     context.delete(record)
@@ -458,6 +493,7 @@ final class SyncService {
     func wipeLocalData() -> Bool {
         sealed = true
         sessionGeneration += 1  // every in-flight send, edit, pull, poll, and refresh drops its response
+        pullAgain.removeAll()
         var ok = true
         do {
             try context.delete(model: LeadRecord.self)
