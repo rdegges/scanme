@@ -30,7 +30,7 @@ final class LocalDataUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts[name]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
+        row.tapWhenHittable()
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
     }
 

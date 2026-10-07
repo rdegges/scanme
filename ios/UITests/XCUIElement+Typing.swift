@@ -7,7 +7,7 @@ extension XCUIElement {
     // Reading hasKeyboardFocus or isHittable on a missing element fails the test at once, and a
     // row that Next scrolls to can join the tree a moment late. So check `exists` first.
     private static let focused = "exists == true AND hasKeyboardFocus == true"
-    private static let hittable = "exists == true AND isHittable == true"
+    static let hittable = "exists == true AND isHittable == true"
 
     /// Types `text` once this element has keyboard focus. It never taps; the caller gives focus, so a tap that misses still fails the test.
     func typeOnceFocused(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -29,8 +29,8 @@ extension XCUIElement {
     }
 
     /// Checks `format` at once, then polls it for up to `timeout`. Fails the test if it never holds.
-    private func waitUntil(_ format: String, _ goal: String, timeout: TimeInterval = 5,
-                           file: StaticString, line: UInt) -> Bool {
+    func waitUntil(_ format: String, _ goal: String, timeout: TimeInterval = 5,
+                   file: StaticString, line: UInt) -> Bool {
         let predicate = NSPredicate(format: format)
         if predicate.evaluate(with: self) { return true }
         let met = XCTNSPredicateExpectation(predicate: predicate, object: self)

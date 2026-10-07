@@ -27,7 +27,7 @@ final class CopyConfirmationUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Copy Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
+        row.tapWhenHittable()
         let viewLeads = app.buttons["event.viewLeads"]
         XCTAssertTrue(viewLeads.waitForExistence(timeout: 5))
         viewLeads.tap()

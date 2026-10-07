@@ -88,7 +88,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         launch()
         createEvent("Required Expo")
         addRequiredQuestion("Budget")
-        app.buttons["event.capture"].tap()
+        app.buttons["event.capture"].tapWhenHittable()
         let save = app.buttons["capture.save"]
         let message = app.staticTexts.matching(NSPredicate(format: "label == %@", requiredMessage))
         let first = app.textFields["capture.firstName"]
@@ -149,7 +149,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
     private func openCapture(event: String) {
         launch()
         createEvent(event)
-        app.buttons["event.capture"].tap()
+        app.buttons["event.capture"].tapWhenHittable()
         XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
     }
 
@@ -162,7 +162,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
-        app.staticTexts[title].tap()
+        app.staticTexts[title].tapWhenHittable()
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
     }
 

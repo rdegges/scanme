@@ -23,10 +23,10 @@ final class ExportUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Export Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
+        row.tapWhenHittable()
 
         // One lead without an email: the CSV footer must say 0 of 1.
-        app.buttons["event.capture"].tap()
+        app.buttons["event.capture"].tapWhenHittable()
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: 8))
         first.tap()

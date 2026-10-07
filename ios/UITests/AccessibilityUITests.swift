@@ -37,7 +37,7 @@ final class AccessibilityUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
 
         // Event detail.
-        app.staticTexts["A11y Event"].tap()
+        app.staticTexts["A11y Event"].tapWhenHittable()
         XCTAssertTrue(app.navigationBars["A11y Event"].waitForExistence(timeout: 5),
                       "Event detail did not appear.")
         try auditDescriptions()
@@ -51,7 +51,7 @@ final class AccessibilityUITests: XCTestCase {
 
         // Lead list with a teammate's lead: segmented filters, search, attribution, then a
         // per-filter empty state.
-        app.buttons["event.viewLeads"].tap()
+        app.buttons["event.viewLeads"].tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10), "Lead list did not appear.")
         try auditDescriptions()
         // Lead detail as a contact card (quick actions, attribution, delete).

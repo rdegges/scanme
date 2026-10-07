@@ -29,7 +29,7 @@ final class EventsAdminUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Admin Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
+        row.tapWhenHittable()
 
         // Custom fields live on their own screen, reached from the edit sheet.
         let edit = app.buttons["event.edit"]
@@ -57,7 +57,7 @@ final class EventsAdminUITests: XCTestCase {
         // The detail's collapsed details card lists the field after any visit to the sheet.
         let details = app.staticTexts["Event details"]
         XCTAssertTrue(details.waitForExistence(timeout: 5))
-        details.tap()
+        details.tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Budget (USD)"].waitForExistence(timeout: 5), "the capture form will ask it")
 
         // Archive: the event leaves Active and shows under Past.
