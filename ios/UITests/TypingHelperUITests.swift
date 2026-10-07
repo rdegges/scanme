@@ -84,10 +84,18 @@ final class TypingHelperUITests: XCTestCase {
     // MARK: - Helpers
 
     /// Exactly one failure is expected, and it must carry the helper's message. Any other issue
-    /// (for example XCUITest's own "no matches found") fails the test as unexpected.
-    private func expectOnlyHelperFailure(containing text: String, _ body: () -> Void) {
+    /// (for example XCUITest's own "no matches found") fails the test as unexpected. The failure
+    /// must also point at the helper call in `body` (the line or two after this call), not inside
+    /// XCUIElement+Typing.swift: a red CI run has to name the test step that broke.
+    private func expectOnlyHelperFailure(containing text: String, line: UInt = #line, _ body: () -> Void) {
         let options = XCTExpectedFailure.Options()
-        options.issueMatcher = { $0.compactDescription.contains(text) }
+        let thisFile = URL(fileURLWithPath: #filePath).lastPathComponent
+        options.issueMatcher = { issue in
+            guard let at = issue.sourceCodeContext.location else { return false }
+            return issue.compactDescription.contains(text)
+                && at.fileURL.lastPathComponent == thisFile
+                && (line + 1...line + 2).contains(UInt(at.lineNumber))
+        }
         options.isStrict = true
         let started = Date()
         XCTExpectFailure("typing helper must fail loudly: \(text)", options: options, failingBlock: body)
