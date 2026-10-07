@@ -3,7 +3,8 @@ import XCTest
 
 /// The Stats leaderboard: an empty board says who qualifies instead of rendering blank, and the
 /// podium and rows lead with the board's own measure (score, note rate, or hot count).
-/// `UITEST_LEADERBOARD_EMPTY=1` makes `FakeAPI` serve a board with no one on it.
+/// `UITEST_LEADERBOARD_EMPTY=1` makes `FakeAPI` serve a board with no one on it;
+/// `UITEST_LEADERBOARD_TIED=1` adds Ada Lovelace, tied with Grace Hopper for first on Best Notes.
 @MainActor
 final class LeaderboardUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -52,6 +53,28 @@ final class LeaderboardUITests: XCTestCase {
         expectStanding(3, "Rank 3, Alan Turing, 1 hot lead, 1 of 4 leads are hot")
     }
 
+    /// The server ranks ties 1, 1, 3. Both reps tied for first stand on the podium as #1, the next
+    /// rep takes the third column, and the rest follow in the rows: no rep is hidden.
+    func testTiedRepsAreBothShownWithTheirSharedRank() {
+        launch(tiedBoard: true)
+        openStats()
+        select("Best Notes")
+        expectStandings(1, ["Rank 1, Grace Hopper, note rate 83%", "Rank 1, Ada Lovelace, note rate 83%"])
+        expectStanding(3, "Rank 3, QA Rep (you), note rate 60%")
+        expectStanding(4, "Rank 4, Alan Turing, note rate 25%, 1 of 4 leads have notes")
+    }
+
+    /// At accessibility sizes every standing is a row, so tied reps are two rows with the same rank.
+    func testTiedRepsAreBothShownAtLargestTextSize() {
+        launch(tiedBoard: true, largestText: true)
+        openStats()
+        select("Best Notes")
+        expectStandings(1, ["Rank 1, Grace Hopper, note rate 83%, 5 of 6 leads have notes",
+                            "Rank 1, Ada Lovelace, note rate 83%, 5 of 6 leads have notes"])
+        expectStanding(3, "Rank 3, QA Rep (you), note rate 60%, 3 of 5 leads have notes")
+        expectStanding(4, "Rank 4, Alan Turing, note rate 25%, 1 of 4 leads have notes")
+    }
+
     /// The score formula explains the Most Leads number only; the other boards no longer show a score,
     /// so the formula must leave with it and come back when Most Leads is picked again.
     func testScoreFormulaShowsOnlyOnMostLeads() {
@@ -95,10 +118,12 @@ final class LeaderboardUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 5), .completed, message)
     }
 
-    private func launch(emptyBoard: Bool = false, largestText: Bool = false, dark: Bool = false) {
+    private func launch(emptyBoard: Bool = false, tiedBoard: Bool = false, largestText: Bool = false,
+                        dark: Bool = false) {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         if emptyBoard { app.launchEnvironment["UITEST_LEADERBOARD_EMPTY"] = "1" }
+        if tiedBoard { app.launchEnvironment["UITEST_LEADERBOARD_TIED"] = "1" }
         if dark { app.launchEnvironment["UITEST_APPEARANCE"] = "dark" }
         if largestText {
             app.launchArguments += [
@@ -145,6 +170,16 @@ final class LeaderboardUITests: XCTestCase {
         let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: standing)
         XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: 5), .completed,
                        "Expected standing.\(rank) to read “\(label)”; got “\(standing.label)”.")
+    }
+
+    /// Tied reps share a rank, so they share the `standing.<rank>` identifier: check every match.
+    private func expectStandings(_ rank: Int, _ labels: Set<String>) {
+        let query = app.descendants(matching: .any).matching(identifier: "standing.\(rank)")
+        let counted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", labels.count),
+                                                object: query)
+        XCTAssertEqual(XCTWaiter().wait(for: [counted], timeout: 5), .completed,
+                       "Expected \(labels.count) standing.\(rank) elements; got \(query.count).")
+        XCTAssertEqual(Set(query.allElementsBoundByIndex.map(\.label)), labels)
     }
 
     /// Scroll until the element can be tapped; the stats screen is long at large text sizes.

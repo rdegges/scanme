@@ -103,6 +103,8 @@ public actor FakeAPI: ScanmeAPI {
     private let extractionNeedsReview: Bool
     /// The leaderboard has no one on any board, as before an event's first lead.
     private let leaderboardEmpty: Bool
+    /// A fourth rep ties Grace on Best Notes, which the server ranks 1, 1, 3, 4.
+    private let leaderboardTied: Bool
     private var signedInAsOther = false
     private let otherUserId = UUID()
 
@@ -110,7 +112,7 @@ public actor FakeAPI: ScanmeAPI {
         authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFault: IngestFault = .none,
         otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false,
-        leaderboardEmpty: Bool = false
+        leaderboardEmpty: Bool = false, leaderboardTied: Bool = false
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
@@ -133,6 +135,7 @@ public actor FakeAPI: ScanmeAPI {
         self.otherUserOnSignIn = otherUserOnSignIn
         self.extractionNeedsReview = extractionNeedsReview
         self.leaderboardEmpty = leaderboardEmpty
+        self.leaderboardTied = leaderboardTied
     }
 
     private var onUnauthorized: (@Sendable (APIError) -> Void)?
@@ -552,6 +555,7 @@ public actor FakeAPI: ScanmeAPI {
     // "your rank" all render in UI tests regardless of what's been captured.
     private static let graceId = UUID(uuidString: "00000000-0000-0000-0000-0000000000A1")!
     private static let alanId = UUID(uuidString: "00000000-0000-0000-0000-0000000000A2")!
+    private static let adaId = UUID(uuidString: "00000000-0000-0000-0000-0000000000A3")!
     private static let computedAt = "2026-05-04T18:00:00Z"
 
     private struct Rep {
@@ -622,6 +626,24 @@ public actor FakeAPI: ScanmeAPI {
         let reps = demoReps()
         // note-rate and hot orderings happen to match the score order for this canned board.
         let ranked = leaderboardEmpty ? [] : reps.enumerated().map { standing($0.element, rank: $0.offset + 1) }
+        if leaderboardTied {
+            // Ada has Grace's note rate and note count, so the server's competition ranking ties
+            // them on Best Notes (1, 1, 3, 4). Her score of 16 puts her third on Most Leads, and with
+            // no hot leads she is not on Most Hot.
+            let ada = Rep(userId: Self.adaId, name: "Ada Lovelace", leads: 6, scorable: 6, notes: 5,
+                          hot: 0, custom: 0, score: 16, noteRate: 5.0 / 6.0)
+            let (grace, me, alan) = (reps[0], reps[1], reps[2])
+            return LeaderboardResponse(
+                eventId: eventId, enabled: true,
+                weights: LeaderboardWeights(scorable: 1, notes: 2, hot: 3, custom: 2),
+                myRank: 2,
+                mostLeads: [standing(grace, rank: 1), standing(me, rank: 2), standing(ada, rank: 3),
+                            standing(alan, rank: 4)],
+                bestNotes: [standing(grace, rank: 1), standing(ada, rank: 1), standing(me, rank: 3),
+                            standing(alan, rank: 4)],
+                mostHot: ranked, computedAt: Self.computedAt
+            )
+        }
         return LeaderboardResponse(
             eventId: eventId, enabled: true,
             weights: LeaderboardWeights(scorable: 1, notes: 2, hot: 3, custom: 2),

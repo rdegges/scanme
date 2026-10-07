@@ -214,10 +214,11 @@ struct EventStatsView: View {
                                 .accessibilityElement(children: .combine)
                                 .accessibilityIdentifier("leaderboard.empty")
                         } else {
-                            if !dynamicTypeSize.isAccessibilitySize {
-                                Podium(top: Array(rows.prefix(3)), category: category, meId: env.session.me?.id)
+                            let layout = PodiumLayout(rows, showsPodium: !dynamicTypeSize.isAccessibilitySize)
+                            if !layout.columns.isEmpty {
+                                Podium(columns: layout.columns, category: category, meId: env.session.me?.id)
                             }
-                            ForEach(rows.dropFirst(dynamicTypeSize.isAccessibilitySize ? 0 : 3)) { row in
+                            ForEach(layout.rows) { row in
                                 StandingRow(standing: row, category: category, isMe: row.userId == env.session.me?.id)
                             }
                         }
@@ -299,25 +300,49 @@ struct EventStatsView: View {
 
 // MARK: - Podium
 
-/// Top-three medal podium — gold center (tallest), silver left, bronze right. The competitive
-/// centerpiece; each column carries `standing.<rank>` so it's the primary rank surface.
+/// Splits a board between the podium and the rows below it.
+///
+/// Rule: the podium shows the first three standings in server order (1st center, 2nd left, 3rd
+/// right) and the rows show the rest, so every ranked rep appears exactly once. The server ranks
+/// ties 1, 1, 3, so a column can hold a shared rank: it shows its own rep's rank, and its medal and
+/// height follow that rank, so tied reps stand on the same step. With fewer than three reps the
+/// remaining columns stay empty. Without a podium (accessibility text sizes) every standing is a row.
+struct PodiumLayout {
+    /// Left, center, right; nil is an empty column. Empty when there is no podium.
+    let columns: [LeaderboardStanding?]
+    let rows: [LeaderboardStanding]
+
+    init(_ standings: [LeaderboardStanding], showsPodium: Bool) {
+        guard showsPodium else {
+            columns = []
+            rows = standings
+            return
+        }
+        let top = Array(standings.prefix(3))
+        columns = [1, 0, 2].map { top.indices.contains($0) ? top[$0] : nil }
+        rows = Array(standings.dropFirst(3))
+    }
+}
+
+/// Top-three medal podium — gold center (tallest), silver left, bronze right; tied reps share a
+/// medal and height (`PodiumLayout`). The competitive centerpiece; each column carries
+/// `standing.<rank>` so it's the primary rank surface.
 private struct Podium: View {
-    let top: [LeaderboardStanding]
+    let columns: [LeaderboardStanding?]
     let category: EventStatsView.Category
     let meId: UUID?
 
     var body: some View {
         HStack(alignment: .bottom, spacing: Theme.Spacing.sm) {
-            column(rank: 2, height: 84)
-            column(rank: 1, height: 108)
-            column(rank: 3, height: 68)
+            ForEach(columns.indices, id: \.self) { column(columns[$0]) }
         }
         .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
-    private func column(rank: Int, height: CGFloat) -> some View {
-        if let s = top.first(where: { $0.rank == rank }) {
+    private func column(_ standing: LeaderboardStanding?) -> some View {
+        if let s = standing {
+            let rank = s.rank
             VStack(spacing: Theme.Spacing.xs) {
                 Avatar(name: s.displayName, medal: medal(rank), isMe: s.userId == meId)
                 Text(s.displayName + (s.userId == meId ? " (you)" : ""))
@@ -328,7 +353,7 @@ private struct Podium: View {
                     .foregroundStyle(Theme.Palette.accent)
                 RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
                     .fill(medal(rank).opacity(0.22))
-                    .frame(height: height)
+                    .frame(height: height(rank))
                     .overlay(
                         Text("#\(rank)").font(Theme.Typography.title).foregroundStyle(medal(rank))
                     )
@@ -340,6 +365,14 @@ private struct Podium: View {
                                 + category.spokenMeasure(s))
         } else {
             Color.clear.frame(maxWidth: .infinity)
+        }
+    }
+
+    private func height(_ rank: Int) -> CGFloat {
+        switch rank {
+        case 1: 108
+        case 2: 84
+        default: 68
         }
     }
 
