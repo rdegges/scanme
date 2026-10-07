@@ -15,10 +15,10 @@ final class TypingHelperUITests: XCTestCase {
     }
 
     /// Happy path after an explicit tap: the text arrives once, not doubled by a second attempt.
-    /// Then the documented contract: with no prior tap, the helper taps the field itself. That is
-    /// also why a caller's own tap that misses the field gets one silent retry. The form
-    /// autofocuses First name, so the untapped case uses Last name. One launch keeps shard 2 short.
-    func testFocusAndTypeTypesOnceAndTapsAnUnfocusedField() {
+    /// Then the contract: the helper never taps, so on a field that nobody tapped it fails loudly
+    /// and types nothing. A caller's tap that misses therefore fails the test. The form
+    /// autofocuses First name, so the untapped case uses Last name. One launch keeps the shard short.
+    func testTypeOnceFocusedTypesOnceAndNeverTaps() {
         openCapture(event: "Helper Expo")
         let first = app.textFields["capture.firstName"]
         let last = app.textFields["capture.lastName"]
@@ -28,9 +28,12 @@ final class TypingHelperUITests: XCTestCase {
         XCTAssertEqual(hasFocus(first), true)
 
         XCTAssertNotEqual(hasFocus(last), true, "precondition: Last name must start unfocused")
-        last.typeOnceFocused("Lovelace")
-        XCTAssertEqual(last.value as? String, "Lovelace")
-        XCTAssertEqual(first.value as? String, "Ada", "the text went into the wrong field")
+        expectOnlyHelperFailure(containing: "did not get keyboard focus within 5 s") {
+            last.typeOnceFocused("Lovelace")
+        }
+        // An empty text field reports its prompt as its value.
+        let lastValue = last.value as? String ?? ""
+        XCTAssertTrue(lastValue.isEmpty || lastValue == last.placeholderValue, "Last name got text: \(lastValue)")
     }
 
     /// Every way focus can fail to arrive fails the test loudly, with the helper's own message,
