@@ -33,7 +33,7 @@ final class ManualEntryLayoutUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText("Layout Expo")
+        name.focusAndType("Layout Expo")
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts["Layout Expo"].waitForExistence(timeout: 5))
         app.staticTexts["Layout Expo"].tap()
@@ -45,9 +45,8 @@ final class ManualEntryLayoutUITests: XCTestCase {
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         first.tap()
-        first.typeText("Ada")
-        app.keyboards.buttons["next"].tap()
-        app.textFields["capture.lastName"].typeText("Lovelace")
+        first.focusAndType("Ada")
+        app.textFields["capture.lastName"].typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Lovelace")
         XCTAssertTrue(app.keyboards.element.exists)
         shot(shotName + "-keyboard")
 
@@ -62,10 +61,10 @@ final class ManualEntryLayoutUITests: XCTestCase {
                 // that a field is under the Save bar.
                 field.tap()
                 XCTAssertTrue(app.navigationBars["New lead"].exists && save.exists, "Tapping \(key) saved the lead")
+                field.focusAndType(value)
             } else {
-                app.keyboards.buttons["next"].tap()
+                field.typeAfterMovingFocus(with: app.keyboards.buttons["next"], value)
             }
-            field.typeText(value)
             XCTAssertEqual(field.value as? String, value, "\(key) did not take the typed text")
             XCTAssertTrue(form.frame.contains(CGPoint(x: field.frame.midX, y: field.frame.midY)),
                           "Focused \(key) is off screen: \(field.frame) vs \(form.frame)")

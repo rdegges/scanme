@@ -26,7 +26,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText(eventName)
+        name.focusAndType(eventName)
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts[eventName]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -149,7 +149,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         let notes = visibleNotesField()
         XCTAssertTrue(notes.waitForExistence(timeout: 5), "lead detail opened for the teammate's lead")
         notes.tap()
-        notes.typeText(" Follow up Tuesday.")
+        notes.focusAndType(" Follow up Tuesday.")
         app.buttons["lead.save"].tap()
         // Back on the list: the fields we did not touch are still the teammate's.
         XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10))

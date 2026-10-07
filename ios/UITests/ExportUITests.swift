@@ -19,7 +19,7 @@ final class ExportUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText("Export Show")
+        name.focusAndType("Export Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Export Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -30,7 +30,7 @@ final class ExportUITests: XCTestCase {
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: 8))
         first.tap()
-        first.typeText("Ada")
+        first.focusAndType("Ada")
         let save = app.buttons["capture.save"]
         var scrolls = 0
         while !save.isHittable, scrolls < 4 { app.swipeUp(); scrolls += 1 }

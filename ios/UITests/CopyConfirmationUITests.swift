@@ -23,7 +23,7 @@ final class CopyConfirmationUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText("Copy Show")
+        name.focusAndType("Copy Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Copy Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))

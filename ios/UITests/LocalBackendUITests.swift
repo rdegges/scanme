@@ -40,7 +40,7 @@ final class LocalBackendUITests: XCTestCase {
         XCTAssertTrue(server.waitForExistence(timeout: 5))
         if app.buttons["settings.serverURL.clear"].exists { app.buttons["settings.serverURL.clear"].tap() }
         server.tap()
-        server.typeText(rawURL)
+        server.focusAndType(rawURL)
         app.buttons["Save server URL"].tap()
         app.buttons["Done"].tap()
         signIn(email)
@@ -54,7 +54,7 @@ final class LocalBackendUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
-        name.typeText(title)
+        name.focusAndType(title)
         app.buttons["createEvent.keyboardDone"].tap()
         app.buttons["createEvent.submit"].tap()
         openEvent(title)
@@ -99,7 +99,7 @@ final class LocalBackendUITests: XCTestCase {
             }
             XCTAssertTrue(field.isHittable, "Capture field must be reachable: \(key)")
             field.tap()
-            field.typeText(value)
+            field.focusAndType(value)
         }
         app.buttons["capture.save"].tap()
         XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 10))
@@ -226,7 +226,7 @@ final class LocalBackendUITests: XCTestCase {
         XCTAssertTrue(server.waitForExistence(timeout: 5))
         if app.buttons["settings.serverURL.clear"].exists { app.buttons["settings.serverURL.clear"].tap() }
         server.tap()
-        server.typeText(rawURL)
+        server.focusAndType(rawURL)
         app.buttons["Save server URL"].tap()
         app.buttons["Done"].tap()
         signIn(email)
@@ -319,7 +319,7 @@ final class LocalBackendUITests: XCTestCase {
     private func replace(_ field: XCUIElement, with value: String) {
         field.tap()
         let previous = field.value as? String ?? ""
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + value)
+        field.focusAndType(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + value)
     }
 
     private func pullToRefresh() {
