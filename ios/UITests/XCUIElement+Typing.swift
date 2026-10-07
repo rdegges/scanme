@@ -4,10 +4,15 @@ import XCTest
 /// descendant has keyboard focus" when focus has not landed yet, which happens on slow hosted
 /// runners after a tap or a keyboard Next. These helpers wait for focus first.
 extension XCUIElement {
+    // Reading hasKeyboardFocus or isHittable on a missing element fails the test at once, and a
+    // row that Next scrolls to can join the tree a moment late. So check `exists` first.
+    private static let focused = "exists == true AND hasKeyboardFocus == true"
+    private static let hittable = "exists == true AND isHittable == true"
+
     /// Types `text` once this element has keyboard focus, tapping it first if it is not focused.
     func focusAndType(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
-        if !NSPredicate(format: "hasKeyboardFocus == true").evaluate(with: self) { tap() }
-        guard waitUntil("hasKeyboardFocus == true", "get keyboard focus", file: file, line: line) else { return }
+        if !NSPredicate(format: Self.focused).evaluate(with: self) { tap() }
+        guard waitUntil(Self.focused, "get keyboard focus", file: file, line: line) else { return }
         self.typeText(text)
     }
 
@@ -17,9 +22,9 @@ extension XCUIElement {
     func typeAfterMovingFocus(with key: XCUIElement, _ text: String,
                               file: StaticString = #filePath, line: UInt = #line) {
         // A key tapped while it has no hit point (mid keyboard update) sends the tap nowhere.
-        guard key.waitUntil("isHittable == true", "become hittable", file: file, line: line) else { return }
+        guard key.waitUntil(Self.hittable, "become hittable", file: file, line: line) else { return }
         key.tap()
-        guard waitUntil("hasKeyboardFocus == true", "get keyboard focus after tapping \(key)",
+        guard waitUntil(Self.focused, "get keyboard focus after tapping \(key)",
                         file: file, line: line) else { return }
         self.typeText(text)
     }
