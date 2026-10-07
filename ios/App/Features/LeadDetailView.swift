@@ -270,7 +270,8 @@ struct LeadDetailView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                LeadContactActions(email: lead.email, phone: lead.phoneRaw, linkedIn: lead.linkedinUrl)
+                LeadContactActions(email: lead.email, phone: lead.phoneRaw, linkedIn: lead.linkedinUrl,
+                                   confirmHold: env.copyConfirmHold)
                 contactLayout {
                     SyncStatusChip(status: lead.syncDisplay)
                     if let attribution = LeadListRules.attribution(

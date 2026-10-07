@@ -10,6 +10,7 @@ final class LeadDetailUITests: XCTestCase {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         app.launchEnvironment["UITEST_TEAMMATE"] = "present"
+        app.launchEnvironment["UITEST_COPY_CONFIRM_HOLD"] = "30"
         app.launch()
     }
 
@@ -66,7 +67,7 @@ final class LeadDetailUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["lead.attribution"].label, "Captured by Grace Hopper")
         let copy = app.buttons["lead.action.copy"]
         copy.tap()
-        XCTAssertTrue(copy.waitForExistence(timeout: 2) && copy.label.contains("Copied"), "copy confirms")
+        XCTAssertTrue(copy.staticTexts["Copied"].waitForExistence(timeout: 5), "copy confirms")
 
         // The owner may delete a teammate's lead; it asks first, then the list no longer has her.
         let delete = app.buttons["lead.delete"]

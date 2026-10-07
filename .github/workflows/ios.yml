@@ -43,11 +43,37 @@ jobs:
         run: swift run ScanmeKitChecks
 
   ui-tests:
-    name: Scanme XCUITest
+    name: Scanme XCUITest (shard ${{ matrix.shard }}/2)
     # Build with an Xcode 26-capable runner. The app deploys back to iOS 18, but testing an
     # installed iOS 26 simulator does not replace the minimum-version physical-device gate.
     runs-on: macos-26
-    timeout-minutes: 30
+    # One runner took 44.4 min for the tests (snyk-internal run 37494812936), so the suite is
+    # split by test class. Shard 1 runs only the classes in SHARD1_CLASSES; shard 2 skips exactly
+    # those, so it also runs the unit tests and any new test class. A new class can never be
+    # silently left out of both shards.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            select: only-testing
+          - shard: 2
+            select: skip-testing
+    env:
+      # Measured in run 37504246636: shard 1 = 1491 s of UI tests, shard 2 = 1401 s of UI tests
+      # plus 3 s of unit tests. To rebalance, move class names into or out of this list.
+      SHARD1_CLASSES: >-
+        CaptureFlowUITests CaptureReliabilityUITests EventPhotoUITests EventsAdminUITests
+        ExportUITests LocalDataUITests NativeAppearanceUITests
+      # Settings-app-driven UI tests are unreliable on hosted runners:
+      # https://snyksec.atlassian.net/browse/AI-3961. Both shards skip these; they must pass in
+      # the local full-suite run before a release (docs/testing.md).
+      HOSTED_QUARANTINE: >-
+        NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
+        NativeAppearanceUITests/testReducedMotion
+    # Measured in run 37504246636: shard 1 job 36m5s, shard 2 job 31m54s. With 45 min, the slower
+    # shard has about 9 min spare.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -128,14 +154,31 @@ jobs:
       # logs. One simulator runs tests serially; failures remain visible rather than being
       # hidden behind automatic retries. Re-run a failed job only after inspecting its result.
       - name: Run XCUITests
+        env:
+          SELECT: ${{ matrix.select }}
         run: |
           set -o pipefail
+          SELECTION=()
+          for class in $SHARD1_CLASSES; do SELECTION+=("-$SELECT:ScanmeUITests/$class"); done
+          if [ "${#SELECTION[@]}" -eq 0 ]; then echo "::error::SHARD1_CLASSES is empty"; exit 1; fi
+          echo "Shard ${{ matrix.shard }}: ${SELECTION[*]}"
+          QUARANTINE=()
+          for test in $HOSTED_QUARANTINE; do QUARANTINE+=("-skip-testing:ScanmeUITests/$test"); done
+          echo "Hosted quarantine (AI-3961): $HOSTED_QUARANTINE"
+          # A hung test fails after 360 s instead of holding the job until its timeout. That is
+          # about twice the slowest observed hosted test (176 s, CaptureReliabilityUITests in run
+          # 37522632352).
           env NSUnbufferedIO=YES xcodebuild test \
             -project ios/Scanme.xcodeproj \
             -scheme Scanme \
             -destination "id=$DEST_ID" \
             -resultBundlePath "TestResults-${GITHUB_RUN_ATTEMPT}.xcresult" \
             -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 360 \
+            -maximum-test-execution-time-allowance 360 \
+            "${SELECTION[@]}" \
+            "${QUARANTINE[@]}" \
             CODE_SIGNING_ALLOWED=NO
 
       # Upload the .xcresult only on failure so broken/flaky runs are diagnosable (logs,
@@ -144,7 +187,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: xcresult-${{ github.run_id }}-${{ github.run_attempt }}
+          name: xcresult-${{ github.run_id }}-${{ github.run_attempt }}-shard${{ matrix.shard }}
           path: TestResults-*.xcresult
           if-no-files-found: ignore
           retention-days: 7

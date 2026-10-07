@@ -269,12 +269,17 @@ async def leaderboard(
 
     # Primary board: score desc, notes break ties (matches the §13 RANK() expression).
     most_leads = _competition_rank(rollup, key=lambda t: (-t.score, -t.leads_with_notes))
-    # Best notes: highest note rate among reps with enough leads to qualify (§13.2).
-    eligible = [t for t in rollup if t.total_leads >= min_leads and t.note_rate is not None]
+    # Best notes: highest note rate among reps with enough leads to qualify (§13.2). A rep
+    # with no notes never qualifies, so a 0% rate can't top the board when nobody else is
+    # eligible; the board is empty instead.
+    eligible = [t for t in rollup if t.total_leads >= min_leads and t.leads_with_notes > 0]
     best_notes = _competition_rank(
         eligible, key=lambda t: (-(t.note_rate or 0.0), -t.leads_with_notes)
     )
-    most_hot = _competition_rank(rollup, key=lambda t: (-t.hot_leads, -t.score))
+    # Most hot: a rep with no hot leads never ranks, so the board is empty when nobody has one.
+    most_hot = _competition_rank(
+        [t for t in rollup if t.hot_leads > 0], key=lambda t: (-t.hot_leads, -t.score)
+    )
 
     my_rank = next((s.rank for s in most_leads if s.user_id == caller_id), None)
     return LeaderboardResponse(
