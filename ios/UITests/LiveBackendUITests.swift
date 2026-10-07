@@ -88,7 +88,8 @@ final class LiveBackendUITests: XCTestCase {
         // The simulator's bundled sample still goes through REAL disk, HTTPS upload, queue,
         // Claude extraction, and polling. Only the unavailable physical camera is substituted.
         app.buttons["capture.shutter"].tap()
-        XCTAssertTrue(app.staticTexts["capture.count"].waitForExistence(timeout: 10))
+        // The count capsule ignores its children, so it is an Other element, not a StaticText.
+        XCTAssertTrue(app.descendants(matching: .any)["capture.count"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["capture.done"].tap()
         app.buttons["event.viewLeads"].tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Native Attendee"].waitForExistence(timeout: 15))
