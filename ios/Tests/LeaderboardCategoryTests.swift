@@ -31,7 +31,7 @@ final class LeaderboardCategoryTests: XCTestCase {
         let s = standing(score: 29, notes: 5, total: 6, hot: 3, noteRate: 5.0 / 6.0)
         XCTAssertEqual(Category.mostLeads.measure(s), "29")
         XCTAssertEqual(Category.bestNotes.measure(s), "83%")
-        XCTAssertEqual(Category.mostHot.measure(s), "3")
+        XCTAssertEqual(Category.mostHot.measure(s), "3 hot")
     }
 
     /// A rep with no note rate (no leads to divide by) must not show a made-up percentage.

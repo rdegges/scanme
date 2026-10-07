@@ -27,7 +27,7 @@ struct EventStatsView: View {
             switch self {
             case .mostLeads: "\(s.score)"
             case .bestNotes: EventStatsView.percent(s.noteRate)
-            case .mostHot: "\(s.hotLeads)"
+            case .mostHot: "\(s.hotLeads) hot"
             }
         }
 
