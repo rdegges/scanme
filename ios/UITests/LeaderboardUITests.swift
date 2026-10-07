@@ -52,10 +52,54 @@ final class LeaderboardUITests: XCTestCase {
         expectStanding(3, "Rank 3, Alan Turing, 1 hot lead, 1 of 4 leads are hot")
     }
 
-    private func launch(emptyBoard: Bool = false, largestText: Bool = false) {
+    /// The score formula explains the Most Leads number only; the other boards no longer show a score,
+    /// so the formula must leave with it and come back when Most Leads is picked again.
+    func testScoreFormulaShowsOnlyOnMostLeads() {
+        launch()
+        openStats()
+        let formula = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Score = scorable")).firstMatch
+        XCTAssertTrue(formula.waitForExistence(timeout: 5), "Most Leads lost its score formula.")
+        XCTAssertEqual(formula.label, "Score = scorable + 2×notes + 3×hot + 2×custom fields.")
+        for board in ["Best Notes", "Most Hot"] {
+            select(board)
+            expectGone(formula, "\(board) still shows the score formula.")
+        }
+        select("Most Leads")
+        XCTAssertTrue(formula.waitForExistence(timeout: 5), "The score formula did not come back on Most Leads.")
+    }
+
+    /// The empty state is the whole leaderboard card on an empty board, so audit it for contrast,
+    /// descriptions, and clipping in both appearances. Only issues on the empty state count: the
+    /// "Your event" tile captions above it nearly fail contrast in light mode, which predates this view.
+    func testEmptyBoardsPassAccessibilityAudit() throws {
+        continueAfterFailure = true  // report every board and appearance, not just the first issue
+        for dark in [false, true] {
+            launch(emptyBoard: true, dark: dark)
+            openStats()
+            for board in ["Most Leads", "Best Notes", "Most Hot"] {
+                select(board)
+                let empty = anyElement("leaderboard.empty")
+                reveal(empty)
+                let area = empty.frame
+                try app.performAccessibilityAudit(for: [.contrast, .sufficientElementDescription, .textClipped]) { issue in
+                    guard let element = issue.element else { return false }
+                    return !area.intersects(element.frame)
+                }
+            }
+            app.terminate()
+        }
+    }
+
+    private func expectGone(_ element: XCUIElement, _ message: String) {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 5), .completed, message)
+    }
+
+    private func launch(emptyBoard: Bool = false, largestText: Bool = false, dark: Bool = false) {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         if emptyBoard { app.launchEnvironment["UITEST_LEADERBOARD_EMPTY"] = "1" }
+        if dark { app.launchEnvironment["UITEST_APPEARANCE"] = "dark" }
         if largestText {
             app.launchArguments += [
                 "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue,
