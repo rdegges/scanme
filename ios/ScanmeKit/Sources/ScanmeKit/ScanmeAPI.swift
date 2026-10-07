@@ -74,10 +74,13 @@ public actor FakeAPI: ScanmeAPI {
     /// Teammate simulation for the shared lead list: `.none` (default), `.present` (a lead captured
     /// by another rep exists in every event and is stored like any other, so edits to it persist
     /// across pulls), `.vanishes` (present on the first list call for an event, gone on later
-    /// ones: the teammate deleted it).
-    public enum Teammate: Sendable { case none, present, vanishes }
+    /// ones: the teammate deleted it), `.vanishesAfter(n)` (present on list calls 1...n for an
+    /// event, gone from call n + 1 on).
+    public enum Teammate: Sendable, Equatable { case none, present, vanishes, vanishesAfter(Int) }
     private let teammate: Teammate
     private var listedEvents: Set<UUID> = []
+    private var listCalls: [UUID: Int] = [:]
+    private var teammateLeadIds: [UUID: UUID] = [:]
     public static let teammateId = UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!
 
     /// Auth faults for the local-data tests. After the first successful ingest every call fails
@@ -424,11 +427,19 @@ public actor FakeAPI: ScanmeAPI {
             leadsById[lead.id] = lead
             leadsByEvent[eventId, default: []].insert(lead, at: 0)
             listedEvents.insert(eventId)
+            teammateLeadIds[eventId] = lead.id
             if teammate == .vanishes {
                 // Gone by the next list call: the teammate deleted it server-side.
                 let leads = (leadsByEvent[eventId] ?? []).map(withSimulatedExtraction)
                 leadsByEvent[eventId]?.removeAll { $0.id == lead.id }
                 return LeadListResponse(leads: leads, count: leads.count)
+            }
+        }
+        if case .vanishesAfter(let present) = teammate {
+            let call = (listCalls[eventId] ?? 0) + 1
+            listCalls[eventId] = call
+            if call > present, let id = teammateLeadIds[eventId] {
+                leadsByEvent[eventId]?.removeAll { $0.id == id }  // the teammate deleted it server-side
             }
         }
         let leads = (leadsByEvent[eventId] ?? []).map(withSimulatedExtraction)
