@@ -74,8 +74,8 @@ jobs:
       HOSTED_QUARANTINE: >-
         NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
         NativeAppearanceUITests/testReducedMotion
-    # Measured in run 37641383034: shard 1 job 39m19s, shard 2 job 38m4s. With 45 min, the slower
-    # shard has 5m41s spare.
+    # Measured in run 37733449281: shard 1 job 30m37s, shard 2 job 32m9s, shard 3 job 28m33s. With
+    # 45 min, the slowest shard has 12m51s spare.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
