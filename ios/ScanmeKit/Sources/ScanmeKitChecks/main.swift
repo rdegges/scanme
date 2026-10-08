@@ -999,4 +999,54 @@ do {
     c.eq(try await fake.listLeads(eventId: other.id).count, 1, "the call count is per event")
 } catch { c.ok(false, "FakeAPI vanishesAfter threw: \(error)") }
 
+// MARK: - FakeAPI extraction delay (the UI test seam for opening a lead mid-extraction)
+print("FakeAPI extraction delay")
+do {
+    func photoLead() -> LeadCreate {
+        var lead = LeadCreate(capturedAt: "2026-05-04T10:00:00-07:00", sourceType: "photo")
+        lead.imageObjectKey = "captures/badge.jpg"
+        return lead
+    }
+
+    // Default: no delay, so every existing UI test still sees extraction at once.
+    let instant = FakeAPI()
+    let instantEvent = try await instant.createEvent(EventCreate(name: "Instant", timezone: "UTC", startsAt: "2026-09-07"))
+    let instantLead = try await instant.ingestLead(eventId: instantEvent.id, lead: photoLead())
+    c.eq(try await instant.lead(instantLead.id).firstName, "Ada", "zero delay: extraction is visible right after ingest")
+
+    let fake = FakeAPI(extractionDelay: .milliseconds(500))
+    let event = try await fake.createEvent(EventCreate(name: "Delayed", timezone: "UTC", startsAt: "2026-09-07"))
+    let ingested = try await fake.ingestLead(eventId: event.id, lead: photoLead())
+    let early = try await fake.lead(ingested.id)
+    c.ok(early.firstName == nil, "before the delay: the lead has no extracted name")
+    c.eq(early.extractionState, "pending", "before the delay: the lead reads as pending")
+    c.eq(try await fake.extractionStatus(leadId: ingested.id).extractionState, "pending",
+         "before the delay: extraction status is pending")
+    c.ok(try await fake.listLeads(eventId: event.id).leads.first { $0.id == ingested.id }?.firstName == nil,
+         "before the delay: the list shows the lead unextracted too")
+
+    // The rep edits one field before extraction lands. The PATCH must not stop the extraction.
+    var patch = LeadPatch()
+    patch.company = .set("Northwind")
+    let patched = try await fake.patchLead(ingested.id, patch)
+    c.eq(patched.company, "Northwind", "a PATCH before landing applies the rep's field")
+    c.ok(patched.firstName == nil, "a PATCH before landing does not land extraction early")
+
+    try await Task.sleep(for: .milliseconds(800))
+    let landed = try await fake.lead(ingested.id)
+    c.eq(landed.firstName, "Ada", "after the delay: extraction lands even though the rep saved first")
+    c.eq(landed.email, "ada@analyticalengines.example", "after the delay: the extracted email lands")
+    c.eq(landed.company, "Northwind", "rep edits win over the late extraction")
+    c.eq(landed.extractionState, "done", "after the delay: the lead reads as done")
+    c.eq(try await fake.extractionStatus(leadId: ingested.id).extractionState, "done",
+         "after the delay: extraction status is done")
+
+    // Once extraction has landed, a PATCH ends the simulation: a field the rep clears stays clear.
+    var clear = LeadPatch()
+    clear.firstName = .set(nil)
+    _ = try await fake.patchLead(ingested.id, clear)
+    c.ok(try await fake.lead(ingested.id).firstName == nil,
+         "a clear saved after extraction landed is not refilled by the simulation")
+} catch { c.ok(false, "FakeAPI extraction delay threw: \(error)") }
+
 c.summary()
