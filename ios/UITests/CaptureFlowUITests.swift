@@ -322,7 +322,7 @@ final class CaptureFlowUITests: XCTestCase {
         var scrolls = 0
         while !answer.isHittable, scrolls < 6 { app.swipeUp(); scrolls += 1 }
         XCTAssertTrue(answer.waitForExistence(timeout: 5), "Required question missing in the review sheet.")
-        answer.tap()
+        answer.tapWhenHittable()
         answer.typeOnceFocused("Platform")
         app.buttons["lead.keyboardDone"].tap()
         app.buttons["lead.save"].tapWhenHittable()
