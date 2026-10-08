@@ -1,18 +1,18 @@
 import Foundation
 import ScanmeKit
 
-/// The lead screen's text fields, and the record values they were last seeded from. The screen
-/// can open before extraction lands, so a blank field is not a choice the rep made: Save writes
-/// only the fields the rep changed here, and values that reach the record while the screen is
-/// open fill the fields the rep has not changed (rep edits win).
+/// The lead screen's text fields, and the latest record value seen for each. The screen can open
+/// before extraction lands, so a blank field is not a choice the rep made: Save writes only the
+/// fields the rep changed here, and values that reach the record while the screen is open fill
+/// the fields the rep has not changed (rep edits win).
 struct LeadTextDraft {
-    private var seeded: [LeadField: String]
+    private var saved: [LeadField: String]
     private var text: [LeadField: String]
 
     /// `record` holds the record's current value for each field the screen edits.
     init(record: [LeadField: String?]) {
-        seeded = record.mapValues { $0 ?? "" }
-        text = seeded
+        saved = record.mapValues { $0 ?? "" }
+        text = saved
     }
 
     subscript(field: LeadField) -> String {
@@ -20,16 +20,17 @@ struct LeadTextDraft {
         set { text[field] = newValue }
     }
 
-    /// Typing a field back to its seeded value undoes the edit.
+    /// Typing a field back to the record's value undoes the edit.
     func isEdited(_ field: LeadField) -> Bool {
-        self[field] != (seeded[field] ?? "")
+        self[field] != (saved[field] ?? "")
     }
 
-    /// Take the record's current values into every field the rep has not edited.
+    /// Take the record's current values into every field the rep has not edited. An edited field
+    /// keeps the rep's text but still tracks the record, so clearing it later is a real clear.
     mutating func absorb(record: [LeadField: String?]) {
-        for (field, value) in record where !isEdited(field) {
-            seeded[field] = value ?? ""
-            text[field] = value ?? ""
+        for (field, value) in record {
+            if !isEdited(field) { text[field] = value ?? "" }
+            saved[field] = value ?? ""
         }
     }
 

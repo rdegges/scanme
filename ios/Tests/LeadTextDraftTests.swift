@@ -60,4 +60,15 @@ final class LeadTextDraftTests: XCTestCase {
         XCTAssertEqual(draft[.email], "")
         XCTAssertEqual(draft.edits[.email], .some(nil))
     }
+
+    func testClearingAFieldEditedBeforeExtractionLandedIsStillAClear() {
+        var draft = LeadTextDraft(record: blankRecord)
+        draft[.company] = "Northwind"
+        draft.absorb(record: extracted)  // lands while the rep has their own company typed in
+        XCTAssertEqual(draft[.company], "Northwind")
+        draft[.company] = ""
+        XCTAssertEqual(draft.edits[.company], .some(nil), "the record now has a company, so an empty field clears it")
+        draft.absorb(record: extracted)
+        XCTAssertEqual(draft[.company], "", "a later refresh does not refill a field the rep cleared")
+    }
 }
