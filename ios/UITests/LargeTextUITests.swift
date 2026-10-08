@@ -18,7 +18,7 @@ final class LargeTextUITests: XCTestCase {
         name.typeOnceFocused("Accessibility Expo")
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts["Accessibility Expo"].waitForExistence(timeout: 5))
-        app.staticTexts["Accessibility Expo"].tap()
+        app.staticTexts["Accessibility Expo"].tapWhenHittable()
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
         shot(app, "large-text-event-detail")
         app.buttons["event.capture"].tap()

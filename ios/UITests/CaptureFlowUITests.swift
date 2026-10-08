@@ -61,7 +61,7 @@ final class CaptureFlowUITests: XCTestCase {
         // 2. The new event appears in the list; open it.
         let eventRow = app.staticTexts[eventName]
         XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear in the list.")
-        eventRow.tap()
+        eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail (after tapping the event row)")
 
         // 3. Open the capture form.
@@ -137,7 +137,7 @@ final class CaptureFlowUITests: XCTestCase {
 
         let eventRow = app.staticTexts[eventName]
         XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
-        eventRow.tap()
+        eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
         let scan = app.buttons["event.scan"]
@@ -191,7 +191,7 @@ final class CaptureFlowUITests: XCTestCase {
 
         let eventRow = app.staticTexts[eventName]
         XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
-        eventRow.tap()
+        eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
         let scan = app.buttons["event.scan"]
@@ -219,7 +219,7 @@ final class CaptureFlowUITests: XCTestCase {
 
         let createButton = app.buttons["events.empty.create"]
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
-        createButton.tap()
+        createButton.tapWhenHittable()
         let nameField = app.textFields["createEvent.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         nameField.tap()
@@ -227,7 +227,7 @@ final class CaptureFlowUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         let eventRow = app.staticTexts[eventName]
         XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
-        eventRow.tap()
+        eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
         app.buttons["event.scan"].tap()
@@ -272,7 +272,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        app.staticTexts[eventName].tap()
+        app.staticTexts[eventName].tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
         // Scan a badge -> FakeAPI fills the lead's fields (Ada Lovelace / Analytical Engines).
@@ -319,7 +319,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        app.staticTexts[eventName].tap()
+        app.staticTexts[eventName].tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
         let statsLink = app.buttons["event.stats"]

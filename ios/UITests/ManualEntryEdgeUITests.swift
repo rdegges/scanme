@@ -75,7 +75,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         launch()
         createEvent("Question Expo")
         addTextQuestion("Budget", toEvent: "Question Expo")
-        app.buttons["event.capture"].tap()
+        app.buttons["event.capture"].tapWhenHittable()
         let form = app.collectionViews.firstMatch
         let save = app.buttons["capture.save"]
         let first = app.textFields["capture.firstName"]
@@ -143,7 +143,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
     private func openCapture(event: String) {
         launch()
         createEvent(event)
-        app.buttons["event.capture"].tap()
+        app.buttons["event.capture"].tapWhenHittable()
         XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
     }
 
@@ -156,7 +156,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
-        app.staticTexts[title].tap()
+        app.staticTexts[title].tapWhenHittable()
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
     }
 

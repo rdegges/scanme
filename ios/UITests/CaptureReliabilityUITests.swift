@@ -24,7 +24,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Reliability Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
+        row.tapWhenHittable()
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
     }
 
@@ -43,7 +43,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         XCTAssertEqual(name.value as? String, "Ada")
         app.buttons["Cancel"].tap()
         app.buttons["capture.discard"].firstMatch.tap()
-        app.buttons["event.viewLeads"].tap()
+        app.buttons["event.viewLeads"].tapWhenHittable()
         XCTAssertFalse(app.staticTexts["Ada"].exists)
     }
 
@@ -176,7 +176,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         app.navigationBars["Custom fields"].buttons["Edit Event"].tap()
         XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
         app.navigationBars["Edit Event"].buttons["Cancel"].tap()
-        app.staticTexts["Event details"].tap()
+        app.staticTexts["Event details"].tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Product interest"].waitForExistence(timeout: 5))
         app.terminate()
 
@@ -184,7 +184,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         let row = app.staticTexts["Reliability Show"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
-        app.buttons["event.capture"].tap()
+        app.buttons["event.capture"].tapWhenHittable()
         let name = app.textFields["capture.firstName"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()

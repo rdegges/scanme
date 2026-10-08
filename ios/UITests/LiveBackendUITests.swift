@@ -35,13 +35,12 @@ final class LiveBackendUITests: XCTestCase {
         app.buttons["Save server URL"].tap()
         app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["signin.sso"].waitForExistence(timeout: 30))
-        app.buttons["signin.sso"].tap()
+        app.buttons["signin.sso"].tapWhenHittable()
+        // iOS asks before the app opens the sign-in page. Springboard owns that alert. It can
+        // appear late, and a tap while it still animates in is lost.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        if app.alerts.buttons["Continue"].waitForExistence(timeout: 2) {
-            app.alerts.buttons["Continue"].tap()
-        } else if springboard.alerts.buttons["Continue"].exists {
-            springboard.alerts.buttons["Continue"].tap()
-        }
+        springboard.alerts.buttons["Continue"].tapWhenHittable()
+        XCTAssertTrue(springboard.alerts.firstMatch.waitForNonExistence(timeout: 5), "The sign-in alert is still up")
         let login = app.webViews.textFields.firstMatch
         if login.waitForExistence(timeout: 15) {
             login.tap()
@@ -54,7 +53,7 @@ final class LiveBackendUITests: XCTestCase {
         }
         XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 40), "OIDC must return to the native app")
         let create = app.buttons["events.create"]
-        if create.exists { create.tap() } else { app.buttons["events.empty.create"].tap() }
+        if create.exists { create.tapWhenHittable() } else { app.buttons["events.empty.create"].tapWhenHittable() }
         let title = "Native QA " + String(UUID().uuidString.prefix(8))
         let name = app.textFields["createEvent.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
@@ -62,8 +61,8 @@ final class LiveBackendUITests: XCTestCase {
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 20))
-        app.staticTexts[title].tap()
-        app.buttons["event.capture"].tap()
+        app.staticTexts[title].tapWhenHittable()
+        app.buttons["event.capture"].tapWhenHittable()
         for (key, value) in [("firstName", "Native"), ("lastName", "Attendee"),
                              ("company", "Synthetic Team"), ("email", "native@example.com")] {
             let field = app.textFields["capture." + key]
@@ -78,6 +77,9 @@ final class LiveBackendUITests: XCTestCase {
             }
             field.tap()
             field.typeOnceFocused(value)
+            // With the keyboard up, the next row can be missing from the tree. Hide it first.
+            app.buttons["capture.keyboardDone"].tapWhenHittable()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         }
         app.buttons["capture.save"].tap()
         XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5))
@@ -86,9 +88,10 @@ final class LiveBackendUITests: XCTestCase {
         // The simulator's bundled sample still goes through REAL disk, HTTPS upload, queue,
         // Claude extraction, and polling. Only the unavailable physical camera is substituted.
         app.buttons["capture.shutter"].tap()
-        XCTAssertTrue(app.staticTexts["capture.count"].waitForExistence(timeout: 10))
+        // The count capsule ignores its children, so it is an Other element, not a StaticText.
+        XCTAssertTrue(app.descendants(matching: .any)["capture.count"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["capture.done"].tap()
-        app.buttons["event.viewLeads"].tap()
+        app.buttons["event.viewLeads"].tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Native Attendee"].waitForExistence(timeout: 15))
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Real backend — native captures"

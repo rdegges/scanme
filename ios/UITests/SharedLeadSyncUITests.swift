@@ -30,7 +30,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts[eventName]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
+        row.tapWhenHittable()
     }
 
     /// Create an event and open its lead list (the list pulls from the server on appear).

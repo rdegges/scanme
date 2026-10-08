@@ -50,7 +50,7 @@ final class NativeAppearanceUITests: XCTestCase {
         eventName.tap()
         eventName.typeOnceFocused("Native Design QA")
         app.buttons["createEvent.submit"].tap()
-        app.staticTexts["Native Design QA"].tap()
+        app.staticTexts["Native Design QA"].tapWhenHittable()
         XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5))
         shot(app, name + "-event")
         app.buttons["event.scan"].tap()

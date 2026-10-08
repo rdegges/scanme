@@ -30,7 +30,7 @@ final class EventPhotoUITests: XCTestCase {
         app.textFields["createEvent.name"].typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 5))
-        app.staticTexts[name].tap()
+        app.staticTexts[name].tapWhenHittable()
     }
 
     func testEventOptionalDatesAndMetadataPersistAndClear() {
@@ -52,7 +52,7 @@ final class EventPhotoUITests: XCTestCase {
         campaign.typeOnceFocused("FY27 Community")
         app.buttons["editEvent.save"].tap()
         XCTAssertTrue(app.buttons["event.edit"].waitForExistence(timeout: 5))
-        app.buttons["event.edit"].tap()
+        app.buttons["event.edit"].tapWhenHittable()
         XCTAssertTrue(app.datePickers["editEvent.end"].waitForExistence(timeout: 5))
         app.switches["editEvent.multiDay"].switches.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Single-day event"].exists)
@@ -62,7 +62,7 @@ final class EventPhotoUITests: XCTestCase {
         XCTAssertEqual(campaign.value as? String, "FY27 Community")
         shot("event-metadata")
         app.buttons["editEvent.save"].tap()
-        app.buttons["event.edit"].tap()
+        app.buttons["event.edit"].tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Single-day event"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.datePickers["editEvent.end"].exists)
     }
@@ -94,8 +94,8 @@ final class EventPhotoUITests: XCTestCase {
         shot("original-zoomed")
         app.buttons["lead.photo.done"].tap()
         XCTAssertTrue(open.waitForExistence(timeout: 5))
-        app.buttons["lead.close"].tap()
-        review.tap()
+        app.buttons["lead.close"].tapWhenHittable()
+        review.tapWhenHittable()
         reveal(open)
         XCTAssertTrue(open.isHittable, "reopening a synced lead must not discard the original")
     }

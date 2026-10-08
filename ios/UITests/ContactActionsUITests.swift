@@ -111,7 +111,7 @@ final class ContactActionsUITests: XCTestCase {
         name.typeOnceFocused("Contact Actions QA")
         app.buttons["createEvent.submit"].tap()
         XCTAssertTrue(app.staticTexts["Contact Actions QA"].waitForExistence(timeout: 5))
-        app.staticTexts["Contact Actions QA"].tap()
+        app.staticTexts["Contact Actions QA"].tapWhenHittable()
         let leads = app.buttons["event.viewLeads"]
         XCTAssertTrue(leads.waitForExistence(timeout: 5))
         reveal(leads)

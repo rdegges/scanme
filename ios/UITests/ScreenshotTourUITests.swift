@@ -32,7 +32,7 @@ final class ScreenshotTourUITests: XCTestCase {
         shot("01b-new-event")
         app.buttons["createEvent.submit"].tap()
 
-        app.staticTexts["KubeCon 2026"].tap()
+        app.staticTexts["KubeCon 2026"].tapWhenHittable()
         _ = app.navigationBars["KubeCon 2026"].waitForExistence(timeout: 5)
         shot("02-event-detail")
 
@@ -88,11 +88,11 @@ final class ScreenshotTourUITests: XCTestCase {
         XCTAssertTrue(app.buttons["lead.photo.done"].waitForExistence(timeout: 5))
         shot("08b-captured-photo")
         app.buttons["lead.photo.done"].tap()
-        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tapWhenHittable()
 
         // Back through the event to the events home, where the account menu lives.
-        app.navigationBars.buttons.firstMatch.tap()
-        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tapWhenHittable()
+        app.navigationBars.buttons.firstMatch.tapWhenHittable()
         let menu = app.buttons["events.accountMenu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         menu.tap()
