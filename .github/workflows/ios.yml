@@ -74,8 +74,8 @@ jobs:
       HOSTED_QUARANTINE: >-
         NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
         NativeAppearanceUITests/testReducedMotion
-    # Measured in run 37733449281: shard 1 job 30m37s, shard 2 job 32m9s, shard 3 job 28m33s. With
-    # 45 min, the slowest shard has 12m51s spare.
+    # Measured in green run 37736344577: shard 1 job 27m6s, shard 2 job 29m40s, shard 3 job 30m44s. With
+    # 45 min, the slowest shard (shard 3, where new classes land) has 14m16s spare.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,8 +161,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           set -o pipefail
-          read -ra S1 <<< "$SHARD1_CLASSES"
-          read -ra S2 <<< "$SHARD2_CLASSES"
+          read -rd '' -a S1 <<< "$SHARD1_CLASSES" || true
+          read -rd '' -a S2 <<< "$SHARD2_CLASSES" || true
           if [ "${#S1[@]}" -eq 0 ]; then echo "::error::SHARD1_CLASSES is empty"; exit 1; fi
           if [ "${#S2[@]}" -eq 0 ]; then echo "::error::SHARD2_CLASSES is empty"; exit 1; fi
           BOTH="$(comm -12 <(printf '%s\n' "${S1[@]}" | sort -u) <(printf '%s\n' "${S2[@]}" | sort -u))"
