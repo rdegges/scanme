@@ -43,37 +43,39 @@ jobs:
         run: swift run ScanmeKitChecks
 
   ui-tests:
-    name: Scanme XCUITest (shard ${{ matrix.shard }}/2)
+    name: Scanme XCUITest (shard ${{ matrix.shard }}/3)
     # Build with an Xcode 26-capable runner. The app deploys back to iOS 18, but testing an
     # installed iOS 26 simulator does not replace the minimum-version physical-device gate.
     runs-on: macos-26
-    # One runner took 44.4 min for the tests (snyk-internal run 37494812936), so the suite is
-    # split by test class. Shard 1 runs only the classes in SHARD1_CLASSES; shard 2 skips exactly
-    # those, so it also runs the unit tests and any new test class. A new class can never be
-    # silently left out of both shards.
+    # One runner took 44.4 min for the tests (snyk-internal run 37494812936), and two shards later
+    # hit the 45 min timeout (run 37729138908), so the suite is split by test class into three
+    # shards. Shards 1 and 2 run only the classes in SHARD1_CLASSES and SHARD2_CLASSES. Shard 3
+    # skips exactly those, so it also runs the unit tests and any new or renamed test class. A new
+    # class can never be silently left out of every shard.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - shard: 1
-            select: only-testing
-          - shard: 2
-            select: skip-testing
+        shard: [1, 2, 3]
     env:
-      # Measured in run 37641383034: shard 1 = 1525 s of UI tests, shard 2 = 1714 s of UI tests
-      # plus 8 s of unit tests. To rebalance, move class names into or out of this list.
+      # Per-class times from run 37729138908: shard 1 = 1239 s of UI tests, shard 2 = 1239 s of UI
+      # tests, shard 3 = 1093 s of UI tests plus 7 s of unit tests. Shard 3 gets the lightest load
+      # because new classes land there. To rebalance, move class names between these lists.
       SHARD1_CLASSES: >-
-        CaptureFlowUITests CaptureReliabilityUITests EventPhotoUITests EventsAdminUITests
-        ExportUITests LeaderboardUITests LocalDataUITests NativeAppearanceUITests
-        TapHelperUITests TypingHelperUITests
+        CaptureFlowUITests EventsAdminUITests LargeTextUITests LeadDetailUITests
+        LocalBackendUITests LocalDataUITests SharedLeadSyncUITests SignInUITests
+        StatsHourLabelUITests TeamUITests
+      SHARD2_CLASSES: >-
+        CaptureReliabilityUITests ContactActionsUITests ExportUITests LeadFiltersUITests
+        LeaderboardUITests LiveBackendUITests ManualEntryCompactHeightUITests
+        MidExtractionReviewUITests TypingHelperUITests
       # Settings-app-driven UI tests are unreliable on hosted runners:
-      # https://snyksec.atlassian.net/browse/AI-3961. Both shards skip these; they must pass in
+      # https://snyksec.atlassian.net/browse/AI-3961. All shards skip these; they must pass in
       # the local full-suite run before a release (docs/testing.md).
       HOSTED_QUARANTINE: >-
         NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
         NativeAppearanceUITests/testReducedMotion
-    # Measured in run 37641383034: shard 1 job 39m19s, shard 2 job 38m4s. With 45 min, the slower
-    # shard has 5m41s spare.
+    # Measured in green run 37736344577: shard 1 job 27m6s, shard 2 job 29m40s, shard 3 job 30m44s. With
+    # 45 min, the slowest shard (shard 3, where new classes land) has 14m16s spare.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,13 +158,25 @@ jobs:
       # hidden behind automatic retries. Re-run a failed job only after inspecting its result.
       - name: Run XCUITests
         env:
-          SELECT: ${{ matrix.select }}
+          SHARD: ${{ matrix.shard }}
         run: |
           set -o pipefail
+          read -rd '' -a S1 <<< "$SHARD1_CLASSES" || true
+          read -rd '' -a S2 <<< "$SHARD2_CLASSES" || true
+          if [ "${#S1[@]}" -eq 0 ]; then echo "::error::SHARD1_CLASSES is empty"; exit 1; fi
+          if [ "${#S2[@]}" -eq 0 ]; then echo "::error::SHARD2_CLASSES is empty"; exit 1; fi
+          BOTH="$(comm -12 <(printf '%s\n' "${S1[@]}" | sort -u) <(printf '%s\n' "${S2[@]}" | sort -u))"
+          if [ -n "$BOTH" ]; then
+            echo "::error::In both SHARD1_CLASSES and SHARD2_CLASSES: ${BOTH//$'\n'/ }"; exit 1
+          fi
           SELECTION=()
-          for class in $SHARD1_CLASSES; do SELECTION+=("-$SELECT:ScanmeUITests/$class"); done
-          if [ "${#SELECTION[@]}" -eq 0 ]; then echo "::error::SHARD1_CLASSES is empty"; exit 1; fi
-          echo "Shard ${{ matrix.shard }}: ${SELECTION[*]}"
+          case "$SHARD" in
+            1) for class in "${S1[@]}"; do SELECTION+=("-only-testing:ScanmeUITests/$class"); done ;;
+            2) for class in "${S2[@]}"; do SELECTION+=("-only-testing:ScanmeUITests/$class"); done ;;
+            3) for class in "${S1[@]}" "${S2[@]}"; do SELECTION+=("-skip-testing:ScanmeUITests/$class"); done ;;
+            *) echo "::error::Unknown shard: $SHARD"; exit 1 ;;
+          esac
+          echo "Shard $SHARD: ${SELECTION[*]}"
           QUARANTINE=()
           for test in $HOSTED_QUARANTINE; do QUARANTINE+=("-skip-testing:ScanmeUITests/$test"); done
           echo "Hosted quarantine (AI-3961): $HOSTED_QUARANTINE"
@@ -181,6 +195,16 @@ jobs:
             "${SELECTION[@]}" \
             "${QUARANTINE[@]}" \
             CODE_SIGNING_ALLOWED=NO
+          # A misspelled -only-testing name selects nothing, and xcodebuild can still pass.
+          if ! SUMMARY="$(xcrun xcresulttool get test-results summary \
+            --path "TestResults-${GITHUB_RUN_ATTEMPT}.xcresult")"; then
+            echo "::error::Cannot read the test summary from the result bundle"; exit 1
+          fi
+          TOTAL="$(jq -r '.totalTestCount // 0' <<< "$SUMMARY")"
+          echo "Shard $SHARD ran $TOTAL tests"
+          if ! [ "$TOTAL" -gt 0 ] 2>/dev/null; then
+            echo "::error::Shard $SHARD ran 0 tests; check the class names in the shard lists"; exit 1
+          fi
 
       # Upload the .xcresult only on failure so broken/flaky runs are diagnosable (logs,
       # screenshots, per-test timing) without bloating green-run storage.
