@@ -48,6 +48,32 @@ final class TapHelperUITests: XCTestCase {
         XCTAssertTrue(name.exists, "the create-event sheet closed after a failed tap")
     }
 
+    /// The path the helper exists for: the target is not there when the helper is called, and it
+    /// becomes hittable during the wait. "Copied" replaces the copy button's "Copy email" label for
+    /// the UITEST_COPY_CONFIRM_HOLD seconds, so the label is absent at the call and returns later.
+    /// A second copy shows "Copied" again, which proves the helper tapped once the label was back.
+    /// Then a caller's `timeout` is honored: a 1 s wait fails at 1 s, not at the 5 s default.
+    func testWaitsForTargetThenTapsAndHonorsTimeout() {
+        let copy = openCopyButton(hold: "4")
+        copy.tap()
+        let copied = copy.staticTexts["Copied"]
+        XCTAssertTrue(copied.waitForExistence(timeout: 5), "copy confirms")
+        let label = copy.staticTexts["Copy email"]
+        XCTAssertFalse(label.exists, "precondition: the label must be gone while Copied shows")
+
+        let started = Date()
+        label.tapWhenHittable(timeout: 15)
+        let waited = Date().timeIntervalSince(started)
+        XCTAssertGreaterThan(waited, 1, "the helper returned before the label could have come back")
+        XCTAssertTrue(copied.waitForExistence(timeout: 5), "the helper did not tap the label once it was back")
+
+        let timed = Date()
+        expectOnlyHelperFailure(containing: "did not become hittable within 1 s") {
+            app.buttons["no.such.button"].tapWhenHittable(timeout: 1)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(timed), 4.5, "a 1 s timeout waited as long as the 5 s default")
+    }
+
     // MARK: - Helpers
 
     /// Exactly one failure is expected, and it must carry the helper's message. Any other issue
@@ -74,6 +100,34 @@ final class TapHelperUITests: XCTestCase {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         app.launch()
+    }
+
+    /// Opens the seeded teammate lead Grace Hopper (email, no phone) and returns its copy button.
+    private func openCopyButton(hold: String) -> XCUIElement {
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST"] = "1"
+        app.launchEnvironment["UITEST_TEAMMATE"] = "present"
+        app.launchEnvironment["UITEST_COPY_CONFIRM_HOLD"] = hold
+        app.launch()
+        let create = app.buttons["events.empty.create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        create.tapWhenHittable()
+        let name = app.textFields["createEvent.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeOnceFocused("Tap Copy")
+        app.buttons["createEvent.submit"].tap()
+        XCTAssertTrue(app.staticTexts["Tap Copy"].waitForExistence(timeout: 5))
+        app.staticTexts["Tap Copy"].tapWhenHittable()
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+        app.buttons["event.viewLeads"].tapWhenHittable()
+        let grace = app.staticTexts["Grace Hopper"]
+        XCTAssertTrue(grace.waitForExistence(timeout: 10))
+        grace.tapWhenHittable()
+        let copy = app.buttons["lead.action.copy"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), "copy action")
+        XCTAssertTrue(copy.staticTexts["Copy email"].exists, "precondition: the button shows its title")
+        return copy
     }
 
     private func openCapture(event: String) {
