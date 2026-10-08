@@ -264,7 +264,7 @@ final class CaptureFlowUITests: XCTestCase {
 
         let createButton = app.buttons["events.empty.create"]
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
-        createButton.tap()
+        createButton.tapWhenHittable()
         let nameField = app.textFields["createEvent.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         nameField.tap()
@@ -272,16 +272,16 @@ final class CaptureFlowUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         let eventRow = app.staticTexts[eventName]
         XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
-        eventRow.tap()
+        eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
         // A required question, so Save needs an answer the rep types in the review sheet.
-        app.buttons["event.edit"].tap()
+        app.buttons["event.edit"].tapWhenHittable()
         for _ in 0..<8 {
             if app.buttons["editEvent.fields"].isHittable { break }
             app.swipeUp()
         }
-        app.buttons["editEvent.fields"].tap()
+        app.buttons["editEvent.fields"].tapWhenHittable()
         let label = app.textFields["fields.label"]
         XCTAssertTrue(label.waitForExistence(timeout: 5), "Custom fields screen did not appear.")
         label.tap()
@@ -292,20 +292,20 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertEqual(required.value as? String, "1", "the question is required before it is created")
         app.buttons["fields.add"].tap()
         XCTAssertTrue(app.staticTexts["Product interest"].waitForExistence(timeout: 5))
-        app.navigationBars["Custom fields"].buttons["Edit Event"].tap()
+        app.navigationBars["Custom fields"].buttons["Edit Event"].tapWhenHittable()
         XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
-        app.navigationBars["Edit Event"].buttons["Cancel"].tap()
+        app.navigationBars["Edit Event"].buttons["Cancel"].tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail after adding the question")
 
         // Scan, then open the chip at once, while the badge is still extracting.
-        app.buttons["event.scan"].tap()
+        app.buttons["event.scan"].tapWhenHittable()
         let shutter = app.buttons["capture.shutter"]
         XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
         wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
         shutter.tap()
         let chip = app.buttons["capture.recent.review"].firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 5), "Capture strip chip missing.")
-        chip.tap()
+        chip.tapWhenHittable()
         let firstName = app.textFields["lead.firstName"]
         XCTAssertTrue(firstName.waitForExistence(timeout: 5), "Review sheet did not open.")
         XCTAssertNotEqual(firstName.value as? String, "Ada", "The sheet must open before extraction lands.")
@@ -325,14 +325,14 @@ final class CaptureFlowUITests: XCTestCase {
         answer.tap()
         answer.typeOnceFocused("Platform")
         app.buttons["lead.keyboardDone"].tap()
-        app.buttons["lead.save"].tap()
+        app.buttons["lead.save"].tapWhenHittable()
         XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Save should close the review sheet.")
-        app.buttons["capture.done"].tap()
+        app.buttons["capture.done"].tapWhenHittable()
 
         // The phone keeps the extracted contact.
         let leadsLink = app.buttons["event.viewLeads"]
         XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing.")
-        leadsLink.tap()
+        leadsLink.tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 10),
                       "The saved lead lost its extracted name.")
         XCTAssertTrue(app.staticTexts["Sync status: Synced"].waitForExistence(timeout: 10), "The edit should sync.")
