@@ -16,7 +16,7 @@ final class CaptureFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchApp(offline: Bool = false, extraction: String? = nil) {
+    private func launchApp(offline: Bool = false, extraction: String? = nil, extractionDelay: Int? = nil) {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         if offline {
@@ -24,6 +24,9 @@ final class CaptureFlowUITests: XCTestCase {
         }
         if let extraction {
             app.launchEnvironment["UITEST_EXTRACTION"] = extraction
+        }
+        if let extractionDelay {
+            app.launchEnvironment["UITEST_EXTRACTION_DELAY"] = String(extractionDelay)
         }
         app.launch()
     }
@@ -249,6 +252,106 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: 5), "The row should carry the review marker.")
         XCTAssertFalse(app.staticTexts["Lead"].exists, "No unnamed placeholder row should remain.")
         attachScreenshot("needs-review-lead-list")
+    }
+
+    /// The rep opens a badge from the capture strip while it is still extracting, extraction lands
+    /// while the review sheet is open, and the rep answers the required question and saves. The
+    /// extracted contact must survive on the phone and on the server: Save may write only what the
+    /// rep changed, and the open form takes in the extracted values (rdegges/scanme#136).
+    func testSavingALeadOpenedMidExtractionKeepsTheExtractedContact() {
+        launchApp(extractionDelay: 8)
+        let eventName = "Mid Extraction"
+
+        let createButton = app.buttons["events.empty.create"]
+        XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
+        createButton.tapWhenHittable()
+        let nameField = app.textFields["createEvent.name"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        nameField.tap()
+        nameField.typeOnceFocused(eventName)
+        app.buttons["createEvent.submit"].tap()
+        let eventRow = app.staticTexts[eventName]
+        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
+        eventRow.tapWhenHittable()
+        expectScreen(app.navigationBars[eventName], "event detail")
+
+        // A required question, so Save needs an answer the rep types in the review sheet.
+        app.buttons["event.edit"].tapWhenHittable()
+        for _ in 0..<8 {
+            if app.buttons["editEvent.fields"].isHittable { break }
+            app.swipeUp()
+        }
+        app.buttons["editEvent.fields"].tapWhenHittable()
+        let label = app.textFields["fields.label"]
+        XCTAssertTrue(label.waitForExistence(timeout: 5), "Custom fields screen did not appear.")
+        label.tap()
+        label.typeOnceFocused("Product interest\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let required = app.switches["fields.required"]
+        required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(required.value as? String, "1", "the question is required before it is created")
+        app.buttons["fields.add"].tap()
+        XCTAssertTrue(app.staticTexts["Product interest"].waitForExistence(timeout: 5))
+        app.navigationBars["Custom fields"].buttons["Edit Event"].tapWhenHittable()
+        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
+        app.navigationBars["Edit Event"].buttons["Cancel"].tapWhenHittable()
+        expectScreen(app.navigationBars[eventName], "event detail after adding the question")
+
+        // Scan, then open the chip at once, while the badge is still extracting.
+        app.buttons["event.scan"].tapWhenHittable()
+        let shutter = app.buttons["capture.shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
+        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
+        shutter.tap()
+        let chip = app.buttons["capture.recent.review"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5), "Capture strip chip missing.")
+        chip.tapWhenHittable()
+        let firstName = app.textFields["lead.firstName"]
+        XCTAssertTrue(firstName.waitForExistence(timeout: 5), "Review sheet did not open.")
+        XCTAssertNotEqual(firstName.value as? String, "Ada", "The sheet must open before extraction lands.")
+
+        // Extraction lands on the record while the sheet is open: the card offers the extracted email.
+        XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: 20),
+                      "The extraction should land while the review sheet is open.")
+        let filled = expectation(for: NSPredicate(format: "value == 'Ada'"), evaluatedWith: firstName)
+        let formTookExtraction = XCTWaiter().wait(for: [filled], timeout: 5)
+        attachScreenshot("mid-extraction-review-after-landing")
+
+        // Answer the required question, then save.
+        let answer = app.textFields["custom.product_interest"]
+        var scrolls = 0
+        while !answer.isHittable, scrolls < 6 { app.swipeUp(); scrolls += 1 }
+        XCTAssertTrue(answer.waitForExistence(timeout: 5), "Required question missing in the review sheet.")
+        answer.tapWhenHittable()
+        answer.typeOnceFocused("Platform")
+        app.buttons["lead.keyboardDone"].tap()
+        app.buttons["lead.save"].tapWhenHittable()
+        XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Save should close the review sheet.")
+        app.buttons["capture.done"].tapWhenHittable()
+
+        // The phone keeps the extracted contact.
+        let leadsLink = app.buttons["event.viewLeads"]
+        XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing.")
+        leadsLink.tapWhenHittable()
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 10),
+                      "The saved lead lost its extracted name.")
+        XCTAssertTrue(app.staticTexts["Sync status: Synced"].waitForExistence(timeout: 10), "The edit should sync.")
+
+        // The server keeps it too: a pull after the PATCH landed shows the server's copy.
+        pullToRefresh()
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 10),
+                      "The server's copy lost the extracted name.")
+        XCTAssertTrue(app.staticTexts["Analytical Engines"].exists, "The server's copy lost the extracted company.")
+        XCTAssertTrue(app.staticTexts["ada@analyticalengines.example"].exists,
+                      "The server's copy lost the extracted email.")
+        XCTAssertEqual(formTookExtraction, .completed,
+                       "The open review form should fill untouched fields when extraction lands.")
+    }
+
+    private func pullToRefresh() {
+        let list = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.tables.firstMatch
+        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        start.press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
     private func attachScreenshot(_ name: String) {

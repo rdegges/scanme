@@ -18,15 +18,8 @@ struct LeadDetailView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     // Draft copies — committed to the record only on Save.
-    @State private var firstName: String
+    @State private var draft: LeadTextDraft
     @State private var photoForReview: CapturePhotoSelection?
-    @State private var lastName: String
-    @State private var company: String
-    @State private var jobTitle: String
-    @State private var email: String
-    @State private var phone: String
-    @State private var country: String
-    @State private var notes: String
     @State private var hotFlag: Bool
     @State private var customValues: [UUID: String]
     @State private var emailInvalid = false
@@ -43,14 +36,7 @@ struct LeadDetailView: View {
     init(lead: LeadRecord, presentedAsSheet: Bool = false) {
         self.lead = lead
         self.presentedAsSheet = presentedAsSheet
-        _firstName = State(initialValue: lead.firstName ?? "")
-        _lastName = State(initialValue: lead.lastName ?? "")
-        _company = State(initialValue: lead.company ?? "")
-        _jobTitle = State(initialValue: lead.jobTitle ?? "")
-        _email = State(initialValue: lead.email ?? "")
-        _phone = State(initialValue: lead.phoneRaw ?? "")
-        _country = State(initialValue: lead.country ?? "")
-        _notes = State(initialValue: lead.notes ?? "")
+        _draft = State(initialValue: LeadTextDraft(record: Self.text(of: lead)))
         _hotFlag = State(initialValue: lead.hotFlag)
         _customValues = State(initialValue: Dictionary(
             uniqueKeysWithValues: lead.customValues.map { ($0.fieldId, $0.value?.displayString ?? "") }
@@ -77,22 +63,22 @@ struct LeadDetailView: View {
             }
 
             Section("Lead") {
-                TextField("First name", text: $firstName, prompt: Text("Add first name")).textContentType(.givenName)
+                TextField("First name", text: $draft[.firstName], prompt: Text("Add first name")).textContentType(.givenName)
                     .focused($focusedField, equals: .firstName)
                     .submitLabel(.next).onSubmit { focusedField = .lastName }
                     .accessibilityIdentifier("lead.firstName")
                     .formFieldLabel("First name")
-                TextField("Last name", text: $lastName, prompt: Text("Add last name")).textContentType(.familyName)
+                TextField("Last name", text: $draft[.lastName], prompt: Text("Add last name")).textContentType(.familyName)
                     .focused($focusedField, equals: .lastName)
                     .submitLabel(.next).onSubmit { focusedField = .company }
                     .accessibilityIdentifier("lead.lastName")
                     .formFieldLabel("Last name")
-                TextField("Company", text: $company, prompt: Text("Add company")).textContentType(.organizationName)
+                TextField("Company", text: $draft[.company], prompt: Text("Add company")).textContentType(.organizationName)
                     .focused($focusedField, equals: .company)
                     .submitLabel(.next).onSubmit { focusedField = .jobTitle }
                     .accessibilityIdentifier("lead.company")
                     .formFieldLabel("Company")
-                TextField("Job title", text: $jobTitle, prompt: Text("Add job title")).textContentType(.jobTitle)
+                TextField("Job title", text: $draft[.jobTitle], prompt: Text("Add job title")).textContentType(.jobTitle)
                     .focused($focusedField, equals: .jobTitle)
                     .submitLabel(.next).onSubmit { focusedField = .email }
                     .accessibilityIdentifier("lead.jobTitle")
@@ -100,7 +86,7 @@ struct LeadDetailView: View {
             }
 
             Section("Contact") {
-                TextField("Email", text: $email, prompt: Text("Add email address"))
+                TextField("Email", text: $draft[.email], prompt: Text("Add email address"))
                     .textContentType(.emailAddress)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
@@ -114,12 +100,12 @@ struct LeadDetailView: View {
                         .font(Theme.Typography.caption)
                         .foregroundStyle(Theme.Palette.error)
                 }
-                TextField("Phone", text: $phone, prompt: Text("Add phone number")).keyboardType(.phonePad)
+                TextField("Phone", text: $draft[.phoneRaw], prompt: Text("Add phone number")).keyboardType(.phonePad)
                     .textContentType(.telephoneNumber)
                     .focused($focusedField, equals: .phone)
                     .accessibilityIdentifier("lead.phone")
                     .formFieldLabel("Phone")
-                CountryField(label: "Country", value: $country).accessibilityIdentifier("lead.country")
+                CountryField(label: "Country", value: $draft[.country]).accessibilityIdentifier("lead.country")
             }
 
             if !customFields.isEmpty {
@@ -138,7 +124,7 @@ struct LeadDetailView: View {
             }
 
             Section("Notes") {
-                TextField("What did you talk about? What's the next step?", text: $notes, axis: .vertical).lineLimit(3...6)
+                TextField("What did you talk about? What's the next step?", text: $draft[.notes], axis: .vertical).lineLimit(3...6)
                     .focused($focusedField, equals: .notes)
                     .accessibilityLabel("Notes")
                     .accessibilityIdentifier("lead.notes")
@@ -178,24 +164,21 @@ struct LeadDetailView: View {
             // observable question model in the destination's identity.
             guard !didLoad else { return }
             didLoad = true
-            // Pull the latest server state (e.g. Claude-extracted fields) and fill any empty
-            // drafts, so the review screen shows extracted data even if the background poll
-            // hasn't merged it yet. Only fills blanks — never clobbers what the rep typed.
+            // Pull the latest server state (e.g. Claude-extracted fields) so the review screen shows
+            // extracted data even if the background poll hasn't merged it yet. The onChange below
+            // takes it into the form.
             await sync.refreshFromServer(lead)
-            if firstName.isEmpty { firstName = lead.firstName ?? "" }
-            if lastName.isEmpty { lastName = lead.lastName ?? "" }
-            if company.isEmpty { company = lead.company ?? "" }
-            if jobTitle.isEmpty { jobTitle = lead.jobTitle ?? "" }
-            if email.isEmpty { email = lead.email ?? "" }
-            if phone.isEmpty { phone = lead.phoneRaw ?? "" }
-            if country.isEmpty { country = lead.country ?? "" }
-            if notes.isEmpty { notes = lead.notes ?? "" }
             // The event's questions, so the rep can answer or correct them here too.
             let questions = EventQuestionsModel()
             await questions.load(eventID: lead.eventID, api: env.api)
             customFields = questions.fields
             questionsReady = questions.isReady
             fieldsUnavailable = !questions.isReady
+        }
+        // Extraction can land after the screen opens (refresh or the background poll): fill the
+        // fields the rep has not edited here. Rep edits win.
+        .onChange(of: Self.text(of: lead), initial: true) { _, record in
+            draft.absorb(record: record)
         }
         .toolbar {
             if hasChanges || presentedAsSheet {
@@ -295,20 +278,20 @@ struct LeadDetailView: View {
     }
 
     private var initials: String {
-        let parts = [firstName, lastName].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let parts = [draft[.firstName], draft[.lastName]].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let letters = parts.compactMap { $0.first }.prefix(2)
         if !letters.isEmpty { return String(letters).uppercased() }
-        return email.first.map { String($0).uppercased() } ?? "?"
+        return draft[.email].first.map { String($0).uppercased() } ?? "?"
     }
 
     private var roleLine: String {
-        [jobTitle, company].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " · ")
+        [draft[.jobTitle], draft[.company]].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private var displayName: String {
-        let name = [firstName, lastName].filter { !$0.isEmpty }.joined(separator: " ")
+        let name = [draft[.firstName], draft[.lastName]].filter { !$0.isEmpty }.joined(separator: " ")
         if !name.isEmpty { return name }
-        return email.isEmpty ? "Lead" : email
+        return draft[.email].isEmpty ? "Lead" : draft[.email]
     }
 
     private var canDelete: Bool {
@@ -326,13 +309,12 @@ struct LeadDetailView: View {
         func clean(_ value: String?) -> String {
             (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let draft = [firstName, lastName, company, jobTitle, email, phone, country, notes].map { clean($0) }
-        let saved = [lead.firstName, lead.lastName, lead.company, lead.jobTitle,
-                     lead.email, lead.phoneRaw, lead.country, lead.notes].map { clean($0) }
+        let edited = Self.textFields.map { clean(draft[$0.field]) }
+        let saved = Self.textFields.map { clean(lead[keyPath: $0.keyPath]) }
         let savedAnswers = Dictionary(uniqueKeysWithValues: lead.customValues.map {
             ($0.fieldId, $0.value?.displayString ?? "")
         }).filter { !$0.value.isEmpty }
-        return draft != saved || hotFlag != lead.hotFlag
+        return edited != saved || hotFlag != lead.hotFlag
             || customValues.filter { !$0.value.isEmpty } != savedAnswers
     }
 
@@ -357,34 +339,26 @@ struct LeadDetailView: View {
             saveError = "Answer the required event questions: " + missing.map(\.label).joined(separator: ", ") + "."
             return
         }
-        let trimmedEmail = email.trimmingCharacters(in: .whitespaces)
+        let trimmedEmail = draft[.email].trimmingCharacters(in: .whitespaces)
         if !trimmedEmail.isEmpty, !looksLikeEmail(trimmedEmail) {
             emailInvalid = true
             focusedField = .email
             return
         }
-        func clean(_ s: String) -> String? {
-            let t = s.trimmingCharacters(in: .whitespaces)
-            return t.isEmpty ? nil : t
-        }
+        let edits = draft.edits
         do {
             try CapturePersistence.update(lead, in: context) {
-                // Only the fields that changed are marked dirty, so the PATCH carries exactly them and a
-                // teammate's concurrent edits to other fields survive.
+                // Only the fields the rep changed are written and marked dirty, so the PATCH carries exactly
+                // them: a teammate's concurrent edits and a late extraction in other fields survive.
                 @MainActor
                 func set<T: Equatable>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
                     guard lead[keyPath: keyPath] != value else { return }
                     lead[keyPath: keyPath] = value
                     lead.markDirty(field)
                 }
-                set(.firstName, \.firstName, clean(firstName))
-                set(.lastName, \.lastName, clean(lastName))
-                set(.company, \.company, clean(company))
-                set(.jobTitle, \.jobTitle, clean(jobTitle))
-                set(.email, \.email, clean(trimmedEmail))
-                set(.phoneRaw, \.phoneRaw, clean(phone))
-                set(.country, \.country, clean(country))
-                set(.notes, \.notes, clean(notes))
+                for (field, keyPath) in Self.textFields {
+                    if let value = edits[field] { set(field, keyPath, value) }
+                }
                 set(.hotFlag, \.hotFlag, hotFlag)
                 set(.needsReview, \.needsReview, false)
                 // Event questions: an answer the rep did not touch keeps its stored value and type (a
@@ -412,6 +386,16 @@ struct LeadDetailView: View {
         Haptics.capture()
         dismiss()
         Task { await sync.syncEdit(lead) }
+    }
+
+    /// The record's text fields the form edits, in form order.
+    private static let textFields: [(field: LeadField, keyPath: ReferenceWritableKeyPath<LeadRecord, String?>)] = [
+        (.firstName, \.firstName), (.lastName, \.lastName), (.company, \.company), (.jobTitle, \.jobTitle),
+        (.email, \.email), (.phoneRaw, \.phoneRaw), (.country, \.country), (.notes, \.notes),
+    ]
+
+    private static func text(of lead: LeadRecord) -> [LeadField: String?] {
+        Dictionary(uniqueKeysWithValues: textFields.map { ($0.field, lead[keyPath: $0.keyPath]) })
     }
 
     private func deleteLead() async {
