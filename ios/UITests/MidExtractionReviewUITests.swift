@@ -53,7 +53,7 @@ final class MidExtractionReviewUITests: XCTestCase {
 
         app.buttons["lead.save"].tap()
         XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Save should close the review sheet.")
-        tapWhenHittable(app.buttons["capture.done"])
+        app.buttons["capture.done"].tapWhenHittable()
         openLeads()
         expectSavedLead(company: "Northwind", "after Save")
         XCTAssertTrue(app.staticTexts["Sync status: Synced"].waitForExistence(timeout: 10), "The edit should sync.")
@@ -72,7 +72,7 @@ final class MidExtractionReviewUITests: XCTestCase {
         XCTAssertNotEqual(firstName.value as? String, "Ada", "Save must happen before extraction lands.")
         app.buttons["lead.save"].tap()
         XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Save should close the review sheet.")
-        tapWhenHittable(app.buttons["capture.done"])
+        app.buttons["capture.done"].tapWhenHittable()
         openLeads()
 
         // Extraction lands about 15 s after ingest; poll with pulls until the server's copy shows it.
@@ -94,7 +94,7 @@ final class MidExtractionReviewUITests: XCTestCase {
 
         let createButton = app.buttons["events.empty.create"]
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
-        tapWhenHittable(createButton)
+        createButton.tapWhenHittable()
         let nameField = app.textFields["createEvent.name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
         nameField.tap()
@@ -102,13 +102,13 @@ final class MidExtractionReviewUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         let eventRow = app.staticTexts[eventName]
         XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
-        tapWhenHittable(eventRow)  // the create sheet may still cover the row on a slow runner
+        eventRow.tapWhenHittable()  // the create sheet may still cover the row on a slow runner
         XCTAssertTrue(app.navigationBars[eventName].waitForExistence(timeout: 5), "Event detail did not appear.")
 
         app.buttons["event.scan"].tap()
         let shutter = app.buttons["capture.shutter"]
         XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
-        tapWhenHittable(shutter)
+        shutter.tapWhenHittable()
         let chip = app.buttons["capture.recent.review"].firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 5), "Capture strip chip missing.")
         chip.tap()
@@ -125,17 +125,10 @@ final class MidExtractionReviewUITests: XCTestCase {
                        "The extraction should land in the open form's untouched fields.")
     }
 
-    /// Main has `XCUIElement.tapWhenHittable()` (AI-3964); this branch predates it. Switch to it on rebase.
-    private func tapWhenHittable(_ element: XCUIElement) {
-        let hittable = expectation(for: NSPredicate(format: "exists == true AND isHittable == true"), evaluatedWith: element)
-        wait(for: [hittable], timeout: 5)
-        element.tap()
-    }
-
     private func openLeads() {
         let leadsLink = app.buttons["event.viewLeads"]
         XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing.")
-        tapWhenHittable(leadsLink)
+        leadsLink.tapWhenHittable()
     }
 
     private func expectSavedLead(company: String, _ when: String) {
