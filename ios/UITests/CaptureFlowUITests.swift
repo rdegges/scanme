@@ -99,6 +99,8 @@ final class CaptureFlowUITests: XCTestCase {
             XCTAssertLessThan(field.frame.maxY, saveBar.frame.minY, "capture.\(key) is still under the Save bar.")
             field.tapWhenHittable()
             field.typeOnceFocused(value)
+            // Focus alone does not prove the whole value landed in this field.
+            XCTAssertEqual(field.value as? String, value, "capture.\(key) did not keep the typed text.")
         }
 
         // Hide the keyboard before scrolling: a whole-screen swipe can otherwise land on
@@ -127,6 +129,10 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(
             app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 5),
             "Captured lead did not appear in the lead list."
+        )
+        XCTAssertTrue(
+            app.staticTexts["Analytical Engines"].waitForExistence(timeout: 5),
+            "Captured lead's company did not appear in the lead list."
         )
         XCTAssertTrue(
             app.images["Hot lead"].waitForExistence(timeout: 5),
