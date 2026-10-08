@@ -61,8 +61,10 @@ final class MidExtractionReviewUITests: XCTestCase {
         expectSavedLead(company: "Northwind", "in the server's copy")
     }
 
-    /// The rep saves while extraction is still running. The PATCH carries only the rep's company,
-    /// so the extraction that lands afterwards still fills the rest, on the server and the phone.
+    /// Guards the FakeAPI and sync path, not the LeadDetailView draft fix: a PATCH sent before
+    /// extraction lands must not cancel that extraction. The rep saves a company while extraction
+    /// is still running; the extraction lands afterwards and fills the rest, and a pull brings it
+    /// to the phone with the rep's company kept.
     func testSavingBeforeExtractionLandsStillGetsTheExtractedContact() {
         let firstName = openReviewSheetMidExtraction(delaySeconds: 15, eventName: "Save Before Landing")
         let company = app.textFields["lead.company"]
