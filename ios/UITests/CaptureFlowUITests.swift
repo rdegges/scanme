@@ -78,10 +78,28 @@ final class CaptureFlowUITests: XCTestCase {
         // recycles the Form's cells and makes typing flaky in XCUITest, and email is not asserted
         // below. Email/normalization stay covered by the ScanmeKit unit checks + backend pytest.
         type(into: "capture.firstName", "Ada")
-        // Exercise the form's Next-key focus chain. A field's accessibility frame can extend
-        // behind the sticky Save bar, so do not tap an occluded row using its stale coordinates.
-        app.textFields["capture.lastName"].typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Lovelace")
-        app.textFields["capture.company"].typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Analytical Engines")
+        // Tap each field instead of using the keyboard's Next key. On hosted runners the Next key
+        // often did not become hittable, or did not move focus (AI-3969). ManualEntryEdgeUITests
+        // and ManualEntryLayoutUITests still cover the Next-key focus chain.
+        // A field's accessibility frame can extend behind the sticky Save bar, so do not tap an
+        // occluded row using its stale coordinates. Hide the keyboard first (with it up, the next
+        // row can be missing from the tree), then scroll until the field is clear of Save.
+        let saveBar = app.buttons["capture.save"]
+        for (key, value) in [("lastName", "Lovelace"), ("company", "Analytical Engines")] {
+            app.buttons["capture.keyboardDone"].tapWhenHittable()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Keyboard did not hide before \(key).")
+            let field = app.textFields["capture." + key]
+            XCTAssertTrue(field.waitForExistence(timeout: 5), "Text field capture.\(key) not found.")
+            var scrolls = 0
+            while field.frame.maxY >= saveBar.frame.minY - 8, scrolls < 4 {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.43))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.28)))
+                scrolls += 1
+            }
+            XCTAssertLessThan(field.frame.maxY, saveBar.frame.minY, "capture.\(key) is still under the Save bar.")
+            field.tapWhenHittable()
+            field.typeOnceFocused(value)
+        }
 
         // Hide the keyboard before scrolling: a whole-screen swipe can otherwise land on
         // the keyboard instead of the form. Then flag the lead in the follow-up section.
