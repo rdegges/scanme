@@ -1,12 +1,16 @@
-"""Production boot checks. Called from the API lifespan only.
+"""Boot checks. The API lifespan runs `check_production_runtime`; the worker's arq
+`on_startup` runs `check_worker_runtime`.
 
 The worker, Alembic env, and seed script import `settings` too; a check that ran at import
 would crash-loop them for a misconfiguration only the API can act on. Here a failing check
 refuses to start the API, the platform's health check never turns green, and the deploy is
-rolled back before it serves a request.
+rolled back before it serves a request. The worker check covers only the integrations both
+processes use (`integration_violations`): Render gives the worker no JWT secret and no sign-in
+settings, so the API's checks would refuse every hosted worker.
 
-What green proves: the values below are set to non-default, non-development values.
-It does not prove that S3, Anthropic, or the identity provider work.
+What green proves: the values below are set to non-default, non-development values, and no
+hosted process runs the Marketo stub or a Marketo client that does not exist yet.
+It does not prove that S3, Anthropic, Marketo, or the identity provider work.
 """
 
 from __future__ import annotations
@@ -40,15 +44,38 @@ def production_violations(s: Settings) -> list[str]:
     return problems
 
 
+def is_hosted(s: Settings) -> bool:
+    """A hosted deployment that forgot ENVIRONMENT must not quietly use local defaults: Render
+    sets RENDER on every service."""
+    return s.is_production or s.environment == "staging" or bool(os.environ.get("RENDER"))
+
+
+def integration_violations(s: Settings) -> list[str]:
+    """Checks for integrations the API and the worker share (spec MKT-1)."""
+    problems: list[str] = []
+    if s.marketo_provider == "live":
+        problems.append("MARKETO_PROVIDER=live: live client not yet available")
+    elif s.marketo_provider == "stub" and is_hosted(s):
+        problems.append("MARKETO_PROVIDER=stub is for tests and local development; use disabled")
+    return problems
+
+
 def check_production_runtime(s: Settings) -> None:
     """Raise if this process must not serve production traffic with its current settings."""
-    # A hosted deployment that forgot ENVIRONMENT must not quietly use local defaults.
     from app.core.web_sessions import configuration_problems
 
-    problems = configuration_problems(s)
-    if s.is_production or s.environment == "staging" or os.environ.get("RENDER"):
+    problems = configuration_problems(s) + integration_violations(s)
+    if is_hosted(s):
         problems += production_violations(s)
         if s.admin_portal_enabled and not s.admin_base_url.startswith("https://"):
             problems.append("hosted ADMIN_BASE_URL must use HTTPS")
     if problems:
         raise RuntimeError("refusing to start in production:\n  - " + "\n  - ".join(problems))
+
+
+def check_worker_runtime(s: Settings) -> None:
+    """Raise if the worker must not start: the integration checks only, never the JWT or portal
+    checks (the worker mints no tokens and serves no pages)."""
+    problems = integration_violations(s)
+    if problems:
+        raise RuntimeError("refusing to start the worker:\n  - " + "\n  - ".join(problems))
