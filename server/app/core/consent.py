@@ -44,6 +44,8 @@ from app.models import (
 
 ADMINS = ("admin", "owner")
 SCREEN_METHODS = frozenset({"attendee_screen", "attendee_screen_later"})
+# The API's `origin` -> the stored method (spec CON-3). Origin is data, never the transport.
+ORIGIN_METHODS = {"capture_screen": "attendee_screen", "later_screen": "attendee_screen_later"}
 DECLINE_METHODS = frozenset({"admin_declined", "duplicate_capture_declined"})
 DECISIONS = ("pending", "granted", "declined")
 # Every value `processing_holds` can return besides None (None = processable).
@@ -55,6 +57,7 @@ HOLDS = (
     "consent_declined_group",  # another lead with the same email in the event declined
 )
 EVIDENCE_INCOMPLETE = "consent_evidence_incomplete"
+PRIOR_DECLINE = "prior_decline"
 
 NOTICE_LIMITS = {
     "title": 120,
@@ -176,12 +179,13 @@ async def retire_notice(
     db: AsyncSession, *, actor: CurrentUser, request_id: str, notice_id: uuid.UUID
 ) -> ConsentNotice:
     """Retire a notice; it still resolves for the leads and exports that name it. Retiring a
-    retired notice changes nothing."""
+    retired notice changes nothing. The last active notice of an attendee consent event cannot
+    be retired: that event would have nothing to show."""
     notice = (
         await db.execute(
             select(ConsentNotice)
             .where(ConsentNotice.id == notice_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
@@ -189,6 +193,36 @@ async def retire_notice(
         raise NoticeNotFound()
     if notice.retired_at is not None:
         return notice
+    # Holding the notice, lock every event that uses it (notice before event, as in
+    # set_event_consent), then count with a fresh read, so neither a concurrent assignment nor
+    # a second retirement can leave an attendee consent event without an active notice.
+    events = (
+        await db.execute(
+            select(Event)
+            .where(
+                Event.id.in_(
+                    select(EventConsentNotice.event_id).where(
+                        EventConsentNotice.notice_id == notice.id
+                    )
+                )
+            )
+            .order_by(Event.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalars().all()
+    for event in events:
+        if event.consent_mode != "attendee_opt_in":
+            continue
+        others = [
+            n for n in await event_notices(db, event.id)
+            if n.id != notice.id and n.retired_at is None
+        ]
+        if not others:
+            raise ConsentInvalid(
+                "This notice is the last active notice of an attendee consent event. "
+                "Assign another notice to that event first."
+            )
     notice.retired_at = now()
     await db.flush()
     await activity.record(
@@ -217,38 +251,55 @@ async def event_notices(db: AsyncSession, event_id: uuid.UUID) -> list[ConsentNo
 # --- event settings (CON-2) ----------------------------------------------------------------- #
 
 
+async def _notice_states(
+    db: AsyncSession, ids: Sequence[uuid.UUID], *, lock: bool
+) -> dict[uuid.UUID, datetime | None]:
+    """{notice id: retired_at} for the ids that exist, row-locked in id order when `lock`."""
+    q = select(ConsentNotice.id, ConsentNotice.retired_at).where(ConsentNotice.id.in_(ids))
+    if lock:
+        # FOR NO KEY UPDATE still serializes notice lockers, but it does not block the FK KEY
+        # SHARE lock a lead insert takes on its notice, so a batch flush cannot deadlock here.
+        q = q.order_by(ConsentNotice.id).with_for_update(key_share=True)
+    return dict((await db.execute(q)).all())
+
+
 async def set_event_consent(
     db: AsyncSession,
     *,
     actor: CurrentUser,
     request_id: str,
     event_id: uuid.UUID,
-    mode: str,
-    notice_ids: Sequence[uuid.UUID],
+    mode: str | None,
+    notice_ids: Sequence[uuid.UUID] | None,
     expected_revision: int | None = None,
 ) -> Event:
     """Set an event's consent mode and its ordered notices. Never touches a lead's evidence.
+    None keeps the current mode or notice list.
 
-    Raises events.EventNotFound / events.EventChanged like every event configuration write."""
-    if mode not in CONSENT_MODES:
+    Lock order is the chosen notices, then the event, as in retire_notice, so the two never
+    deadlock and a retirement and an assignment of one notice serialize. Raises
+    events.EventNotFound / events.EventChanged like every event configuration write."""
+    if mode is not None and mode not in CONSENT_MODES:
         raise ConsentInvalid("Choose a consent mode.")
-    ordered = list(dict.fromkeys(notice_ids))
+    ordered = list(dict.fromkeys(notice_ids)) if notice_ids is not None else None
+    found = await _notice_states(db, ordered, lock=True) if ordered else {}
     event = await event_ops.lock_event(db, event_id, expected_revision=expected_revision)
-    if ordered:
-        found = dict(
-            (
-                await db.execute(
-                    select(ConsentNotice.id, ConsentNotice.retired_at).where(
-                        ConsentNotice.id.in_(ordered)
-                    )
-                )
-            ).all()
-        )
+    current = [n.id for n in await event_notices(db, event.id)]
+    if mode is None:
+        mode = event.consent_mode
+    if ordered is None:
+        # Keeping the list takes no notice lock. A retirement running now holds its notice and
+        # waits for this event, then counts the event's active notices again.
+        ordered = current
+        found = await _notice_states(db, ordered, lock=False) if ordered else {}
+    elif ordered:
         if set(ordered) - set(found):
             raise ConsentInvalid("A selected notice does not exist.")
-        if any(found[nid] is not None for nid in ordered):
+        # Keeping a notice that was retired while assigned is not assigning it.
+        if any(found[nid] is not None for nid in ordered if nid not in current):
             raise ConsentInvalid("A retired notice cannot be assigned to an event.")
-    current = [n.id for n in await event_notices(db, event.id)]
+    if mode == "attendee_opt_in" and all(found[nid] is not None for nid in ordered):
+        raise ConsentInvalid("An attendee consent event needs at least one active notice.")
     changed = []
     if event.consent_mode != mode:
         changed.append("consent_mode")
@@ -316,14 +367,13 @@ async def record_decision(
         raise ValueError(f"record_decision does not write method {method!r}")
     if method in DECLINE_METHODS and decision != "declined":
         raise ValueError(f"{method} records declines only")
+    if method == "admin_declined" and actor.role not in ADMINS:
+        raise ValueError("admin_declined is recorded by an admin only")
     lead = await lead_ops.lock_lead(db, lead_id)
     notice = await db.get(ConsentNotice, notice_id) if notice_id is not None else None
-    complete = notice is not None and decided_at is not None
     warnings: tuple[str, ...] = ()
-    if method in SCREEN_METHODS and decision in ("granted", "declined") and not complete:
-        warnings = (EVIDENCE_INCOMPLETE,)
-        if decision == "granted":
-            decision = "pending"
+    if method in SCREEN_METHODS:
+        decision, warnings = _screen_outcome(decision, notice, decided_at)
     _, current = effective(lead.consent_method, lead.consent_decision)
     if current == "declined":
         if decision == "declined":
@@ -353,6 +403,43 @@ async def record_decision(
             request_id=request_id,
         )
     return Decision(lead, True, warnings)
+
+
+def _screen_outcome(
+    decision: str, notice: ConsentNotice | None, decided_at: datetime | None
+) -> tuple[str, tuple[str, ...]]:
+    """The CON-3 evidence invariants for an attendee-screen decision: a grant needs an existing
+    notice and a decision time or it is stored as pending; a decline is always stored. Either
+    one with incomplete evidence carries the warning."""
+    if decision in ("granted", "declined") and (notice is None or decided_at is None):
+        return ("pending" if decision == "granted" else decision), (EVIDENCE_INCOMPLETE,)
+    return decision, ()
+
+
+async def ingest_evidence(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    decision: str,
+    origin: str,
+    notice_id: uuid.UUID | None,
+    decided_at: datetime | None,
+) -> dict:
+    """Lead column values for a decision that arrives with the capture (spec CON-3): the same
+    invariants as `record_decision`, for a row that does not exist yet. Any existing notice is
+    accepted, retired or unassigned, because an offline phone may still show it."""
+    method = ORIGIN_METHODS[origin]
+    notice = await db.get(ConsentNotice, notice_id) if notice_id is not None else None
+    stored, _ = _screen_outcome(decision, notice, decided_at)
+    return {
+        "consent_decision": stored,
+        "consent_method": method,
+        "consent_notice_id": notice.id if notice is not None else None,
+        "consent_timestamp": decided_at,
+        "consent_decided_by": actor.id,
+        "consent_recorded_at": now(),
+        "consent_basis": "consent" if stored == "granted" else "none",
+    }
 
 
 async def apply_duplicate_submission(
@@ -491,3 +578,60 @@ async def processing_holds(db: AsyncSession, leads: Sequence[Lead]) -> dict[uuid
 
 async def processing_hold(db: AsyncSession, lead: Lead) -> str | None:
     return (await processing_holds(db, [lead]))[lead.id]
+
+
+# --- warnings (CON-6) ----------------------------------------------------------------------- #
+
+
+def evidence_incomplete(lead: Lead) -> bool:
+    """A screen decision stored without an existing notice or a decision time. This is what a
+    grant with incomplete evidence becomes (pending) and how an incomplete decline is kept."""
+    return (
+        lead.consent_method in SCREEN_METHODS
+        and lead.consent_decision in DECISIONS
+        and (lead.consent_notice_id is None or lead.consent_timestamp is None)
+    )
+
+
+async def lead_warnings(
+    db: AsyncSession, leads: Sequence[Lead]
+) -> dict[uuid.UUID, list[tuple[str, datetime]]]:
+    """{lead id: [(warning code, as_of)]} for a batch, from one query.
+
+    `prior_decline` comes from the retained declined leads with the same email, in any event,
+    other than the lead itself; `as_of` is the latest of their decisions. Deleting those leads
+    removes it: scanme keeps no suppression list. Postgres `lower()` folds both sides of the
+    match, the same engine `processing_holds` uses, so both agree on who shares an email."""
+    if not leads:
+        return {}
+    batch = (
+        select(
+            func.unnest(_uuid_array(lead.id for lead in leads)).label("lead_id"),
+            func.unnest(literal([lead.email for lead in leads], type_=ARRAY(Lead.email.type)))
+            .label("email"),
+        )
+    ).subquery()
+    rows = await db.execute(
+        select(
+            batch.c.lead_id,
+            func.max(func.coalesce(Lead.consent_recorded_at, Lead.updated_at)),
+        )
+        .select_from(batch)
+        .join(
+            Lead,
+            (Lead.consent_decision == "declined")
+            & (func.lower(Lead.email) == func.lower(batch.c.email))
+            & (Lead.id != batch.c.lead_id),
+        )
+        .group_by(batch.c.lead_id)
+    )
+    prior = dict(rows.all())
+    out: dict[uuid.UUID, list[tuple[str, datetime]]] = {}
+    for lead in leads:
+        found: list[tuple[str, datetime]] = []
+        if lead.id in prior:
+            found.append((PRIOR_DECLINE, prior[lead.id]))
+        if evidence_incomplete(lead):
+            found.append((EVIDENCE_INCOMPLETE, lead.consent_recorded_at or lead.updated_at))
+        out[lead.id] = found
+    return out

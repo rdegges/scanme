@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import idempotency, storage
+from app.core import consent, idempotency, storage
 from app.core import leads as corrections
 from app.core.capture_images import lock_image
 from app.core.extraction import review_reasons
@@ -145,8 +145,60 @@ async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
     return event
 
 
+async def _fold_duplicate(
+    db: AsyncSession, user: CurrentUser, request_id: str, primary: Lead, body: LeadCreate
+) -> dict:
+    """Business dedup returned an existing primary instead of storing this capture (spec CON-4
+    Duplicates): its decline lands on the primary, under the primary's refreshed lock; a grant
+    never upgrades it. A primary with this capture's own client_uuid is a replay, not a
+    duplicate, so nothing is folded into it.
+
+    Raises LeadNotFound when the primary was deleted, or no longer is this capture's primary
+    (its email or dedup state changed), while the fold waited for its lock."""
+    if primary.client_uuid != body.client_uuid:
+        submitted = body.consent
+        if submitted is not None and submitted.decision == "declined":
+            matched = (primary.event_id, primary.email, primary.dedup_state)
+            locked = await corrections.lock_lead(db, primary.id)  # refreshes `primary`
+            if (locked.event_id, locked.email, locked.dedup_state) != matched:
+                raise corrections.LeadNotFound()
+        result = await consent.apply_duplicate_submission(
+            db,
+            actor=user,
+            request_id=request_id,
+            primary_id=primary.id,
+            decision=submitted.decision if submitted is not None else None,
+            notice_id=submitted.notice_id if submitted is not None else None,
+            decided_at=submitted.decided_at if submitted is not None else None,
+        )
+        if result is not None:
+            primary = result.lead
+    return await _lead_out(db, primary)
+
+
+async def _refold(
+    db: AsyncSession,
+    event: Event,
+    user: CurrentUser,
+    body: LeadCreate,
+    request_id: str,
+    retried: bool,
+) -> tuple[int, dict, dict | None]:
+    """The primary a duplicate folds into was deleted while the fold waited for its lock. Run
+    the capture again once, so it becomes the new primary and keeps its own decision. A second
+    miss is the in-flight 409, which the phone retries with the same bytes."""
+    if retried:
+        raise HTTPException(status.HTTP_409_CONFLICT, "request already in flight")
+    return await _create_lead_with_dedup(db, event, user, body, request_id, retried=True)
+
+
 async def _create_lead_with_dedup(
-    db: AsyncSession, event: Event, user: CurrentUser, body: LeadCreate
+    db: AsyncSession,
+    event: Event,
+    user: CurrentUser,
+    body: LeadCreate,
+    request_id: str,
+    retried: bool = False,
 ) -> tuple[int, dict, dict | None]:
     email = str(body.email).lower() if body.email else None
     _validate_image_object_key(body.image_object_key, user)
@@ -179,7 +231,11 @@ async def _create_lead_with_dedup(
         ).scalar_one_or_none()
         if prim is not None:
             if not body.image_object_key:
-                return status.HTTP_200_OK, await _lead_out(db, prim), None
+                try:
+                    out = await _fold_duplicate(db, user, request_id, prim, body)
+                except corrections.LeadNotFound:
+                    return await _refold(db, event, user, body, request_id, retried)
+                return status.HTTP_200_OK, out, None
             # A reviewed/offline photo may already have an email at ingest. Keep the capture
             # and its original, like a duplicate discovered by OCR, rather than discarding it.
             duplicate_photo = True
@@ -238,6 +294,18 @@ async def _create_lead_with_dedup(
         "captured_at": body.captured_at,
         "synced_at": now(),
     }
+    if body.consent is not None:
+        # An attendee decision sent with the capture decides, whatever the toggle says.
+        values.update(
+            await consent.ingest_evidence(
+                db,
+                actor=user,
+                decision=body.consent.decision,
+                origin=body.consent.origin,
+                notice_id=body.consent.notice_id,
+                decided_at=body.consent.decided_at,
+            )
+        )
     # Insert-or-skip across BOTH unique constraints (client_uuid + the email-primary partial
     # index) in a single statement. No savepoint and no in-transaction exception recovery
     # (which is fragile under asyncpg — a failed flush poisons the outer transaction).
@@ -273,7 +341,11 @@ async def _create_lead_with_dedup(
                     select(Lead).where(Lead.client_uuid == body.client_uuid)
                 )).scalar_one()
         if new_id is None:
-            return status.HTTP_200_OK, await _lead_out(db, winner), None
+            try:
+                out = await _fold_duplicate(db, user, request_id, winner, body)
+            except corrections.LeadNotFound:
+                return await _refold(db, event, user, body, request_id, retried)
+            return status.HTTP_200_OK, out, None
 
     if image is not None:
         image.delete_after = None  # keep the original for as long as its lead exists
@@ -298,6 +370,9 @@ async def _create_lead_with_dedup(
         )
         db.add(job)
     await db.flush()
+    if values["consent_decision"] == "declined" and email:
+        # A new decline holds the rest of its same-event email group (spec CON-6).
+        await consent.mark_group_reevaluate(db, event.id, email)
     enqueue = (
         {
             "job_id": job.id,
@@ -312,17 +387,25 @@ async def _create_lead_with_dedup(
 
 
 async def ingest_lead(
-    db: AsyncSession, event: Event, user: CurrentUser, body: LeadCreate, idem_key: uuid.UUID
+    db: AsyncSession,
+    event: Event,
+    user: CurrentUser,
+    body: LeadCreate,
+    idem_key: uuid.UUID,
+    request_id: str,
 ) -> tuple[int, dict, dict | None]:
+    # A body without `consent` hashes exactly as it did before the field existed, so a capture
+    # claimed by an older build and retried after the deploy still matches its receipt.
+    payload = body.model_dump_json(exclude={"consent"} if body.consent is None else None)
     try:
-        claimed = await idempotency.claim(db, idem_key, body.model_dump_json())
+        claimed = await idempotency.claim(db, idem_key, payload)
     except idempotency.IdempotencyConflict as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
     if claimed.is_replay:
         # Replay: the first call already created + enqueued any job; don't re-enqueue.
         return claimed.replay_status, claimed.replay_body, None
 
-    status_code, out, enqueue = await _create_lead_with_dedup(db, event, user, body)
+    status_code, out, enqueue = await _create_lead_with_dedup(db, event, user, body, request_id)
     await idempotency.finish(db, claimed.receipt_id, status_code, out)
     return status_code, out, enqueue
 
@@ -335,6 +418,7 @@ async def ingest(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
 ):
     if not idempotency_key:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Idempotency-Key header required")
@@ -343,7 +427,7 @@ async def ingest(
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Idempotency-Key must be a UUID") from exc
     event = await _get_event(db, event_id)
-    status_code, out, enqueue = await ingest_lead(db, event, user, body, key)
+    status_code, out, enqueue = await ingest_lead(db, event, user, body, key, request_id)
     _enqueue_extraction(db, request, enqueue)
     return JSONResponse(status_code=status_code, content=out)
 
@@ -355,12 +439,15 @@ async def ingest_batch(
     request: Request,
     user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
 ):
     event = await _get_event(db, event_id)
     results = []
     for item in items:
         # client_uuid is the per-item idempotency key for an offline flush (§18).
-        status_code, out, enqueue = await ingest_lead(db, event, user, item, item.client_uuid)
+        status_code, out, enqueue = await ingest_lead(
+            db, event, user, item, item.client_uuid, request_id
+        )
         _enqueue_extraction(db, request, enqueue)
         results.append({"status": status_code, "lead": out})
     return {"results": results}
@@ -493,11 +580,38 @@ async def patch_lead(
 ):
     """Field-level correction (spec LEAD-1) through the operation the portal shares. An optional
     `expected_updated_at` (the `updated_at` last read) makes a stale save `409 lead_changed`
-    with the current value instead of a silent overwrite; phones omit it."""
+    with the current value instead of a silent overwrite; phones omit it.
+
+    `consent` records a later decision (spec CON-4) before the field changes. After a decline,
+    a grant or pending is `409 consent_declined` with the current lead, and nothing in the
+    request is applied: the decline is terminal, so the phone adopts the server state."""
     data = body.model_dump(exclude_unset=True)
     custom_values = data.pop("custom_values", None)
     expected = data.pop("expected_updated_at", None)
+    data.pop("consent", None)
     try:
+        if body.consent is not None:
+            # Check the precondition before the decision moves `updated_at`; the returned 409s
+            # below commit, so they must come before any write.
+            await corrections.lock_lead(db, lead_id, expected_updated_at=expected)
+            expected = None
+            try:
+                await consent.record_decision(
+                    db,
+                    actor=user,
+                    request_id=request_id,
+                    lead_id=lead_id,
+                    decision=body.consent.decision,
+                    method=consent.ORIGIN_METHODS[body.consent.origin],
+                    notice_id=body.consent.notice_id,
+                    decided_at=body.consent.decided_at,
+                )
+            except consent.ConsentDeclined as exc:
+                current = await lead_out(db, exc.lead)
+                return JSONResponse(
+                    {"detail": "consent_declined", "lead": current.model_dump(mode="json")},
+                    status_code=status.HTTP_409_CONFLICT,
+                )
         lead = await corrections.correct(
             db,
             actor=user,
