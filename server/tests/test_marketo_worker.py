@@ -27,7 +27,7 @@ from app.core.marketo import (
 from app.database import SessionLocal, engine
 from app.deps import CurrentUser
 from app.models import AdminActivity, Event, ExtractionJob, Lead, MarketoPerson, MarketoSync
-from app.worker import sweep_marketo_eligibility
+from app.worker import sweep_marketo_backstop, sweep_marketo_eligibility
 from tests.test_marketo_sync import (
     PROGRAM,
     STATUS,
@@ -412,6 +412,36 @@ async def test_a_decline_after_the_lease_and_before_the_lookup_discloses_nothing
     assert await _count(MarketoPerson) == 0  # the lease and its new person went with it
 
 
+async def test_a_lease_renewal_never_waits_between_the_last_check_and_a_call(
+    stub, monkeypatch
+):
+    owner = await _owner()
+    event_id, lead_id = await _queued(owner, stub.fingerprint)
+    real = marketo_sync._Run._resolve
+    holders = []
+
+    async def resolve_then_lock_the_person(self, pushes):
+        ready = await real(self, pushes)
+        holder = SessionLocal()
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM marketo_person FOR UPDATE"))
+
+        async def decline_then_unlock():
+            await asyncio.sleep(0.5)
+            await _decline(lead_id, event_id)
+            await holder.commit()
+            await holder.close()
+
+        holders.append(asyncio.create_task(decline_then_unlock()))
+        return ready
+
+    monkeypatch.setattr(marketo_sync._Run, "_resolve", resolve_then_lock_the_person)
+    await asyncio.wait_for(_run(stub), timeout=20)
+    await asyncio.gather(*holders)
+    assert "lookup" not in stub.calls  # the busy person sent the row back; nothing went out
+    assert (await _row(lead_id)).state in ("queued", "held")
+
+
 async def test_a_decline_during_the_send_is_recorded_truthfully(stub):
     owner = await _owner()
     event_id, lead_id = await _queued(owner, stub.fingerprint)
@@ -765,6 +795,11 @@ async def test_a_corrected_email_updates_by_id_and_the_other_lead_holds_an_email
     moved = await _person_of(first)
     assert moved.id == person.id and moved.email_lower == "new.address@example.com"
     assert stub.people[person.marketo_lead_id]["email"] == "new.address@example.com"
+    # The other lead still carries the old email: it holds now, not only after its next run,
+    # and the hourly backstop keeps it held.
+    assert await _state(second) == ("held", "marketo_email_conflict")
+    await sweep_marketo_backstop({})
+    assert await _state(second) == ("held", "marketo_email_conflict")
 
     await _edit(second, company="Other Event Co")
     await sweep_marketo_eligibility({})

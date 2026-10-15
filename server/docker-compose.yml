@@ -160,6 +160,9 @@ services:
         condition: service_healthy
       createbuckets:
         condition: service_completed_successfully
+      # The api runs the migrations; the worker's startup reads the Marketo tables.
+      api:
+        condition: service_healthy
 
   # `make test-web` only (profile: test): Chromium + Playwright against the same Postgres,
   # using the disposable scanme_test database like the backend suite. Screenshots land in
