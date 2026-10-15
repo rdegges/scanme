@@ -6,17 +6,18 @@ client call at all. Rows the worker would write are seeded with SQL, as in test_
 """
 
 import json
+import logging
 import uuid
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from app.config import settings
 from app.core import marketo_sync
 from app.core.marketo import MarketoError, StubMarketoClient, connection_fingerprint
 from app.database import SessionLocal, engine
 from app.deps import CurrentUser
-from app.models import AdminActivity, Event, MarketoConnection, MarketoPerson
+from app.models import AdminActivity, Event, MarketoConnection, MarketoPerson, MarketoSync
 from app.worker import sweep_marketo_backstop, sweep_marketo_eligibility
 from tests.test_marketo_sync import (
     PROGRAM,
@@ -279,13 +280,30 @@ async def test_check_needs_marketo_and_a_program_and_status(marketo_on, monkeypa
     assert client.calls == []
 
 
-# --- adoption (MKT-3) ------------------------------------------------------------------------ #
+# --- a connection change and adoption (MKT-3, MKT-5) ---------------------------------------- #
+
+
+async def _register():
+    async with SessionLocal() as db, db.begin():
+        return await marketo_sync.register_connection(db)
+
+
+async def _queued_rows() -> int:
+    async with SessionLocal() as db:
+        return (
+            await db.execute(
+                select(func.count()).select_from(MarketoSync).where(MarketoSync.state == "queued")
+            )
+        ).scalar_one()
 
 
 async def test_a_connection_change_holds_until_check_adopts_the_rows_unbound(
     marketo_on, monkeypatch
 ):
+    """MKT-5: a new connection disables the event and clears its Check. Check adopts the rows
+    but leaves them held; only an explicit Enable sends to the new instance."""
     actor = await _actor()
+    await _register()
     event_id = await _event(actor.id, marketo_on)
     synced = await _lead(event_id, actor.id, email="synced@example.com")
     review = await _lead(event_id, actor.id, email="review@example.com")
@@ -300,21 +318,37 @@ async def test_a_connection_change_holds_until_check_adopts_the_rows_unbound(
     )
     old = await _row(synced)
     old_person = old.person_id
+    before = await _get(event_id)
 
-    # The instance changes: the rows hold, their facts stay, and enabling cannot be redone.
+    # The instance changes: the registry disables the event and clears its Check.
     monkeypatch.setattr(settings, "marketo_base_url", "https://new-mkto.example")
     new_fp = connection_fingerprint(settings)
+    await _register()
+    event = await _get(event_id)
+    assert (event.marketo_enabled, event.marketo_checked_at, event.marketo_check_digest) == (
+        False, None, None,
+    )
+    assert event.marketo_config_generation == before.marketo_config_generation + 1
+    assert event.configuration_revision == before.configuration_revision + 1
+    [row] = await _activity("event.marketo_settings_changed")
+    assert (row.actor_id, row.request_id, row.target_id) == (None, None, event_id)
+    assert set(row.changed_fields) == {
+        "marketo_enabled", "marketo_checked_at", "marketo_check_digest",
+    }
+    with pytest.raises(marketo_sync.MarketoCheckRequired):
+        await _settings(actor, event_id, enabled=True)
     await sweep_marketo_eligibility({})
-    assert await _state(synced) == ("held", "connection_changed")
-    assert await _state(review) == ("held", "connection_changed")
-    assert (await _row(synced)).person_id == old_person
+    assert await _state(synced) == ("held", "disabled")
+    assert (await _row(synced)).person_id == old_person  # facts stay until adoption
     await _edit(review, needs_review=True)
 
+    # Check adopts the rows: unbound, facts cleared, and still held.
     result = await _check(actor, event_id)
     assert result.adopted == 3
+    assert not marketo_sync.event_live(await _get(event_id), new_fp)
     for lead_id in (synced, failed):
         row = await _row(lead_id)
-        assert (row.state, row.hold_reason) == ("queued", None)
+        assert (row.state, row.hold_reason) == ("held", "disabled")
         assert row.connection_id != old.connection_id
         assert row.person_id is None and row.phase is None and row.target_generation is None
         assert row.attempts == 0 and row.claim_token is None and row.claim_at is None
@@ -322,20 +356,85 @@ async def test_a_connection_change_holds_until_check_adopts_the_rows_unbound(
             None, None, None,
         )
         assert (row.upsert_outcome, row.upsert_code, row.membership_outcome) == (None, None, None)
-        assert (row.last_error, row.synced_at, row.next_attempt_at is not None) == (
-            None, None, True,
-        )
-        assert await _run_kind(lead_id) == "full"  # a fresh lookup and a full run
-    assert await _state(review) == ("held", "review")  # adopted, and held for its own reason
+        assert (row.last_error, row.synced_at) == (None, None)
+    assert await _state(review) == ("held", "disabled")  # the event gate comes first
+    assert await _queued_rows() == 0
+    [row] = await _activity("event.marketo_checked")
+    assert row.counts == {"adopted": 3}
     # The old person stays until the purge; nothing new points at it.
     async with SessionLocal() as db:
         assert await db.get(MarketoPerson, old_person) is not None
-    [row] = await _activity("event.marketo_checked")
-    assert row.counts == {"adopted": 3}
+
+    # An explicit Enable sends to the new instance: a fresh lookup and a full run.
+    await _settings(actor, event_id, enabled=True)
     assert marketo_sync.event_live(await _get(event_id), new_fp)
-    # The sweep agrees with what adoption decided.
     await sweep_marketo_eligibility({})
-    assert await _state(synced) == ("queued", None)
+    for lead_id in (synced, failed):
+        row = await _row(lead_id)
+        assert (row.state, row.hold_reason, row.person_id) == ("queued", None, None)
+        assert await _run_kind(lead_id) == "full"
+    assert await _state(review) == ("held", "review")
+
+
+async def test_a_check_under_a_new_connection_does_not_make_the_event_live(
+    marketo_on, monkeypatch
+):
+    """The red-team probe: enabled under A, switched to B, checked under B."""
+    actor = await _actor()
+    await _register()
+    event_id = await _event(actor.id, marketo_on)
+    lead_id = await _lead(event_id, actor.id)
+    await sweep_marketo_eligibility({})
+    await _synced(lead_id)
+    monkeypatch.setattr(settings, "marketo_base_url", "https://new-mkto.example")
+    await _check(actor, event_id)
+    await sweep_marketo_eligibility({})
+    assert not marketo_sync.event_live(await _get(event_id), connection_fingerprint(settings))
+    assert await _queued_rows() == 0
+    assert await _state(lead_id) == ("held", "disabled")
+
+
+async def test_registering_the_same_connection_again_changes_nothing(marketo_on):
+    actor = await _actor()
+    await _register()
+    event_id = await _event(actor.id, marketo_on)
+    before = await _get(event_id)
+    await _register()
+    event = await _get(event_id)
+    assert event.marketo_enabled is True
+    assert event.marketo_config_generation == before.marketo_config_generation
+    assert event.configuration_revision == before.configuration_revision
+    assert await _activity("event.marketo_settings_changed") == []
+
+
+async def test_the_first_registration_ever_disables_nothing(marketo_on):
+    actor = await _actor()
+    event_id = await _event(actor.id, marketo_on)  # checked before any registry row exists
+    before = await _get(event_id)
+    await _register()
+    event = await _get(event_id)
+    assert event.marketo_enabled is True and event.marketo_check_digest is not None
+    assert event.marketo_config_generation == before.marketo_config_generation
+    assert await _activity("event.marketo_settings_changed") == []
+
+
+async def test_switching_back_to_an_earlier_connection_disables_again(marketo_on, monkeypatch):
+    actor = await _actor()
+    await _register()
+    event_id = await _event(actor.id, marketo_on)
+    monkeypatch.setattr(settings, "marketo_base_url", "https://new-mkto.example")
+    await _register()
+    assert (await _get(event_id)).marketo_enabled is False
+    await _check(actor, event_id)
+    await _settings(actor, event_id, enabled=True)
+    assert (await _get(event_id)).marketo_enabled is True
+    monkeypatch.setattr(settings, "marketo_base_url", "https://mkto.example")
+    await _register()
+    event = await _get(event_id)
+    assert (event.marketo_enabled, event.marketo_checked_at, event.marketo_check_digest) == (
+        False, None, None,
+    )
+    assert len(await _activity("event.marketo_settings_changed")) == 3  # off, on, off
 
 
 async def test_adoption_fences_out_a_worker_still_running_under_the_old_connection(
@@ -349,17 +448,19 @@ async def test_adoption_fences_out_a_worker_still_running_under_the_old_connecti
         [claim] = await marketo_sync.claim_rows(db)
     monkeypatch.setattr(settings, "marketo_base_url", "https://new-mkto.example")
     assert (await _check(actor, event_id)).adopted == 1
-    assert await _state(lead_id) == ("queued", None)
     async with SessionLocal() as db, db.begin():
         assert await marketo_sync.release_claim(db, claim) is False
     row = await _row(lead_id)
-    assert (row.state, row.claim_token, row.attempts) == ("queued", None, 0)
+    assert (row.state, row.hold_reason, row.claim_token, row.attempts) == (
+        "held", "disabled", None, 0,
+    )
 
 
 async def test_adoption_touches_only_this_event_and_only_old_connection_rows(
     marketo_on, monkeypatch
 ):
     actor = await _actor()
+    await _register()
     event_id = await _event(actor.id, marketo_on)
     other_event = await _event(actor.id, marketo_on)
     old = await _lead(event_id, actor.id, email="old@example.com")
@@ -367,11 +468,14 @@ async def test_adoption_touches_only_this_event_and_only_old_connection_rows(
     await sweep_marketo_eligibility({})
     await _synced(old)
     await _synced(elsewhere)
+    old_connection = (await _row(elsewhere)).connection_id
     monkeypatch.setattr(settings, "marketo_base_url", "https://new-mkto.example")
     first = await _check(actor, event_id)
     assert first.adopted == 1
     await sweep_marketo_eligibility({})
-    assert await _state(elsewhere) == ("held", "connection_changed")
+    assert (await _row(elsewhere)).connection_id == old_connection
+    assert (await _row(elsewhere)).person_id is not None
+    assert await _state(elsewhere) == ("held", "disabled")
     # A second Check finds nothing left to adopt.
     assert (await _check(actor, event_id)).adopted == 0
 
@@ -486,6 +590,30 @@ async def test_the_purge_never_touches_the_configured_connection(marketo_on, mon
         assert await db.get(MarketoPerson, person_id) is None
 
 
+async def test_a_purge_failure_never_skips_the_backstop_reevaluation(
+    marketo_on, monkeypatch, caplog
+):
+    actor = await _actor()
+    event_id = await _event(actor.id, marketo_on)
+    lead_id = await _lead(event_id, actor.id)
+    await sweep_marketo_eligibility({})
+    await _synced(lead_id)
+    # A change written without moving updated_at or marking the row: only the backstop sees it.
+    await _sql("UPDATE lead SET needs_review = true WHERE id = :id", id=lead_id)
+
+    async def broken(db, **kwargs):
+        raise RuntimeError("the purge broke")
+
+    monkeypatch.setattr(marketo_sync, "purge_retired_persons", broken)
+    # Alembic's fileConfig (conftest migrations) disables loggers that already exist.
+    monkeypatch.setattr(logging.getLogger("app.worker"), "disabled", False)
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("synced", None)
+    await sweep_marketo_backstop({})
+    assert await _state(lead_id) == ("held", "review")
+    assert "marketo purge failed" in caplog.text
+
+
 # --- Retry (MKT-4) --------------------------------------------------------------------------- #
 
 
@@ -497,7 +625,8 @@ async def test_retry_resets_attempts_and_requeues_failed_rows_only(marketo_on):
     fine = await _lead(event_id, actor.id, email="fine@example.com")
     await sweep_marketo_eligibility({})
     await _sql(
-        "UPDATE marketo_sync SET attempts = :n WHERE lead_id = :id",
+        "UPDATE marketo_sync SET attempts = :n, last_error = 'Marketo 606: rate limit reached' "
+        "WHERE lead_id = :id",
         n=settings.marketo_max_tries, id=exhausted,
     )
     await _synced(membership, phase="upserted")
@@ -516,6 +645,7 @@ async def test_retry_resets_attempts_and_requeues_failed_rows_only(marketo_on):
     for lead_id in (exhausted, membership):
         row = await _row(lead_id)
         assert (row.state, row.attempts, row.next_attempt_at is not None) == ("queued", 0, True)
+        assert row.last_error is None  # the failure no longer describes the row
     assert await _run_kind(membership) == "membership"  # resumes; never repeats the upsert
     assert await _state(fine) == ("synced", None)
     [row] = await _activity("marketo.retry_requested")

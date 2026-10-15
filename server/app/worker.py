@@ -523,8 +523,8 @@ MARKETO_BACKSTOP_TIMEOUT_SECONDS = 30 * 60
 
 async def _purge_retired_marketo_persons() -> int:
     """Delete the Marketo persons of connections retired more than 30 days ago (spec MKT-3),
-    batch by batch. It runs with Marketo off too: switching Marketo off must not keep a
-    retired instance's bindings."""
+    batch by batch. Only connections that were already retired that long ago are purged. It
+    runs while Marketo is off too, so that those purges still happen."""
     from app.core import marketo_sync
 
     deleted = 0
@@ -545,7 +545,12 @@ async def _sweep_marketo(backstop: bool) -> int:
     async with _session() as db:
         connection = await marketo_sync.register_connection(db)
     if backstop:
-        await _purge_retired_marketo_persons()  # after the registry: it may un-retire one
+        # After the registry: it may un-retire one. A purge failure must never skip the
+        # re-evaluation below, which is what keeps a missed mark from leaving a stale green.
+        try:
+            await _purge_retired_marketo_persons()
+        except Exception:  # noqa: BLE001 — logged; the next hourly run tries again
+            logger.exception("marketo purge failed")
     if connection is None:
         return 0  # Marketo is disabled: no registry row and no sync rows
     evaluated, after, batches = 0, None, 0
