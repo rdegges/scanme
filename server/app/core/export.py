@@ -83,8 +83,10 @@ def conference_notes(lead: Lead, custom: dict[str, Any]) -> str:
     return "; ".join(segments)
 
 
-def csv_row(lead: Lead, custom: dict[str, Any], hold: str | None) -> dict[str, str]:
-    row = {
+def marketo_values(lead: Lead, custom: dict[str, Any], opt_in: str) -> dict[str, str]:
+    """One lead in the template's columns, values as captured (spec MKT-2). The CSV neutralizes
+    these for spreadsheets; the Marketo push sends them raw."""
+    return {
         "First Name": lead.first_name or "",
         "Last Name": lead.last_name or "",
         "Email": lead.email or "",
@@ -95,10 +97,13 @@ def csv_row(lead: Lead, custom: dict[str, Any], hold: str | None) -> dict[str, s
         "Country": lead.country or "",
         "State": lead.state or "",
         "Campaign Member Status": "",  # scanme never invents it (§20)
-        "List Upload Opt-In": _opt_in(hold),
+        "List Upload Opt-In": opt_in,
         "Conference Notes": conference_notes(lead, custom),
     }
-    return {k: _csv_safe(v) for k, v in row.items()}
+
+
+def csv_row(lead: Lead, custom: dict[str, Any], hold: str | None) -> dict[str, str]:
+    return {k: _csv_safe(v) for k, v in marketo_values(lead, custom, _opt_in(hold)).items()}
 
 
 def exportable(lead: Lead) -> bool:

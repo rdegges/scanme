@@ -4,7 +4,7 @@ Notices are immutable versions; editing one means creating the next version and 
 old. `record_decision` is the only writer of a lead's consent evidence besides ingest, and it
 applies the CON-4 transition table under the lead's row lock, so a decline wins over a grant in
 either commit order. `processing_holds` decides whether a lead may be processed downstream
-(the CSV opt-in today, Marketo later) from its own decision, its event's mode, and any decline
+(the CSV opt-in and the Marketo push) from its own decision, its event's mode, and any decline
 in its same-event email group.
 
 Expand/contract: rows written by a build from before migration 0019 can still carry
@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, func, literal, select
+from sqlalchemy import any_, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, array_agg
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,7 +33,14 @@ from app.core import events as event_ops
 from app.core import leads as lead_ops
 from app.core.security import now
 from app.deps import CurrentUser
-from app.models import CONSENT_MODES, ConsentNotice, Event, EventConsentNotice, Lead
+from app.models import (
+    CONSENT_MODES,
+    ConsentNotice,
+    Event,
+    EventConsentNotice,
+    Lead,
+    MarketoSync,
+)
 
 ADMINS = ("admin", "owner")
 SCREEN_METHODS = frozenset({"attendee_screen", "attendee_screen_later"})
@@ -258,6 +265,9 @@ async def set_event_consent(
         )
     event_ops.bump(event)
     await db.flush()
+    if "consent_mode" in changed:
+        # The mode decides the hold of every not-asked lead in the event (CON-6).
+        await _mark_reevaluate(db, MarketoSync.event_id == event.id)
     await activity.record(
         db,
         actor_id=actor.id,
@@ -332,7 +342,7 @@ async def record_decision(
     lead.consent_basis = "consent" if decision == "granted" else "none"
     await lead_ops.touch(db, lead)
     if lead.email:
-        await mark_group_reevaluate(db, lead.event_id, lead.email.lower())
+        await mark_group_reevaluate(db, lead.event_id, lead.email)
     if decision == "declined" and actor.role in ADMINS:
         await activity.record(
             db,
@@ -372,15 +382,43 @@ async def apply_duplicate_submission(
     )
 
 
-async def mark_group_reevaluate(
-    db: AsyncSession, event_id: uuid.UUID, email_lower: str
-) -> None:
-    """Ask downstream processing to re-check every lead in one same-event email group.
+async def mark_group_reevaluate(db: AsyncSession, event_id: uuid.UUID, *emails: str) -> None:
+    """Ask the Marketo sweep to re-check every sync row of the same-event email groups named
+    (all dedup states). Postgres folds the case of both the column and the emails, as the hold
+    query does, so pass emails as stored. The caller holds the lead lock it changed. All the
+    rows are locked in one statement in lead id order, the one order every multi-row sync lock
+    uses, so pass both groups of an email change in one call: two calls could deadlock with
+    another mark. clock_timestamp(), not now(): the mark is as late as the statement."""
+    if emails:
+        await _mark_reevaluate(
+            db,
+            MarketoSync.event_id == event_id,
+            func.lower(Lead.email).in_(
+                [func.lower(literal(e, type_=Lead.email.type)) for e in sorted(set(emails))]
+            ),
+        )
 
-    A no-op until migration 0020 adds the Marketo sync rows; it will then set
-    `marketo_sync.reevaluate_at = now()` for the group. The call sites exist now (decisions here,
-    email corrections in `leads.correct`) so that change only fills in this body."""
-    return None
+
+async def _mark_reevaluate(db: AsyncSession, *where) -> None:
+    ids = (
+        (
+            await db.execute(
+                select(MarketoSync.lead_id)
+                .join(Lead, Lead.id == MarketoSync.lead_id)
+                .where(*where)
+                .order_by(MarketoSync.lead_id)
+                .with_for_update(of=MarketoSync)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if ids:
+        await db.execute(
+            update(MarketoSync)
+            .where(MarketoSync.lead_id == any_(_uuid_array(ids)))
+            .values(reevaluate_at=func.clock_timestamp())
+        )
 
 
 # --- processing holds (CON-6) --------------------------------------------------------------- #

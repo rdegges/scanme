@@ -578,8 +578,8 @@ async def test_changing_the_event_mode_changes_the_hold_not_the_lead(client):
 def reevaluations(monkeypatch):
     calls: list[tuple] = []
 
-    async def spy(db, event_id, email_lower):
-        calls.append((event_id, email_lower))
+    async def spy(db, event_id, *emails):
+        calls.append((event_id, *emails))
 
     monkeypatch.setattr(consent, "mark_group_reevaluate", spy)
     return calls
@@ -606,9 +606,9 @@ async def test_an_email_correction_marks_old_and_new_groups_after_touch(
         order.append("touch")
         await real_touch(db, lead)
 
-    async def spy(db, event_id, email_lower):
+    async def spy(db, event_id, *emails):
         order.append("reevaluate")
-        reevaluations.append((event_id, email_lower))
+        reevaluations.append((event_id, *emails))
 
     monkeypatch.setattr(lead_ops, "touch", touch)
     monkeypatch.setattr(consent, "mark_group_reevaluate", spy)
@@ -616,21 +616,45 @@ async def test_an_email_correction_marks_old_and_new_groups_after_touch(
         f"/v1/leads/{lead_id}", json={"email": "New.Address@example.com"}, headers=auth(tok)
     )
     assert r.status_code == 200, r.text
-    assert reevaluations == [(ev, "old.address@example.com"), (ev, "new.address@example.com")]
-    assert order == ["touch", "reevaluate", "reevaluate"]
+    # One call for both groups, so their rows are locked in one order (no deadlock).
+    assert reevaluations == [(ev, "old.address@example.com", "new.address@example.com")]
+    assert order == ["touch", "reevaluate"]
     # Other corrections, and an email that does not change, leave the groups alone.
     for change in ({"notes": "booth chat"}, {"email": "new.address@example.com"}):
         r = await client.patch(f"/v1/leads/{lead_id}", json=change, headers=auth(tok))
         assert r.status_code == 200, r.text
-    assert len(reevaluations) == 2
+    assert len(reevaluations) == 1
 
 
-async def test_mark_group_reevaluate_is_a_no_op_until_the_sync_table_exists(client):
+async def test_mark_group_reevaluate_never_touches_lead_evidence(client):
     tok, _, ev = await _setup(client)
     lead_id = await _lead(client, tok, ev)
-    before = _evidence(await _row(lead_id))
+    stored = await _row(lead_id)
+    before = _evidence(stored)
+    # A real sync row for the lead, so the mark writes something.
     async with SessionLocal() as db, db.begin():
-        assert await consent.mark_group_reevaluate(db, ev, "anyone@example.com") is None
+        connection = uuid.uuid4()
+        await db.execute(
+            text("INSERT INTO marketo_connection (id, connection_fp) VALUES (:id, :fp)"),
+            {"id": connection, "fp": "f" * 64},
+        )
+        await db.execute(
+            text(
+                "INSERT INTO marketo_sync (lead_id, event_id, connection_id, state) "
+                "VALUES (:lead, :event, :connection, 'queued')"
+            ),
+            {"lead": lead_id, "event": ev, "connection": connection},
+        )
+    async with SessionLocal() as db, db.begin():
+        assert await consent.mark_group_reevaluate(db, ev, stored.email) is None
+    async with SessionLocal() as db:
+        reevaluate_at = (
+            await db.execute(
+                text("SELECT reevaluate_at FROM marketo_sync WHERE lead_id = :lead"),
+                {"lead": lead_id},
+            )
+        ).scalar_one()
+    assert reevaluate_at is not None
     assert _evidence(await _row(lead_id)) == before
     async with SessionLocal() as db:
         mode = (await db.execute(select(Event.consent_mode).where(Event.id == ev))).scalar_one()
