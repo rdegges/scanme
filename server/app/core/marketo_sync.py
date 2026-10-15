@@ -1504,6 +1504,28 @@ class _Run:
             return [], None, None
         async with self.sessions() as db, db.begin():
             checked = await self._check(db, pushes, same_payload=same_payload)
+            # The check can wait on a lock past a lease. A plain read (it cannot wait) makes
+            # sure each lease is still this run's; a row whose lease is gone goes back.
+            leased = [x for x in pushes if x.claim.lead_id in checked and x.lease]
+            held = set(
+                (
+                    await db.execute(
+                        select(MarketoPerson.lease_token).where(
+                            MarketoPerson.id == any_(_uuid_array(x.person_id for x in leased)),
+                            MarketoPerson.lease_token
+                            == any_(_uuid_array(x.lease for x in leased)),
+                            MarketoPerson.lease_expires_at > func.now(),
+                        )
+                    )
+                ).scalars()
+            ) if leased else set()
+            for push in sorted(
+                (x for x in leased if x.lease not in held), key=lambda x: x.claim.lead_id
+            ):
+                await release_claim(db, push.claim)
+                push.lease = None  # not this run's any more: never released by it
+                checked.pop(push.claim.lead_id)
+                self._drop([push])
         pushes = [x for x in pushes if x.claim.lead_id in checked]
         if not pushes:
             return [], None, None
