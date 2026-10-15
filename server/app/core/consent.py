@@ -509,32 +509,41 @@ def evidence_incomplete(lead: Lead) -> bool:
 async def lead_warnings(
     db: AsyncSession, leads: Sequence[Lead]
 ) -> dict[uuid.UUID, list[tuple[str, datetime]]]:
-    """{lead id: [(warning code, as_of)]} for a batch, from at most one query.
+    """{lead id: [(warning code, as_of)]} for a batch, from one query.
 
     `prior_decline` comes from the retained declined leads with the same email, in any event,
     other than the lead itself; `as_of` is the latest of their decisions. Deleting those leads
-    removes it: scanme keeps no suppression list."""
-    emails = sorted({lead.email.lower() for lead in leads if lead.email})
-    declines: dict[str, list[tuple[uuid.UUID, datetime]]] = {}
-    if emails:
-        email_lower = func.lower(Lead.email)
-        rows = await db.execute(
-            select(Lead.id, email_lower, func.coalesce(Lead.consent_recorded_at, Lead.updated_at))
-            .where(
-                Lead.consent_decision == "declined",
-                email_lower == any_(literal(emails, type_=ARRAY(Lead.email.type))),
-            )
+    removes it: scanme keeps no suppression list. Postgres `lower()` folds both sides of the
+    match, the same engine `processing_holds` uses, so both agree on who shares an email."""
+    if not leads:
+        return {}
+    batch = (
+        select(
+            func.unnest(_uuid_array(lead.id for lead in leads)).label("lead_id"),
+            func.unnest(literal([lead.email for lead in leads], type_=ARRAY(Lead.email.type)))
+            .label("email"),
         )
-        for lead_id, email, at in rows.all():
-            declines.setdefault(email, []).append((lead_id, at))
+    ).subquery()
+    rows = await db.execute(
+        select(
+            batch.c.lead_id,
+            func.max(func.coalesce(Lead.consent_recorded_at, Lead.updated_at)),
+        )
+        .select_from(batch)
+        .join(
+            Lead,
+            (Lead.consent_decision == "declined")
+            & (func.lower(Lead.email) == func.lower(batch.c.email))
+            & (Lead.id != batch.c.lead_id),
+        )
+        .group_by(batch.c.lead_id)
+    )
+    prior = dict(rows.all())
     out: dict[uuid.UUID, list[tuple[str, datetime]]] = {}
     for lead in leads:
         found: list[tuple[str, datetime]] = []
-        others = [
-            at for other, at in declines.get((lead.email or "").lower(), []) if other != lead.id
-        ]
-        if others:
-            found.append((PRIOR_DECLINE, max(others)))
+        if lead.id in prior:
+            found.append((PRIOR_DECLINE, prior[lead.id]))
         if evidence_incomplete(lead):
             found.append((EVIDENCE_INCOMPLETE, lead.consent_recorded_at or lead.updated_at))
         out[lead.id] = found

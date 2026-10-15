@@ -408,6 +408,46 @@ async def test_prior_decline_comes_from_retained_declined_leads_with_the_same_em
     assert got["warnings"] == []
 
 
+def _stored_pairs():
+    """(primary email, declined email) as stored, for each case-folding case: byte-identical,
+    and the declined copy folded by Python's str.lower(). For final sigma and dotted capital I,
+    Postgres lower() puts the second pair in different groups and Python puts it in one."""
+    from tests.test_consent_hardening import GROUP_EMAILS
+
+    for name, email in GROUP_EMAILS.items():
+        yield pytest.param(email, email, True, id=f"{name}-identical")
+        yield pytest.param(email, email.lower(), name == "ascii", id=f"{name}-python_folded")
+
+
+@pytest.mark.parametrize(("primary_email", "declined_email", "same_group"), list(_stored_pairs()))
+async def test_prior_decline_folds_emails_like_the_group_hold(
+    client, primary_email, declined_email, same_group
+):
+    tok, owner, ev = await _owner(client)
+
+    async def stored(email, **extra) -> Lead:
+        async with SessionLocal() as db, db.begin():
+            lead = Lead(**{
+                "event_id": uuid.UUID(ev), "captured_by": owner.id, "client_uuid": uuid.uuid4(),
+                "email": email, "last_name": "Fictional", "company": "Test Co",
+                "scorable": True, "consent_basis": "legitimate_interest",
+                "notice_version": "v1", "captured_at": DECIDED_AT, **extra,
+            })
+            db.add(lead)
+        return lead
+
+    primary = await stored(primary_email)
+    await stored(
+        declined_email, dedup_state="duplicate", consent_decision="declined",
+        consent_method="attendee_screen", consent_basis="none",
+    )
+    async with SessionLocal() as db:
+        hold = await consent.processing_hold(db, primary)
+    got = (await client.get(f"/v1/leads/{primary.id}", headers=auth(tok))).json()
+    assert (hold == "consent_declined_group") is same_group
+    assert (_codes(got) == ["prior_decline"]) is same_group
+
+
 async def test_warnings_for_a_list_cost_a_fixed_number_of_statements(client):
     tok, owner, ev = await _owner(client)
     notice = await _notice(owner)
