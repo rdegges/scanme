@@ -582,12 +582,16 @@ async def forget_lead(db: AsyncSession, lead: Lead) -> None:
     last lead takes the binding with it (MKT-3). The caller holds the lead lock and, for a
     photo, the image lock; this takes the sync rows and then the person, in the total lock
     order. The email group is marked first, because this lead's decline may be what holds the
-    others."""
+    others. A person that a worker recorded for this email but has not bound yet (its first
+    upsert is in flight, or the worker died) goes too when no row points at it: the worker
+    binds rows only at its checkpoint, and that finds the lead gone and writes nothing."""
     if lead.email:
         await consent.mark_group_reevaluate(db, lead.event_id, lead.email)
     row = (
         await db.execute(
-            select(MarketoSync.person_id).where(MarketoSync.lead_id == lead.id).with_for_update()
+            select(MarketoSync.person_id, MarketoSync.connection_id)
+            .where(MarketoSync.lead_id == lead.id)
+            .with_for_update()
         )
     ).first()
     if row is None:
@@ -603,6 +607,15 @@ async def forget_lead(db: AsyncSession, lead: Lead) -> None:
             delete(MarketoPerson).where(
                 MarketoPerson.id == person_id,
                 ~exists().where(MarketoSync.person_id == person_id),
+            )
+        )
+    if lead.email:
+        await db.execute(
+            delete(MarketoPerson).where(
+                MarketoPerson.connection_id == row.connection_id,
+                MarketoPerson.email_lower == func.lower(lead.email),
+                MarketoPerson.marketo_lead_id.is_(None),
+                ~exists().where(MarketoSync.person_id == MarketoPerson.id),
             )
         )
 

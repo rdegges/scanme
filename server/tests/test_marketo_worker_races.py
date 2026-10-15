@@ -281,3 +281,18 @@ async def test_leases_on_existing_persons_are_taken_in_person_id_order(stub):
     finally:
         sa_event.remove(engine.sync_engine, "before_cursor_execute", record)
     assert leased == persons
+
+
+async def test_a_lead_deleted_during_its_first_upsert_leaves_no_person(stub):
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint, "gone.soon@example.com")
+    gate = _Gate(stub, "upsert_by_email")
+    worker = asyncio.create_task(_run(stub))
+    await gate.wait_entered()  # the person exists under the run's lease, with no binding yet
+    async with SessionLocal() as db, db.begin():
+        await _remove(owner, lead_id, db)
+    gate.release.set()
+    assert (await asyncio.wait_for(worker, timeout=20)).synced == 0
+    async with SessionLocal() as db:
+        left = (await db.execute(select(MarketoPerson.email_lower))).scalars().all()
+    assert left == []  # the deleted lead's email is not kept
