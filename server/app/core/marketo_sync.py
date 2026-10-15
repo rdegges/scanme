@@ -1960,15 +1960,20 @@ class _Run:
         with the code and its fixed message only."""
         if error.kind in _THROTTLES:
             raise _Stop(error)
-        # A failed lookup ends the row before its upsert, so it is recorded as a failed upsert:
-        # the sweep then keeps the failure through a hold (spec §13 PR 8 part a).
-        outcome = {
-            "lookup": {"upsert_outcome": "failed", "upsert_code": _code(error.code)},
-            "upsert": {"upsert_outcome": "failed", "upsert_code": _code(error.code)},
-            "membership": {"membership_outcome": "failed", "membership_code": _code(error.code)},
-        }[stage]
+        failed_upsert = {"upsert_outcome": "failed", "upsert_code": _code(error.code)}
+        failed_membership = {
+            "membership_outcome": "failed",
+            "membership_code": _code(error.code),
+        }
         async with self.sessions() as db, db.begin():
             for push in sorted(pushes, key=lambda x: x.claim.lead_id):
+                # A failed lookup ends the row before the step it was for, and is recorded as
+                # that step's failure, so the sweep keeps it through a hold (§13 PR 8 part a):
+                # the upsert of a full run, or the membership of a resume, whose upsert stands.
+                if stage == "membership" or (stage == "lookup" and push.kind == "membership"):
+                    outcome = failed_membership
+                else:
+                    outcome = failed_upsert
                 if error.retryable:
                     values = _requeued(backoff(error, push.claim.attempts), str(error))
                 else:

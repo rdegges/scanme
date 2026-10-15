@@ -290,6 +290,28 @@ async def test_a_returned_membership_error_keeps_phase_upserted_and_retry_resume
     assert row.membership_code is None
 
 
+async def test_a_failed_lookup_on_a_membership_resume_is_a_membership_failure(stub):
+    owner = await _owner()
+    event_id, lead_id = await _queued(owner, stub.fingerprint)
+    real = _membership_returns(stub, failed_code="1003")
+    await _run(stub)
+    assert (await _row(lead_id)).membership_code == 1003
+    stub.set_program_status = real
+    async with SessionLocal() as db, db.begin():
+        await marketo_sync.retry_failed(
+            db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id
+        )
+    await sweep_marketo_eligibility({})
+    stub.fail_next("lookup", MarketoError("603"))
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == ["lookup"]
+    row = await _row(lead_id)
+    assert (row.state, row.phase) == ("failed", "upserted")
+    assert (row.upsert_outcome, row.upsert_code) == ("created", None)  # the upsert stands
+    assert (row.membership_outcome, row.membership_code) == ("failed", 603)
+
+
 async def test_mixed_1037_and_error_membership_results_in_one_batch(stub):
     owner = await _owner()
     event_id = await _event(owner, stub.fingerprint)
