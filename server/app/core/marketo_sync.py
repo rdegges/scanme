@@ -1072,7 +1072,6 @@ async def claim_rows(
     )
     if not ids:
         return []
-    due_order = {lead_id: n for n, lead_id in enumerate(ids)}
     leads = {
         lead.id: lead
         for lead in (
@@ -1150,7 +1149,7 @@ async def claim_rows(
             )
             for r in claimed.all()
         ),
-        key=lambda c: due_order[c.lead_id],  # oldest due first, the order they were picked
+        key=lambda c: c.lead_id,
     )
 
 
@@ -2481,11 +2480,21 @@ async def sync_marketo_leads(
         await remove_abandoned_persons(db)
     async with sessions() as db, db.begin():
         claims = await claim_rows(db, limit=limit)
+        # The claim leaves `next_attempt_at` as it was: it gives the order the rows fell due.
+        due = dict(
+            (
+                await db.execute(
+                    select(MarketoSync.lead_id, MarketoSync.next_attempt_at).where(
+                        MarketoSync.lead_id == any_(_uuid_array(c.lead_id for c in claims))
+                    )
+                )
+            ).all()
+        ) if claims else {}
     batches: dict[uuid.UUID, list[Claim]] = {}
-    for claim in claims:
+    for claim in sorted(claims, key=lambda c: (due.get(c.lead_id) is None, due.get(c.lead_id))):
         batches.setdefault(claim.event_id, []).append(claim)
     stop: _Stop | None = None
-    # The claims come oldest due first. A stable sort puts the events whose rows spent the
+    # The batches come oldest due first. A stable sort puts the events whose rows spent the
     # fewest attempts first, so an event that faults on every run cannot keep the others of
     # its batch from being reached.
     pending = sorted(batches.values(), key=lambda b: min(c.attempts for c in b))
