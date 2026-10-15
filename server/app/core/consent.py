@@ -186,8 +186,9 @@ async def retire_notice(
         raise NoticeNotFound()
     if notice.retired_at is not None:
         return notice
-    # Lock every event that uses the notice (the order set_event_consent locks in), then count
-    # with a fresh read, so two concurrent retirements cannot both leave an event empty.
+    # Holding the notice, lock every event that uses it (notice before event, as in
+    # set_event_consent), then count with a fresh read, so neither a concurrent assignment nor
+    # a second retirement can leave an attendee consent event without an active notice.
     events = (
         await db.execute(
             select(Event)
@@ -259,25 +260,30 @@ async def set_event_consent(
     if mode not in CONSENT_MODES:
         raise ConsentInvalid("Choose a consent mode.")
     ordered = list(dict.fromkeys(notice_ids))
-    event = await event_ops.lock_event(db, event_id, expected_revision=expected_revision)
-    current = [n.id for n in await event_notices(db, event.id)]
-    if ordered:
-        found = dict(
+    # Lock the chosen notices before the event, the order retire_notice takes them in, so a
+    # retirement and an assignment of the same notice serialize instead of both committing.
+    found = (
+        dict(
             (
                 await db.execute(
-                    select(ConsentNotice.id, ConsentNotice.retired_at).where(
-                        ConsentNotice.id.in_(ordered)
-                    )
+                    select(ConsentNotice.id, ConsentNotice.retired_at)
+                    .where(ConsentNotice.id.in_(ordered))
+                    .order_by(ConsentNotice.id)
+                    .with_for_update()
                 )
             ).all()
         )
+        if ordered
+        else {}
+    )
+    event = await event_ops.lock_event(db, event_id, expected_revision=expected_revision)
+    current = [n.id for n in await event_notices(db, event.id)]
+    if ordered:
         if set(ordered) - set(found):
             raise ConsentInvalid("A selected notice does not exist.")
         # Keeping a notice that was retired while assigned is not assigning it.
         if any(found[nid] is not None for nid in ordered if nid not in current):
             raise ConsentInvalid("A retired notice cannot be assigned to an event.")
-    else:
-        found = {}
     if mode == "attendee_opt_in" and all(found[nid] is not None for nid in ordered):
         raise ConsentInvalid("An attendee consent event needs at least one active notice.")
     changed = []

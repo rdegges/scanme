@@ -6,7 +6,9 @@ the race there is with a decision on that primary. The concurrent-insert path lo
 an uncommitted primary, waits for it, and then lands the decline on the winner. In every race the
 first transaction holds its lock until Postgres shows the second one waiting, so the order is
 forced, and a decline always wins. A capture that loses to itself (the same `client_uuid`) is a
-replay, not a duplicate, and leaves the winner's decision alone.
+replay, not a duplicate, and leaves the winner's decision alone. A primary whose email changes
+while the decline waits is no longer this capture's primary, so the capture is stored on its own.
+The last section races a notice's retirement with its assignment to an attendee consent event.
 """
 
 import asyncio
@@ -17,6 +19,7 @@ from sqlalchemy import select, text
 
 from app.api import leads as leads_api
 from app.core import consent
+from app.core import leads as lead_ops
 from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.models import Event, Lead
@@ -209,3 +212,55 @@ async def test_a_capture_that_loses_the_insert_to_itself_is_not_a_duplicate(clie
     assert (status_code, out["id"], out["consent_decision"]) == (200, first_out["id"], "granted")
     lead = await _lead(uuid.UUID(first_out["id"]))
     assert (lead.consent_decision, lead.consent_method) == ("granted", "attendee_screen")
+
+
+async def test_a_duplicate_decline_skips_a_primary_whose_email_changed_while_it_waited(client):
+    owner, member, ev, notice_id = await _setup(client)
+    created = await _in_own_transaction(
+        lambda db: _ingest(db, ev, owner, _capture(notice_id, "granted"))
+    )
+    primary_id = uuid.UUID(created[1]["id"])
+
+    async def rename(db):
+        return await lead_ops.correct(
+            db, actor=owner, request_id="t", lead_id=primary_id, expected_updated_at=None,
+            changes={"email": "someone.else@example.com"}, custom_values=None,
+        )
+
+    async def duplicate_decline(db):
+        return await _ingest(db, ev, member, _capture(notice_id, "declined"))
+
+    _, second = await _race(rename, duplicate_decline)
+    assert not isinstance(second, BaseException), second
+    status_code, out, _ = second
+    assert status_code == 201 and out["id"] != str(primary_id)
+    assert (out["email"], out["consent_decision"]) == (EMAIL, "declined")
+    renamed = await _lead(primary_id)
+    assert (renamed.email, renamed.consent_decision) == ("someone.else@example.com", "granted")
+
+
+# --- a notice retired while it is being assigned (CON-2) ------------------------------------ #
+
+
+@pytest.mark.parametrize("retire_first", [False, True], ids=["assign_first", "retire_first"])
+async def test_retiring_a_notice_and_assigning_it_never_leave_an_attendee_event_empty(
+    client, retire_first
+):
+    owner, _, ev, notice_id = await _setup(client)
+
+    async def assign(db):
+        return await consent.set_event_consent(
+            db, actor=owner, request_id="t", event_id=ev, mode="attendee_opt_in",
+            notice_ids=[notice_id],
+        )
+
+    async def retire(db):
+        return await consent.retire_notice(db, actor=owner, request_id="t", notice_id=notice_id)
+
+    first, second = (retire, assign) if retire_first else (assign, retire)
+    _, second_result = await _race(first, second)
+    assert isinstance(second_result, consent.ConsentInvalid), second_result
+    async with SessionLocal() as db:
+        mode = (await db.execute(select(Event.consent_mode).where(Event.id == ev))).scalar_one()
+        active = [n for n in await consent.event_notices(db, ev) if n.retired_at is None]
+    assert (mode, len(active)) == (("event_default", 0) if retire_first else ("attendee_opt_in", 1))

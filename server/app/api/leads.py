@@ -151,9 +151,17 @@ async def _fold_duplicate(
     """Business dedup returned an existing primary instead of storing this capture (spec CON-4
     Duplicates): its decline lands on the primary, under the primary's refreshed lock; a grant
     never upgrades it. A primary with this capture's own client_uuid is a replay, not a
-    duplicate, so nothing is folded into it."""
+    duplicate, so nothing is folded into it.
+
+    Raises LeadNotFound when the primary was deleted, or no longer is this capture's primary
+    (its email or dedup state changed), while the fold waited for its lock."""
     if primary.client_uuid != body.client_uuid:
         submitted = body.consent
+        if submitted is not None and submitted.decision == "declined":
+            matched = (primary.event_id, primary.email, primary.dedup_state)
+            locked = await corrections.lock_lead(db, primary.id)  # refreshes `primary`
+            if (locked.event_id, locked.email, locked.dedup_state) != matched:
+                raise corrections.LeadNotFound()
         result = await consent.apply_duplicate_submission(
             db,
             actor=user,
