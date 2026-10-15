@@ -189,11 +189,13 @@ async def test_a_reclaimed_worker_returning_late_writes_nothing(stub):
     gate = _Gate(stub, "update_by_id")
     late = asyncio.create_task(_run(stub))
     await gate.wait_entered()
-    # The first worker looks dead: its claim goes stale and a second worker takes the row over.
+    # The first worker looks dead: its claim goes stale (and its lease long ago ran out), and
+    # a second worker takes the row over.
     await _sql(
         "UPDATE marketo_sync SET started_at = now() - interval '1 day' WHERE lead_id = :id",
         id=lead_id,
     )
+    await _sql("UPDATE marketo_person SET lease_expires_at = now() - interval '1 second'")
     current = await _run(stub)
     assert current.synced == 1
     before = await _row(lead_id)
@@ -850,6 +852,67 @@ async def test_a_decline_during_one_partition_stops_the_next_partitions_send(stu
     assert (row.state, row.hold_reason, row.last_error) == ("held", "consent_declined", None)
     assert stub.people[(await _person_of(bound)).marketo_lead_id]["company"] == "Fictional Co"
     _assert_synced(await _row(newcomer))
+
+
+async def _shared_person(owner, stub):
+    """Two events' leads bound to one person under the old email."""
+    _, first, second = await _two_events_one_email(owner, stub.fingerprint, "old.mail@example.com")
+    await _run(stub)
+    return first, second
+
+
+async def test_two_runs_never_write_one_bound_person_at_once(stub):
+    owner = await _owner()
+    first, second = await _shared_person(owner, stub)
+    await _edit(second, company="Second Event Co")
+    await sweep_marketo_eligibility({})
+    gate = _Gate(stub, "lookup")
+    sending_old = asyncio.create_task(_run(stub))  # the second lead, on the old email
+    await gate.wait_entered()
+    await _correct(owner, first, "new.mail@example.com")
+    await sweep_marketo_eligibility({})
+    calls = len(stub.calls)
+    await _run(stub)  # the correction waits instead of moving the person under the other run
+    assert stub.calls[calls:] == []
+    assert await _state(first) == ("queued", None)
+    gate.release.set()
+    await asyncio.wait_for(sending_old, timeout=20)
+    await _due(first)
+    await _run(stub)
+    person = await _person_of(first)
+    assert person.email_lower == "new.mail@example.com"
+    assert stub.people[person.marketo_lead_id]["email"] == "new.mail@example.com"
+    assert len(stub.people) == 1
+
+
+async def test_a_lookup_that_raced_a_move_does_not_forget_the_binding(stub):
+    owner = await _owner()
+    first, second = await _shared_person(owner, stub)
+    # The second lead's event changes its status: a membership-only run, which takes no lease.
+    await _sql(
+        "UPDATE event SET marketo_config_generation = marketo_config_generation + 1 "
+        "WHERE id = (SELECT event_id FROM lead WHERE id = :id)", id=second,
+    )
+    await sweep_marketo_eligibility({})
+    bound = await _person_of(second)
+    real_lookup = stub.lookup
+    moved = False
+
+    async def lookup_after_a_move(emails):
+        nonlocal moved
+        if not moved:
+            moved = True
+            # Before Marketo answers, another run moves the person to the corrected email.
+            await _correct(owner, first, "new.mail@example.com")
+            await sweep_marketo_eligibility({})
+            await _run(stub)
+        return await real_lookup(emails)
+
+    stub.lookup = lookup_after_a_move
+    await _run(stub)
+    assert (await _person_of(first)).email_lower == "new.mail@example.com"
+    person = await _person_of(second)
+    assert (person.id, person.marketo_lead_id) == (bound.id, bound.marketo_lead_id)
 
 
 # --- the dry run through the worker ---------------------------------------------------------- #

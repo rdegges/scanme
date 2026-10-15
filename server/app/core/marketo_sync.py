@@ -1361,7 +1361,7 @@ def _requeued(delay: timedelta, error: str | None) -> dict[str, Any]:
 
 
 async def _release_lease(db: AsyncSession, push: _Push) -> None:
-    """Give the creation lease back. A person that Marketo never bound and no row points at
+    """Give the lease back. A person that Marketo never bound and no row points at
     is deleted: its email was never pushed (MKT-3 enumerates pushed emails only)."""
     if push.lease is None:
         return
@@ -1631,12 +1631,24 @@ class _Run:
                     taken.add(person.id)
                     push.marketo_lead_id = person.marketo_lead_id
                     ready.append(push)
-            # Creation leases (MKT-3) for everyone Marketo has not bound yet, persons in a
-            # stable order. Insert-then-acquire.
+            # Leases (MKT-3), persons in a stable order. A first-time write inserts the person,
+            # then acquires. A write to a bound person takes the lease too, so two runs never
+            # write one person at once (one could send the email the other just corrected).
+            # An existing person is leased only if it is still as read above; else the row
+            # waits and decides again on its next run. A membership-only run writes no person.
             for push in sorted(
-                (x for x in ready if x.marketo_lead_id is None), key=lambda x: x.key
+                (x for x in ready if x.marketo_lead_id is None or x.kind == "full"),
+                key=lambda x: x.key,
             ):
-                push.kind = "full"  # no binding to resume membership on
+                if push.marketo_lead_id is None:
+                    push.kind = "full"  # no binding to resume membership on
+                as_read = []
+                if push.person_id is not None:
+                    seen = persons[push.person_id]
+                    as_read = [
+                        p.email_lower == seen.email_lower,
+                        p.marketo_lead_id.is_not_distinct_from(seen.marketo_lead_id),
+                    ]
                 if push.person_id is None:
                     person_id = (
                         await db.execute(
@@ -1658,7 +1670,11 @@ class _Run:
                                     p.email_lower == push.key,
                                 )
                             )
-                        ).scalar_one()
+                        ).scalar_one_or_none()
+                        as_read = [p.marketo_lead_id.is_(None)]
+                    if person_id is None:
+                        waits[push.claim.lead_id] = func.now() + LEASE_RECHECK
+                        continue
                     push.person_id, push.person_key = person_id, push.key
                 push.lease = (
                     await db.execute(
@@ -1666,6 +1682,7 @@ class _Run:
                         .where(
                             p.id == push.person_id,
                             or_(p.lease_token.is_(None), p.lease_expires_at < func.now()),
+                            *as_read,
                         )
                         .values(
                             lease_token=func.gen_random_uuid(),
@@ -1675,7 +1692,7 @@ class _Run:
                         .returning(p.lease_token)
                     )
                 ).scalar_one_or_none()
-                if push.lease is None:  # another worker is creating this person
+                if push.lease is None:  # another worker holds it, or it changed meanwhile
                     expires = (
                         await db.execute(select(p.lease_expires_at).where(p.id == push.person_id))
                     ).scalar_one_or_none()
@@ -1806,22 +1823,30 @@ class _Run:
         out = [x for x in pushes if x.claim.lead_id in holds or x in unconfirmed]
         if out:
             async with self.sessions() as db, db.begin():
+                released = set()
                 for push in sorted(out, key=lambda x: x.claim.lead_id):
-                    await release_claim(
+                    if await release_claim(
                         db, push.claim, hold_reason=holds.get(push.claim.lead_id), looked_up=True
-                    )
+                    ):
+                        released.add(push.claim.lead_id)
                 for push in sorted(out, key=lambda x: x.person_id or uuid.UUID(int=0)):
-                    if push.lease is not None:
-                        await _release_lease(db, push)
-                    elif push in unconfirmed:
+                    if push in unconfirmed and push.claim.lead_id in released:
+                        # Forget the id only while the person is still as this run read it:
+                        # a person another run moved meanwhile was not looked up here.
                         await db.execute(
                             update(MarketoPerson)
                             .where(
                                 MarketoPerson.id == push.person_id,
                                 MarketoPerson.marketo_lead_id == push.marketo_lead_id,
+                                MarketoPerson.email_lower == push.person_key,
+                                or_(
+                                    MarketoPerson.lease_token.is_(None),
+                                    MarketoPerson.lease_token == push.lease,
+                                ),
                             )
                             .values(marketo_lead_id=None)
                         )
+                    await _release_lease(db, push)
             self._drop(out)
         return [x for x in pushes if x not in out]
 
@@ -2003,7 +2028,7 @@ async def _lock_for_checkpoint(
 
 async def _bind_person(db: AsyncSession, push: _Push, marketo_lead_id: int) -> str | None:
     """The person checkpoint (MKT-3): the Marketo id and the email as sent, conditioned on
-    the lease (first-time writes) or on the binding the push was sent by. `updated_at` moves
+    the lease and on the binding the push was sent by. `updated_at` moves
     only when the email moves. Returns "bound", None when the condition no longer holds, or
     "collision" when another person recorded that email meanwhile."""
     p = MarketoPerson
@@ -2013,11 +2038,12 @@ async def _bind_person(db: AsyncSession, push: _Push, marketo_lead_id: int) -> s
             (p.email_lower != func.lower(push.email), func.now()), else_=p.updated_at
         ),
     }
+    condition = p.marketo_lead_id == push.marketo_lead_id
     if push.lease is not None:
         condition = p.lease_token == push.lease
+        if push.marketo_lead_id is not None:
+            condition = and_(condition, p.marketo_lead_id == push.marketo_lead_id)
         values.update(marketo_lead_id=marketo_lead_id, lease_token=None, lease_expires_at=None)
-    else:
-        condition = p.marketo_lead_id == push.marketo_lead_id
     try:
         async with db.begin_nested():
             done = (
