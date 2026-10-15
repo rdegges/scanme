@@ -407,3 +407,60 @@ async def test_live_synced_rows_stay_synced_when_the_event_switches_to_dry_run(m
     await sweep_marketo_eligibility({})
     assert await _state(lead_id) == ("synced", None)
     assert await _claim() == []
+
+
+async def _retried_failure(owner, fp, *, dry_run, outcome):
+    """A live failure (upsert or membership) that an admin then retried."""
+    event_id, lead_id = await _queued(owner, fp)
+    if outcome == "membership":
+        await _synced(lead_id, phase="upserted")
+        await _sql(
+            "UPDATE marketo_sync SET membership_outcome = 'failed', membership_code = 1013, "
+            "claim_at = now() WHERE lead_id = :id", id=lead_id,
+        )
+    else:
+        await _sql(
+            "UPDATE marketo_sync SET state = 'failed', upsert_outcome = 'failed', "
+            "upsert_code = 1006, claim_at = now() WHERE lead_id = :id", id=lead_id,
+        )
+    if dry_run:
+        await _sql("UPDATE event SET marketo_dry_run = true WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("failed", None)
+    async with SessionLocal() as db, db.begin():
+        await marketo_sync.retry_failed(
+            db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id
+        )
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("queued", None)
+    return event_id, lead_id
+
+
+async def _hold_and_lift(event_id):
+    await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+
+
+async def test_a_released_retry_does_not_bring_the_old_failure_back(marketo_on):
+    owner = await _owner()
+    event_id, lead_id = await _retried_failure(
+        owner, marketo_on, dry_run=False, outcome="membership"
+    )
+    [claim] = await _claim()
+    async with SessionLocal() as db, db.begin():
+        assert await marketo_sync.release_claim(db, claim, hold_reason="disabled")
+    await _hold_and_lift(event_id)
+    assert await _state(lead_id) == ("queued", None)  # the released claim attempted nothing
+
+
+async def test_a_finished_dry_run_does_not_bring_an_old_live_failure_back(marketo_on):
+    owner = await _owner()
+    event_id, lead_id = await _retried_failure(owner, marketo_on, dry_run=True, outcome="upsert")
+    [claim] = await _claim()
+    assert (await _dry(claim)).recorded
+    row = await _row(lead_id)
+    assert (row.upsert_outcome, row.upsert_code) == (None, None)  # no current failure
+    await _hold_and_lift(event_id)
+    assert await _state(lead_id) == ("dry_run", None)

@@ -1064,8 +1064,10 @@ async def claim_rows(
 
 async def release_claim(db: AsyncSession, claim: Claim, *, hold_reason: str | None = None) -> bool:
     """Give a claimed row back before anything was disclosed: held with the reason a
-    re-validation found, or queued again. The attempt is refunded, because Marketo saw
-    nothing. False when the claim was taken over: then nothing is written."""
+    re-validation found, or queued again. The claim does not count as an attempt, because
+    Marketo saw nothing: the attempt is refunded and `claim_at` cleared, so an earlier
+    failure cannot come back through a hold. False when the claim was taken over: then
+    nothing is written."""
     if hold_reason is not None and hold_reason not in HOLD_REASONS:
         raise ValueError(f"unknown hold reason {hold_reason!r}")
     s = MarketoSync
@@ -1073,6 +1075,7 @@ async def release_claim(db: AsyncSession, claim: Claim, *, hold_reason: str | No
         "state": "held" if hold_reason else "queued",
         "hold_reason": hold_reason,
         "claim_token": None,
+        "claim_at": None,
         "attempts": func.greatest(s.attempts - 1, 0),
         "updated_at": func.now(),
     }
@@ -1129,6 +1132,10 @@ class DryRunOutcome:
     preview: DryRunPreview | None  # returned to the caller, never stored
 
 
+def _unless_failed(outcome, column):
+    return case((outcome == "failed", None), else_=column)
+
+
 async def run_dry(db: AsyncSession, claim: Claim, connection: Connection) -> DryRunOutcome:
     """A dry run of one claimed row: MKT-4 step (1) and the payload build, then the record.
     It takes no client and so makes no call. Re-validation under the lead lock: the event is
@@ -1136,7 +1143,8 @@ async def run_dry(db: AsyncSession, claim: Claim, connection: Connection) -> Dry
     included); a row that fails is released with its reason. The record is the facts the
     sweep needs and no values: `state='dry_run'`, `phase='complete'`, `sent_mode='dry_run'`,
     the payload digest and lead version, and the generation. A finished run gives the
-    attempts back. Every write is fenced by the claim token."""
+    attempts back and retires a failed outcome of an earlier live run, so the sweep cannot
+    restore that failure through a hold. Every write is fenced by the claim token."""
     lost = DryRunOutcome(recorded=False, state=None, hold_reason=None, preview=None)
     lead = (
         await db.execute(
@@ -1193,6 +1201,10 @@ async def run_dry(db: AsyncSession, claim: Claim, connection: Connection) -> Dry
             target_generation=claim.generation,
             claim_token=None,
             attempts=0,
+            upsert_outcome=_unless_failed(s.upsert_outcome, s.upsert_outcome),
+            upsert_code=_unless_failed(s.upsert_outcome, s.upsert_code),
+            membership_outcome=_unless_failed(s.membership_outcome, s.membership_outcome),
+            membership_code=_unless_failed(s.membership_outcome, s.membership_code),
             last_error=None,
             last_attempt_at=stamp,
             updated_at=stamp,
