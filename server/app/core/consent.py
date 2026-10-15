@@ -178,7 +178,7 @@ async def retire_notice(
         await db.execute(
             select(ConsentNotice)
             .where(ConsentNotice.id == notice_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
@@ -250,7 +250,9 @@ async def _notice_states(
     """{notice id: retired_at} for the ids that exist, row-locked in id order when `lock`."""
     q = select(ConsentNotice.id, ConsentNotice.retired_at).where(ConsentNotice.id.in_(ids))
     if lock:
-        q = q.order_by(ConsentNotice.id).with_for_update()
+        # FOR NO KEY UPDATE still serializes notice lockers, but it does not block the FK KEY
+        # SHARE lock a lead insert takes on its notice, so a batch flush cannot deadlock here.
+        q = q.order_by(ConsentNotice.id).with_for_update(key_share=True)
     return dict((await db.execute(q)).all())
 
 
