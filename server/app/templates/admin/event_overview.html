@@ -5,7 +5,7 @@
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › {{ event.name }}</nav>
 <div class="page-head">
   <h1>{{ event.name }}</h1>
-  <span class="page-actions"><a class="secondary button-link" href="/admin/events/{{ event.id }}/leads">Leads</a> <a class="secondary button-link" href="/admin/events/{{ event.id }}/export">Export</a> <a class="secondary button-link" href="/admin/events/{{ event.id }}/settings">Settings</a></span>
+  <span class="page-actions"><a class="secondary button-link" href="/admin/events/{{ event.id }}/leads">Leads</a> <a class="secondary button-link" href="/admin/events/{{ event.id }}/export">Export</a> <a class="secondary button-link" href="/admin/events/{{ event.id }}/marketo">Marketo</a> <a class="secondary button-link" href="/admin/events/{{ event.id }}/settings">Settings</a></span>
 </div>
 {% if saved %}<p class="status" role="status">Saved.</p>{% endif %}
 <p class="intro">{{ event.starts_at.isoformat() }}{% if event.ends_at and event.ends_at != event.starts_at %} → {{ event.ends_at.isoformat() }}{% endif %} · {{ event.timezone }}{% if event.location %} · {{ event.location }}{% endif %} · <span class="badge">{{ event.status | capitalize }}</span></p>

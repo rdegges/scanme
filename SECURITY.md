@@ -38,6 +38,22 @@ immediate remote wipe; removal takes effect when the app receives the server's r
 - Do not apply a blanket short-lived bucket expiration rule to attached photos. Prefer an unversioned
   capture bucket; if versioning/backups are enabled, define cleanup for noncurrent versions and backups
   separately. Deleting the live object does not erase historical copies.
+- With Marketo configured and an event's push turned on, the worker sends that event's
+  eligible leads to your Marketo instance: name, email, title, company, phones, country, state,
+  and, when their field names are configured, Conference Notes and List Upload Opt-In. It also
+  sets their program status. Held leads (no
+  consent, declined, under review, and the other hold reasons) are not sent. Check reads only
+  the program and its status. scanme never deletes or unsubscribes anyone in Marketo, so a late
+  decline holds the lead and cannot recall what Marketo already received. The worker that sends
+  leads ships separately, and the live client has not yet been run against a real instance.
+  `MARKETO_PROVIDER=stub` sends nothing and says so on every Marketo page.
+- scanme keeps a Marketo binding per pushed email (`marketo_person`: the Marketo id and the
+  email last sent) and one sync row per lead with outcomes, codes, and fixed error messages,
+  never Marketo's response text. Deleting a lead deletes its sync row, and deleting the last
+  lead of an email deletes that binding. Bindings of a connection that stopped being current
+  are purged 30 days after it was retired. The portal's payload preview is rendered on demand
+  and never stored; the Company page shows whether Marketo is configured, never its
+  credentials.
 - Exports go wherever the marketer shares them. Removing the app's temporary export cannot remove
   copies from mail, cloud drives, backups, or downstream systems.
 

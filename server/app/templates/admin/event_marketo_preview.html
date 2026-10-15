@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Marketo preview{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › <a href="/admin/events/{{ event.id }}/marketo">Marketo</a> › Preview</nav>
+<h1>Preview: {{ lead_name }}</h1>
+<p class="intro">Rendered now from the lead as it is. scanme does not store this preview. Empty values, and fields with no Marketo name configured, are not sent.</p>
+{% include "_marketo_simulated.html" %}
+<section class="card" aria-labelledby="request-title">
+  <h2 id="request-title" class="card-title">What a push would send</h2>
+  <dl class="meta-grid">
+    <div><dt>Request</dt><dd><code>{{ found.preview.partition }}</code></dd></div>
+    <div><dt>Record size</dt><dd>{{ found.preview.record_bytes }} bytes</dd></div>
+    <div><dt>Program status</dt><dd>{% if event.marketo_program_id and event.marketo_member_status %}{{ event.marketo_member_status }} in program {{ event.marketo_program_id }}{% else %}Not set{% endif %}</dd></div>
+    <div><dt>State now</dt><dd>{% if found.row %}{{ state_labels.get(found.row.state, found.row.state) }}{% if found.row.hold_reason %}: {{ hold_labels.get(found.row.hold_reason, found.row.hold_reason) }}{% endif %}{% else %}Not in Marketo sync{% endif %}</dd></div>
+  </dl>
+  <p class="field-help">{% if found.preview.partition == "updateOnly" %}This lead is bound to Marketo person {{ found.marketo_lead_id }}: the push updates that person by id.{% else %}No Marketo person is bound yet: the push creates the person, or updates the one with this email.{% endif %} Whether the lead is sent at all depends on its state.</p>
+</section>
+<section class="card" aria-labelledby="fields-title">
+  <h2 id="fields-title" class="card-title">Fields</h2>
+  {% if found.preview.fields %}
+  <div class="table-scroll">
+  <table class="data-table">
+    <thead><tr><th scope="col">Marketo field</th><th scope="col">Value</th><th scope="col">Size</th></tr></thead>
+    <tbody>
+    {% for f in found.preview.fields %}
+      <tr><td data-label="Marketo field"><code>{{ f.name }}</code></td><td data-label="Value">{{ values.get(f.name, "") }}</td><td data-label="Size" class="nowrap">{{ f.size }} bytes</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="field-help">Nothing to send: every mapped field is empty.</p>{% endif %}
+</section>
+<p><a href="/admin/events/{{ event.id }}/marketo">Back to Marketo</a></p>
+{% endblock %}

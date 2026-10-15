@@ -107,11 +107,16 @@ async def test_lead_out_adds_only_the_consent_evidence_and_warnings(client):
     out = await _post(client, tok, ev)
     from tests.test_consent_api_compat import EXISTING_KEYS
 
-    assert set(out) - set(EXISTING_KEYS) == ADDED_KEYS
+    # The Marketo pipeline fields (spec MKT-5) are the only other additions; null here.
+    marketo = {
+        "marketo_state", "marketo_hold_reason", "marketo_last_attempt_at", "pipeline_updated_at",
+    }
+    assert set(out) - set(EXISTING_KEYS) == ADDED_KEYS | marketo
     assert {key: out[key] for key in ADDED_KEYS} == {
         "consent_decision": "not_asked", "consent_notice_id": None, "consent_decided_at": None,
         "consent_recorded_at": None, "consent_decided_by": None, "warnings": [],
     }
+    assert {key: out[key] for key in marketo} == dict.fromkeys(marketo)
 
 
 async def test_a_pre_0019_toggle_row_reads_as_a_legacy_grant(client):

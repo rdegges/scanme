@@ -57,6 +57,7 @@ from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.models import (
     MARKETO_SYNC_STATES,
+    AdminActivity,
     Event,
     ExtractionJob,
     Lead,
@@ -726,6 +727,7 @@ async def check_event(
     actor: CurrentUser,
     request_id: str,
     event_id: uuid.UUID,
+    expected_revision: int | None = None,
     sessions=SessionLocal,
 ) -> CheckResult:
     """Check the event's program and status against Marketo and store the result, then adopt
@@ -734,18 +736,31 @@ async def check_event(
     No transaction is open while Marketo answers (MKT-1): the settings are read and committed
     first, and the result is stored in a second transaction only if the settings and the
     connection are still the ones that were checked. So call this outside a request
-    transaction. A failed Check raises the client's MarketoError and stores nothing.
+    transaction. A failed Check raises the client's MarketoError and stores nothing. With
+    `expected_revision`, it checks only the revision the caller showed: the revision is read
+    with the program and the status, before any call, and before the registry update, which
+    disables the event (and so moves its revision) when the connection has just changed.
 
     Raises MarketoUnavailable, MarketoSettingsInvalid, MarketoCheckStale, MarketoError,
-    events.EventNotFound."""
+    events.EventNotFound, events.EventChanged."""
     async with sessions() as db, db.begin():
-        connection = await register_connection(db)
-        if connection is None:
+        if connection_fingerprint(settings) is None:
             raise MarketoUnavailable()
-        event = await db.get(Event, event_id)
-        if event is None:
+        shown = (
+            await db.execute(
+                select(
+                    Event.configuration_revision,
+                    Event.marketo_program_id,
+                    Event.marketo_member_status,
+                ).where(Event.id == event_id)
+            )
+        ).first()
+        if shown is None:
             raise event_ops.EventNotFound()
-        program_id, member_status = event.marketo_program_id, event.marketo_member_status
+        if expected_revision is not None and shown.configuration_revision != expected_revision:
+            raise event_ops.EventChanged(shown.configuration_revision)
+        connection = await register_connection(db)
+        program_id, member_status = shown.marketo_program_id, shown.marketo_member_status
         if program_id is None or member_status is None:
             raise MarketoSettingsInvalid("Set the program and the member status first.")
     await client.check(program_id, member_status)
@@ -1273,3 +1288,225 @@ async def run_dry(db: AsyncSession, claim: Claim, connection: Connection) -> Dry
     if recorded.first() is None:
         return lost
     return DryRunOutcome(recorded=True, state="dry_run", hold_reason=None, preview=preview)
+
+
+# --- what the API and the portal report (MKT-5) --------------------------------------------- #
+
+SUPPRESSED_WARNING = "marketo_suppressed"
+
+
+@dataclass(frozen=True)
+class LeadPipeline:
+    """A lead's Marketo status as `/v1` reports it. `updated_at` is the pipeline clock
+    (`pipeline_updated_at`): it moves when the state or the hold changes, independently of
+    the lead's own `updated_at`. `warnings` holds (code, as_of) pairs."""
+
+    state: str
+    hold_reason: str | None
+    last_attempt_at: datetime | None
+    updated_at: datetime
+    warnings: tuple[tuple[str, datetime], ...]
+
+
+async def lead_pipelines(
+    db: AsyncSession, lead_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, LeadPipeline]:
+    """One query for any number of leads; a lead with no sync row is absent.
+
+    `marketo_suppressed` is a warning only while the event is enabled for Marketo. The
+    suppression was true as of an attempt (MKT-3), and an event that is off makes no further
+    attempt, so nothing would ever clear the warning. Its as-of is `last_attempt_at`, or the
+    row's `updated_at` (when the hold was recorded) if no attempt time is stored."""
+    if not lead_ids:
+        return {}
+    s = MarketoSync
+    rows = (
+        await db.execute(
+            select(
+                s.lead_id, s.state, s.hold_reason, s.last_attempt_at, s.updated_at,
+                Event.marketo_enabled,
+            )
+            .join(Event, Event.id == s.event_id)
+            .where(s.lead_id == any_(_uuid_array(lead_ids)))
+        )
+    ).all()
+    out = {}
+    for row in rows:
+        warnings: tuple[tuple[str, datetime], ...] = ()
+        if row.marketo_enabled and row.hold_reason == SUPPRESSED_WARNING:
+            warnings = ((SUPPRESSED_WARNING, row.last_attempt_at or row.updated_at),)
+        out[row.lead_id] = LeadPipeline(
+            row.state, row.hold_reason, row.last_attempt_at, row.updated_at, warnings
+        )
+    return out
+
+
+@dataclass(frozen=True)
+class ConnectionSummary:
+    """What the Company page may say about the connection: never the base URL, the client
+    id, the secret, or a token."""
+
+    provider: str  # disabled | stub | live
+    conference_notes_field: str | None  # None: the field is not sent
+    opt_in_field: str | None
+    first_seen_at: datetime | None  # the current connection's; None until it is first used
+
+
+async def connection_summary(db: AsyncSession) -> ConnectionSummary:
+    """Read-only: the worker and Check record the connection, a page view never does."""
+    fp = connection_fingerprint(settings)
+    first_seen = None
+    if fp is not None:
+        first_seen = (
+            await db.execute(
+                select(MarketoConnection.first_seen_at).where(
+                    MarketoConnection.connection_fp == fp
+                )
+            )
+        ).scalar_one_or_none()
+    return ConnectionSummary(
+        provider=settings.marketo_provider,
+        conference_notes_field=settings.marketo_field_conference_notes.strip() or None,
+        opt_in_field=settings.marketo_field_list_upload_opt_in.strip() or None,
+        first_seen_at=first_seen,
+    )
+
+
+def check_current(event: Event) -> bool:
+    """A stored Check exists for the current connection, program, and status: the only
+    state in which `marketo_enabled` may become true."""
+    fp = connection_fingerprint(settings)
+    return bool(
+        fp is not None
+        and event.marketo_checked_at is not None
+        and event.marketo_program_id is not None
+        and event.marketo_member_status is not None
+        and event.marketo_check_digest
+        == check_digest(fp, event.marketo_program_id, event.marketo_member_status)
+    )
+
+
+async def on_earlier_connection(db: AsyncSession, event_id: uuid.UUID) -> bool:
+    """Some of the event's rows belong to a Marketo connection that is no longer the configured
+    one: they wait until a Check under the current connection adopts them (MKT-3). Read-only,
+    so a page view never registers the connection."""
+    fp = connection_fingerprint(settings)
+    if fp is None:
+        return False
+    current = select(MarketoConnection.id).where(MarketoConnection.connection_fp == fp)
+    return bool(
+        (
+            await db.execute(
+                select(
+                    exists().where(
+                        MarketoSync.event_id == event_id,
+                        MarketoSync.connection_id.not_in(current),
+                    )
+                )
+            )
+        ).scalar()
+    )
+
+
+async def disabled_by_connection_change(db: AsyncSession, event: Event) -> bool:
+    """The registry turned the event off when the connection changed, and no Check has
+    passed since: its latest Marketo settings change has no actor (`register_connection`)."""
+    if check_current(event):
+        return False
+    actor = (
+        await db.execute(
+            select(AdminActivity.actor_id)
+            .where(
+                AdminActivity.target_type == "event",
+                AdminActivity.target_id == event.id,
+                AdminActivity.action == "event.marketo_settings_changed",
+            )
+            .order_by(AdminActivity.occurred_at.desc())
+            .limit(1)
+        )
+    ).first()
+    return actor is not None and actor.actor_id is None
+
+
+@dataclass(frozen=True)
+class EventCounts:
+    states: dict[str, int]
+    holds: dict[str, int]
+    total: int
+
+
+async def event_counts(db: AsyncSession, event_id: uuid.UUID) -> EventCounts:
+    s = MarketoSync
+    rows = (
+        await db.execute(
+            select(s.state, s.hold_reason, func.count())
+            .where(s.event_id == event_id)
+            .group_by(s.state, s.hold_reason)
+        )
+    ).all()
+    states: dict[str, int] = {}
+    holds: dict[str, int] = {}
+    for state, hold, count in rows:
+        states[state] = states.get(state, 0) + count
+        if hold is not None:
+            holds[hold] = holds.get(hold, 0) + count
+    return EventCounts(states=states, holds=holds, total=sum(states.values()))
+
+
+ROWS_SHOWN = 100
+# Rows that need an admin first: failures, then holds, then the rest.
+_ATTENTION = case(
+    (MarketoSync.state == "failed", 0), (MarketoSync.state == "held", 1), else_=2
+)
+
+
+async def event_rows(
+    db: AsyncSession, event_id: uuid.UUID, *, state: str | None = None, limit: int = ROWS_SHOWN
+) -> tuple[list[tuple[MarketoSync, Lead]], int]:
+    """The event's sync rows with their leads, most urgent first, and how many match."""
+    s = MarketoSync
+    where = [s.event_id == event_id] + ([s.state == state] if state is not None else [])
+    total = (await db.execute(select(func.count()).select_from(s).where(*where))).scalar_one()
+    rows = (
+        await db.execute(
+            select(s, Lead)
+            .join(Lead, Lead.id == s.lead_id)
+            .where(*where)
+            .order_by(_ATTENTION, s.updated_at.desc(), s.lead_id)
+            .limit(limit)
+        )
+    ).all()
+    return [(row, lead) for row, lead in rows], total
+
+
+@dataclass(frozen=True)
+class LeadPreview:
+    """What a push of this lead would send now, rendered on demand and never stored."""
+
+    payload: dict[str, str]
+    preview: DryRunPreview
+    row: MarketoSync | None
+    marketo_lead_id: int | None  # the bound person's id: the record is updated by it
+
+
+async def preview_lead(db: AsyncSession, lead: Lead) -> LeadPreview:
+    """The payload the worker would build from the lead as it is now, and its partition: a
+    bound person is updated by its Marketo id. Reads only; takes no client."""
+    custom = {
+        cv.key: cv.value for cv in (await custom_values_by_lead(db, [lead.id])).get(lead.id, [])
+    }
+    payload = marketo_payload(lead, custom)
+    row = await db.get(MarketoSync, lead.id)
+    marketo_lead_id = None
+    if row is not None and row.person_id is not None:
+        marketo_lead_id = (
+            await db.execute(
+                select(MarketoPerson.marketo_lead_id).where(MarketoPerson.id == row.person_id)
+            )
+        ).scalar_one_or_none()
+    return LeadPreview(
+        payload=payload,
+        preview=dry_run_preview(payload, marketo_lead_id=marketo_lead_id),
+        row=row,
+        marketo_lead_id=marketo_lead_id,
+    )

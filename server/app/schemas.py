@@ -378,9 +378,10 @@ class LeadPatch(BaseModel):
 
 
 class LeadWarning(BaseModel):
-    """Something a teammate should know before following up (spec CON-6), observed `as_of`."""
+    """Something a teammate should know before following up (spec CON-6, MKT-5), observed
+    `as_of`."""
 
-    code: str  # prior_decline | consent_evidence_incomplete
+    code: str  # prior_decline | consent_evidence_incomplete | marketo_suppressed
     as_of: datetime
 
 
@@ -423,6 +424,13 @@ class LeadOut(ORMModel):
     consent_decided_at: datetime | None = None  # the device's decision time
     consent_recorded_at: datetime | None = None  # the server's
     consent_decided_by: uuid.UUID | None = None
+    # Marketo pipeline status (spec MKT-5), filled by app.core.lead_views from the lead's sync
+    # row; all null when the lead has none. `pipeline_updated_at` is the sync row's own clock:
+    # merge these fields by it, not by `updated_at`.
+    marketo_state: str | None = None
+    marketo_hold_reason: str | None = None
+    marketo_last_attempt_at: datetime | None = None
+    pipeline_updated_at: datetime | None = None
     warnings: list[LeadWarning] = []
 
 
