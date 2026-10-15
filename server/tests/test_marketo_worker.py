@@ -442,18 +442,24 @@ async def test_a_lease_renewal_never_waits_between_the_last_check_and_a_call(
     assert (await _row(lead_id)).state in ("queued", "held")
 
 
-async def test_a_lease_taken_over_during_the_last_check_stops_the_call(stub, monkeypatch):
+@pytest.mark.parametrize(
+    "lost",
+    [
+        "lease_token = gen_random_uuid()",  # another run took the person over
+        "lease_expires_at = clock_timestamp() + interval '5 seconds'",  # outlives no call
+    ],
+    ids=["taken_over", "about_to_lapse"],
+)
+async def test_a_lease_taken_over_during_the_last_check_stops_the_call(stub, monkeypatch, lost):
     owner = await _owner()
     _, lead_id = await _queued(owner, stub.fingerprint)
     real = marketo_sync._Run._check
 
     async def check_then_lose_the_lease(self, db, pushes, **kwargs):
         checked = await real(self, db, pushes, **kwargs)
-        # The check waited on a lock past the lease; another run took the person over.
+        # The check waited on a lock for most of the lease, or past it.
         async with SessionLocal() as other, other.begin():
-            await other.execute(
-                text("UPDATE marketo_person SET lease_token = gen_random_uuid()")
-            )
+            await other.execute(text(f"UPDATE marketo_person SET {lost}"))
         return checked
 
     monkeypatch.setattr(marketo_sync._Run, "_check", check_then_lose_the_lease)

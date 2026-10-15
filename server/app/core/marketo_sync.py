@@ -1514,7 +1514,10 @@ class _Run:
                             MarketoPerson.id == any_(_uuid_array(x.person_id for x in leased)),
                             MarketoPerson.lease_token
                             == any_(_uuid_array(x.lease for x in leased)),
-                            MarketoPerson.lease_expires_at > func.now(),
+                            # The clock now, not the transaction's start; and the lease
+                            # must outlive the call it covers.
+                            MarketoPerson.lease_expires_at
+                            > func.clock_timestamp() + timedelta(seconds=CALL_TIMEOUT_SECONDS),
                         )
                     )
                 ).scalars()
