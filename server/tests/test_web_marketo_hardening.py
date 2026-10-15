@@ -77,6 +77,13 @@ async def test_a_retried_flash_with_a_non_ascii_digit_is_not_a_server_error(
     assert r.status_code < 500
 
 
+async def test_a_retried_flash_with_a_huge_number_shows_no_flash(browser, marketo_on, stub):
+    _, event_id = await _signed_in(browser, marketo_on)
+    r = await browser.get(f"/admin/events/{event_id}/marketo", params={"retried": "9" * 5000})
+    assert r.status_code == 200
+    assert not re.search(r"Queued \d+ leads? again", r.text)
+
+
 async def test_forged_saved_and_checked_flashes_show_nothing(browser, marketo_on, stub):
     _, event_id = await _signed_in(browser, marketo_on)  # enabled and checked
     event = await _get(event_id)
@@ -151,6 +158,10 @@ async def test_an_out_of_range_program_id_is_a_sentence_not_a_server_error(
         assert r.status_code == 422, program_id
         assert "Enter the Marketo program id as a positive whole number." in r.text
     assert (await _get(event_id)).marketo_program_id is None
+    # Past Python's int-string limit, the digits still go to core as text and get its sentence.
+    r = await _save(browser, event_id, page, program_id="9" * 5000, member_status="S")
+    assert r.status_code == 422
+    assert "Enter the Marketo program id as a positive whole number." in r.text
     # Surrounding whitespace is not a different id.
     r = await _save(browser, event_id, page, program_id="  2147483647 ", member_status="S")
     assert r.status_code == 303, r.text

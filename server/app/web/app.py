@@ -2121,7 +2121,8 @@ async def event_marketo(
     state = params.get("state") or None
     if state is not None and state not in marketo_sync.STATES:
         raise HTTPException(422)
-    # Each flash names what it reports, so a stale or forged link shows nothing.
+    # Saved and Check passed name the revision or check time they report, so a stale or forged
+    # link shows nothing. The retried count is display-only and not bound.
     notice = None
     if params.get("saved") == str(event.configuration_revision):
         notice = "Saved."
@@ -2129,8 +2130,8 @@ async def event_marketo(
         event.marketo_checked_at
     ):
         notice = "Check passed."
-    elif params.get("retried", "").isdigit():
-        retried = int(params["retried"])
+    elif (raw := params.get("retried", "")).isascii() and raw.isdigit() and len(raw) <= 9:
+        retried = int(raw)
         notice = (
             f"Queued {retried} lead{'' if retried == 1 else 's'} again."
             if retried
@@ -2145,7 +2146,7 @@ def _program_id(raw: str) -> int | str | None:
         return None
     # Anything but a plain whole number goes through as text, so that core refuses it with
     # its own sentence.
-    return int(raw) if raw.isascii() and raw.isdigit() else raw
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 20 else raw
 
 
 @web.post("/events/{event_id}/marketo")
