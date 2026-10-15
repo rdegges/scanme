@@ -17,13 +17,14 @@ import uuid
 import pytest
 from sqlalchemy import select, text
 
+from app.api import events as events_api
 from app.api import leads as leads_api
 from app.core import consent
 from app.core import leads as lead_ops
 from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.models import Event, Lead
-from app.schemas import LeadCreate
+from app.schemas import EventPatch, LeadCreate
 from tests.helpers import auth, create_event, otp_login
 
 DECIDED = "2026-05-04T17:05:00Z"
@@ -264,3 +265,42 @@ async def test_retiring_a_notice_and_assigning_it_never_leave_an_attendee_event_
         mode = (await db.execute(select(Event.consent_mode).where(Event.id == ev))).scalar_one()
         active = [n for n in await consent.event_notices(db, ev) if n.retired_at is None]
     assert (mode, len(active)) == (("event_default", 0) if retire_first else ("attendee_opt_in", 1))
+
+
+async def test_an_event_patch_takes_the_notice_lock_before_the_event_lock(client):
+    """Notice retirement locks the notice, then the event. The event PATCH must take them in
+    the same order, or the two deadlock and Postgres aborts one with a 500. While a notice is
+    held, a PATCH that assigns it must wait without holding the event."""
+    owner, _, ev, notice_id = await _setup(client)
+    holder = SessionLocal()
+    try:
+        await holder.begin()
+        await holder.execute(
+            select(consent.ConsentNotice.id)
+            .where(consent.ConsentNotice.id == notice_id)
+            .with_for_update()
+        )
+
+        async def patch(db):
+            body = EventPatch(consent_mode="attendee_opt_in", consent_notice_ids=[notice_id],
+                              name="Renamed Booth")
+            return await events_api.patch_event(ev, body, owner, db, "t")
+
+        blocked = asyncio.create_task(_in_own_transaction(patch))
+        for _ in range(200):
+            if await _lock_waiters() >= 1 or blocked.done():
+                break
+            await asyncio.sleep(0.05)
+        assert not blocked.done(), "the PATCH did not wait for the notice"
+        async with SessionLocal() as probe, probe.begin():
+            free = (
+                await probe.execute(
+                    text("SELECT id FROM event WHERE id = :id FOR UPDATE NOWAIT"), {"id": ev}
+                )
+            ).scalar_one()
+        assert free == ev  # the waiting PATCH holds no event lock
+        await holder.commit()
+    finally:
+        await holder.close()
+    out = await asyncio.wait_for(blocked, timeout=20)
+    assert (out.consent_mode, out.name) == ("attendee_opt_in", "Renamed Booth")

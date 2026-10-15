@@ -244,41 +244,46 @@ async def event_notices(db: AsyncSession, event_id: uuid.UUID) -> list[ConsentNo
 # --- event settings (CON-2) ----------------------------------------------------------------- #
 
 
+async def _notice_states(
+    db: AsyncSession, ids: Sequence[uuid.UUID], *, lock: bool
+) -> dict[uuid.UUID, datetime | None]:
+    """{notice id: retired_at} for the ids that exist, row-locked in id order when `lock`."""
+    q = select(ConsentNotice.id, ConsentNotice.retired_at).where(ConsentNotice.id.in_(ids))
+    if lock:
+        q = q.order_by(ConsentNotice.id).with_for_update()
+    return dict((await db.execute(q)).all())
+
+
 async def set_event_consent(
     db: AsyncSession,
     *,
     actor: CurrentUser,
     request_id: str,
     event_id: uuid.UUID,
-    mode: str,
-    notice_ids: Sequence[uuid.UUID],
+    mode: str | None,
+    notice_ids: Sequence[uuid.UUID] | None,
     expected_revision: int | None = None,
 ) -> Event:
     """Set an event's consent mode and its ordered notices. Never touches a lead's evidence.
+    None keeps the current mode or notice list.
 
-    Raises events.EventNotFound / events.EventChanged like every event configuration write."""
-    if mode not in CONSENT_MODES:
+    Lock order is the chosen notices, then the event, as in retire_notice, so the two never
+    deadlock and a retirement and an assignment of one notice serialize. Raises
+    events.EventNotFound / events.EventChanged like every event configuration write."""
+    if mode is not None and mode not in CONSENT_MODES:
         raise ConsentInvalid("Choose a consent mode.")
-    ordered = list(dict.fromkeys(notice_ids))
-    # Lock the chosen notices before the event, the order retire_notice takes them in, so a
-    # retirement and an assignment of the same notice serialize instead of both committing.
-    found = (
-        dict(
-            (
-                await db.execute(
-                    select(ConsentNotice.id, ConsentNotice.retired_at)
-                    .where(ConsentNotice.id.in_(ordered))
-                    .order_by(ConsentNotice.id)
-                    .with_for_update()
-                )
-            ).all()
-        )
-        if ordered
-        else {}
-    )
+    ordered = list(dict.fromkeys(notice_ids)) if notice_ids is not None else None
+    found = await _notice_states(db, ordered, lock=True) if ordered else {}
     event = await event_ops.lock_event(db, event_id, expected_revision=expected_revision)
     current = [n.id for n in await event_notices(db, event.id)]
-    if ordered:
+    if mode is None:
+        mode = event.consent_mode
+    if ordered is None:
+        # Keeping the list takes no notice lock. A retirement running now holds its notice and
+        # waits for this event, then counts the event's active notices again.
+        ordered = current
+        found = await _notice_states(db, ordered, lock=False) if ordered else {}
+    elif ordered:
         if set(ordered) - set(found):
             raise ConsentInvalid("A selected notice does not exist.")
         # Keeping a notice that was retired while assigned is not assigning it.

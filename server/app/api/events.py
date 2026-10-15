@@ -131,7 +131,21 @@ async def patch_event(
     mode = data.pop("consent_mode", None)
     notice_ids = data.pop("consent_notice_ids", None)
     try:
-        # The precondition is checked here, before any write; a returned 409 commits.
+        if mode is not None or notice_ids is not None:
+            # Consent settings first (spec CON-2): they lock the chosen notices before the
+            # event, the order notice retirement uses. The precondition is checked there,
+            # before any write, because a returned 409 commits. They never rewrite a lead's
+            # evidence, and a refusal below is raised, so it rolls them back too.
+            await consent.set_event_consent(
+                db,
+                actor=user,
+                request_id=request_id,
+                event_id=event_id,
+                mode=mode,
+                notice_ids=notice_ids,
+                expected_revision=expected,
+            )
+            expected = None
         event = await configuration.update(
             db,
             actor=user,
@@ -140,20 +154,6 @@ async def patch_event(
             expected_revision=expected,
             changes=data,
         )
-        if mode is not None or notice_ids is not None:
-            # Consent settings (spec CON-2) never rewrite a lead's evidence. A refusal is raised,
-            # so it also rolls back the metadata change above.
-            if notice_ids is None:
-                notice_ids = [n.id for n in await consent.event_notices(db, event_id)]
-            event = await consent.set_event_consent(
-                db,
-                actor=user,
-                request_id=request_id,
-                event_id=event_id,
-                mode=mode or event.consent_mode,
-                notice_ids=notice_ids,
-            )
-            await db.refresh(event)
     except configuration.EventNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found") from exc
     except configuration.EventChanged as exc:
