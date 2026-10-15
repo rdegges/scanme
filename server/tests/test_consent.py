@@ -629,9 +629,32 @@ async def test_an_email_correction_marks_old_and_new_groups_after_touch(
 async def test_mark_group_reevaluate_never_touches_lead_evidence(client):
     tok, _, ev = await _setup(client)
     lead_id = await _lead(client, tok, ev)
-    before = _evidence(await _row(lead_id))
+    stored = await _row(lead_id)
+    before = _evidence(stored)
+    # A real sync row for the lead, so the mark writes something.
     async with SessionLocal() as db, db.begin():
-        assert await consent.mark_group_reevaluate(db, ev, "anyone@example.com") is None
+        connection = uuid.uuid4()
+        await db.execute(
+            text("INSERT INTO marketo_connection (id, connection_fp) VALUES (:id, :fp)"),
+            {"id": connection, "fp": "f" * 64},
+        )
+        await db.execute(
+            text(
+                "INSERT INTO marketo_sync (lead_id, event_id, connection_id, state) "
+                "VALUES (:lead, :event, :connection, 'queued')"
+            ),
+            {"lead": lead_id, "event": ev, "connection": connection},
+        )
+    async with SessionLocal() as db, db.begin():
+        assert await consent.mark_group_reevaluate(db, ev, stored.email) is None
+    async with SessionLocal() as db:
+        reevaluate_at = (
+            await db.execute(
+                text("SELECT reevaluate_at FROM marketo_sync WHERE lead_id = :lead"),
+                {"lead": lead_id},
+            )
+        ).scalar_one()
+    assert reevaluate_at is not None
     assert _evidence(await _row(lead_id)) == before
     async with SessionLocal() as db:
         mode = (await db.execute(select(Event.consent_mode).where(Event.id == ev))).scalar_one()
