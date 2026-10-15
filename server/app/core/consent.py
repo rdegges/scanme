@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from sqlalchemy import any_, delete, func, literal, select
+from sqlalchemy import delete, func, literal, select
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, array_agg
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -132,7 +132,8 @@ async def create_notice(
             raise ConsentInvalid(f"The {label} must be at most {limit} characters.")
     url = values["privacy_url"]
     parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.netloc or any(c.isspace() for c in url):
+    # Exact-prefix check, case-sensitive like the DB CHECK (urlsplit lowercases the scheme).
+    if not url.startswith("https://") or not parts.netloc or any(c.isspace() for c in url):
         raise ConsentInvalid("The privacy notice URL must be an https URL.")
     taken = (
         await db.execute(
@@ -399,7 +400,9 @@ def _hold(lead: Lead, mode: str | None, declined_ids: set[uuid.UUID]) -> str | N
     if decision == "pending":
         return "consent_pending"
     if decision == "granted":
-        return None
+        # A grant is processable only with a basis to process on; a granted row without one
+        # (possible for legacy rows) stays held, so the gate fails closed.
+        return None if lead.consent_basis in ("consent", "legitimate_interest") else "consent"
     if mode == "attendee_opt_in":
         return "consent_not_asked"
     # not_asked on an event-default event keeps the rule from before attendee consent.
@@ -409,44 +412,41 @@ def _hold(lead: Lead, mode: str | None, declined_ids: set[uuid.UUID]) -> str | N
 async def processing_holds(db: AsyncSession, leads: Sequence[Lead]) -> dict[uuid.UUID, str | None]:
     """{lead id: hold or None} for a batch, from one grouped query: each event's current mode
     plus the declined leads of every same-event email group in the batch. A declined lead
-    anywhere in the group (primary or duplicate) holds the others."""
+    anywhere in the group (primary or duplicate) holds the others. Postgres `lower()` folds
+    every email on both sides of the join, so one engine decides who shares a group."""
     if not leads:
         return {}
-    event_ids = {lead.event_id for lead in leads}
-    emails = sorted({lead.email.lower() for lead in leads if lead.email})
-    email_lower = func.lower(Lead.email)
-    declined = (
+    batch = (
         select(
-            Lead.event_id.label("event_id"),
-            email_lower.label("email"),
-            array_agg(Lead.id).label("ids"),
+            func.unnest(_uuid_array(lead.id for lead in leads)).label("lead_id"),
+            func.unnest(_uuid_array(lead.event_id for lead in leads)).label("event_id"),
+            func.unnest(literal([lead.email for lead in leads], type_=ARRAY(Lead.email.type)))
+            .label("email"),
         )
-        .where(
-            Lead.consent_decision == "declined",
-            Lead.event_id == any_(_uuid_array(event_ids)),
-            email_lower == any_(literal(emails, type_=ARRAY(Lead.email.type))),
-        )
-        .group_by(Lead.event_id, email_lower)
+    ).subquery()
+    declined = (
+        select(Lead.id, Lead.event_id, Lead.email)
+        .where(Lead.consent_decision == "declined")
         .subquery()
     )
     rows = await db.execute(
-        select(Event.id, Event.consent_mode, declined.c.email, declined.c.ids)
-        .select_from(Event)
-        .outerjoin(declined, declined.c.event_id == Event.id)
-        .where(Event.id == any_(_uuid_array(event_ids)))
-    )
-    modes: dict[uuid.UUID, str] = {}
-    groups: dict[tuple[uuid.UUID, str], set[uuid.UUID]] = {}
-    for event_id, mode, email, ids in rows.all():
-        modes[event_id] = mode
-        if email is not None:
-            groups[(event_id, email)] = set(ids)
-    return {
-        lead.id: _hold(
-            lead,
-            modes.get(lead.event_id),
-            groups.get((lead.event_id, lead.email.lower()), set()) if lead.email else set(),
+        select(
+            batch.c.lead_id,
+            Event.consent_mode,
+            array_agg(declined.c.id).filter(declined.c.id.is_not(None)),
         )
+        .select_from(batch)
+        .join(Event, Event.id == batch.c.event_id)
+        .outerjoin(
+            declined,
+            (declined.c.event_id == batch.c.event_id)
+            & (func.lower(declined.c.email) == func.lower(batch.c.email)),
+        )
+        .group_by(batch.c.lead_id, Event.consent_mode)
+    )
+    found = {lead_id: (mode, set(ids or ())) for lead_id, mode, ids in rows.all()}
+    return {
+        lead.id: _hold(lead, *found.get(lead.id, (None, set())))
         for lead in leads
     }
 
