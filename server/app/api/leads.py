@@ -168,8 +168,29 @@ async def _fold_duplicate(
     return await _lead_out(db, primary)
 
 
+async def _refold(
+    db: AsyncSession,
+    event: Event,
+    user: CurrentUser,
+    body: LeadCreate,
+    request_id: str,
+    retried: bool,
+) -> tuple[int, dict, dict | None]:
+    """The primary a duplicate folds into was deleted while the fold waited for its lock. Run
+    the capture again once, so it becomes the new primary and keeps its own decision. A second
+    miss is the in-flight 409, which the phone retries with the same bytes."""
+    if retried:
+        raise HTTPException(status.HTTP_409_CONFLICT, "request already in flight")
+    return await _create_lead_with_dedup(db, event, user, body, request_id, retried=True)
+
+
 async def _create_lead_with_dedup(
-    db: AsyncSession, event: Event, user: CurrentUser, body: LeadCreate, request_id: str
+    db: AsyncSession,
+    event: Event,
+    user: CurrentUser,
+    body: LeadCreate,
+    request_id: str,
+    retried: bool = False,
 ) -> tuple[int, dict, dict | None]:
     email = str(body.email).lower() if body.email else None
     _validate_image_object_key(body.image_object_key, user)
@@ -202,7 +223,10 @@ async def _create_lead_with_dedup(
         ).scalar_one_or_none()
         if prim is not None:
             if not body.image_object_key:
-                out = await _fold_duplicate(db, user, request_id, prim, body)
+                try:
+                    out = await _fold_duplicate(db, user, request_id, prim, body)
+                except corrections.LeadNotFound:
+                    return await _refold(db, event, user, body, request_id, retried)
                 return status.HTTP_200_OK, out, None
             # A reviewed/offline photo may already have an email at ingest. Keep the capture
             # and its original, like a duplicate discovered by OCR, rather than discarding it.
@@ -309,7 +333,10 @@ async def _create_lead_with_dedup(
                     select(Lead).where(Lead.client_uuid == body.client_uuid)
                 )).scalar_one()
         if new_id is None:
-            out = await _fold_duplicate(db, user, request_id, winner, body)
+            try:
+                out = await _fold_duplicate(db, user, request_id, winner, body)
+            except corrections.LeadNotFound:
+                return await _refold(db, event, user, body, request_id, retried)
             return status.HTTP_200_OK, out, None
 
     if image is not None:
