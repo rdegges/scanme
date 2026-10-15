@@ -543,8 +543,9 @@ async def test_counts_holds_and_the_per_lead_table(browser, marketo_on, stub):
     assert '<div><dt>Waiting</dt><dd>3</dd></div>' in page.text
     assert "Needs review</dt><dd>1" in page.text
     assert "Email belongs to another Marketo person</dt><dd>1" in page.text
-    # The collision and the conflict are shown, with what resolves them. "Use existing person"
-    # ships with the worker that records these holds (spec §13, PR 10).
+    # The collision and the conflict are shown, with what resolves them. PR 9 ships
+    # use_existing_person(); the portal action and its activity record are
+    # https://snyksec.atlassian.net/browse/AI-4108.
     assert "Correct this lead’s email" in page.text
     assert "Use existing person" not in page.text
     assert "membership failed (1013)" in page.text and "Marketo 1013" in page.text
