@@ -625,7 +625,7 @@ async def test_an_email_correction_marks_old_and_new_groups_after_touch(
     assert len(reevaluations) == 2
 
 
-async def test_mark_group_reevaluate_is_a_no_op_until_the_sync_table_exists(client):
+async def test_mark_group_reevaluate_never_touches_lead_evidence(client):
     tok, _, ev = await _setup(client)
     lead_id = await _lead(client, tok, ev)
     before = _evidence(await _row(lead_id))
