@@ -139,17 +139,18 @@ async def test_a_program_or_status_change_clears_the_check_and_disables(marketo_
         "marketo_member_status", "marketo_enabled", "marketo_checked_at", "marketo_check_digest",
     }
 
-    # Asking to stay enabled while retargeting is refused, and nothing is written.
+    # A save that keeps "enabled" ticked while retargeting still disables: the old Check
+    # proved the old target only. Enabling again needs a Check for the new one.
     await _sql(
         "UPDATE event SET marketo_enabled = true, marketo_checked_at = now(), "
         "marketo_check_digest = :d WHERE id = :id",
         id=event_id, d=marketo_sync.check_digest(marketo_on, PROGRAM, "Attended"),
     )
+    event = await _settings(actor, event_id, program_id=PROGRAM + 5, enabled=True)
+    assert (event.marketo_enabled, event.marketo_checked_at) == (False, None)
     with pytest.raises(marketo_sync.MarketoCheckRequired):
-        await _settings(actor, event_id, program_id=PROGRAM + 5, enabled=True)
-    after = await _get(event_id)
-    assert after.marketo_program_id == PROGRAM and after.marketo_enabled is True
-    assert len(await _activity("event.marketo_settings_changed")) == 1
+        await _settings(actor, event_id, enabled=True)
+    assert len(await _activity("event.marketo_settings_changed")) == 2
 
 
 async def test_every_settings_write_bumps_the_generation_and_marks_the_event_rows(marketo_on):
@@ -440,13 +441,18 @@ async def test_the_purge_removes_persons_retired_more_than_30_days_ago_only(mark
     assert (again.unbound, again.deleted) == (0, 0)
 
 
-async def test_the_hourly_backstop_runs_the_purge(marketo_on):
+@pytest.mark.parametrize("provider", ["stub", "disabled"])
+async def test_the_hourly_backstop_runs_the_purge_also_with_marketo_off(
+    marketo_on, monkeypatch, provider
+):
     actor = await _actor()
     event_id = await _event(actor.id, marketo_on)
     async with SessionLocal() as db, db.begin():
         await marketo_sync.register_connection(db)
     expired = await _retired("31 days")
     lead_id, person_id = await _bound_row(event_id, actor.id, expired, "gone@example.com")
+    # Turning Marketo off must not keep a retired instance's bindings past their 30 days.
+    monkeypatch.setattr(settings, "marketo_provider", provider)
     await sweep_marketo_backstop({})
     async with SessionLocal() as db:
         assert await db.get(MarketoPerson, person_id) is None

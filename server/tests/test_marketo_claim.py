@@ -121,12 +121,12 @@ async def test_a_stale_claim_is_reclaimed_with_a_new_token(marketo_on):
     _, lead_id = await _queued(owner, marketo_on)
     [first] = await _claim()
     await _sql(
-        "UPDATE marketo_sync SET started_at = now() - :age WHERE lead_id = :id",
+        "UPDATE marketo_sync SET started_at = now() - CAST(:age AS interval) WHERE lead_id = :id",
         age=marketo_sync.CLAIM_STALE_AFTER - timedelta(minutes=1), id=lead_id,
     )
     assert await _claim() == []  # not stale yet
     await _sql(
-        "UPDATE marketo_sync SET started_at = now() - :age WHERE lead_id = :id",
+        "UPDATE marketo_sync SET started_at = now() - CAST(:age AS interval) WHERE lead_id = :id",
         age=marketo_sync.CLAIM_STALE_AFTER + timedelta(minutes=1), id=lead_id,
     )
     [second] = await _claim()
@@ -287,7 +287,9 @@ async def test_a_bound_row_previews_the_update_by_id_partition(marketo_on):
     owner = await _owner()
     event_id, lead_id = await _queued(owner, marketo_on, dry_run=True)
     person_id = await _person("pat.lane@example.com", marketo_lead_id=31337)
-    await _sql("UPDATE marketo_sync SET person_id = :p WHERE lead_id = :id", p=person_id, id=lead_id)
+    await _sql(
+        "UPDATE marketo_sync SET person_id = :p WHERE lead_id = :id", p=person_id, id=lead_id
+    )
     [claim] = await _claim()
     outcome = await _dry(claim)
     assert outcome.preview.partition == "updateOnly"

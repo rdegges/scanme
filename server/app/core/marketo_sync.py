@@ -1,14 +1,18 @@
-"""Marketo sync rows, the connection registry, and the eligibility sweep (spec MKT-2–MKT-4).
+"""Marketo sync rows, the connection registry, the eligibility sweep, the admin controls, the
+claim, and the dry run (spec MKT-2–MKT-5).
 
-Nothing here reaches Marketo. The sweep decides, from scanme's own data, which primary leads of
-an enabled event may be pushed (`queued`) and which wait with a reason (`held`); the worker
-that claims queued rows and calls Marketo comes later. With `MARKETO_PROVIDER=disabled` the
-registry and the sweep write nothing at all.
+Only `check_event` reaches Marketo, through the client it is given, and it holds no database
+transaction while it waits. The sweep decides, from scanme's own data, which primary leads of
+an enabled event may be pushed (`queued`) and which wait with a reason (`held`). The claim
+hands queued rows to a worker under a token, and every later write names that token, so a
+worker whose claim was taken over writes nothing. The dry run records what a push would have
+been, never its values. With `MARKETO_PROVIDER=disabled` the registry and the sweep write
+nothing at all.
 
-Locks: the sweep never waits on a lock. It takes events (key share), then leads (share), then
-sync rows (update), each with SKIP LOCKED, so a row someone else is changing is simply left
-for the next run. Everyone else follows the total order lead -> capture_image -> marketo_sync
--> marketo_person, and several sync rows are always locked in lead id order.
+Locks: the sweep and the claim never wait on a lock. They take events (key share), then leads
+(share), then sync rows (update), each with SKIP LOCKED, so a row someone else is changing is
+simply left for the next run. Everyone else follows the total order lead -> capture_image ->
+marketo_sync -> marketo_person, and several sync rows are always locked in lead id order.
 
 Holds the sweep derives: disabled, connection_changed, duplicate, no_email, the consent holds,
 review, extraction_pending. Holds only the worker can decide (it needs a Marketo lookup or the
@@ -20,19 +24,37 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import and_, any_, case, delete, exists, func, literal, not_, or_, select, update
+from sqlalchemy import (
+    String,
+    and_,
+    any_,
+    case,
+    delete,
+    exists,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core import consent, export
+from app.core import activity, consent, export
+from app.core import events as event_ops
 from app.core.extraction import valid_email
 from app.core.lead_views import custom_values_by_lead
-from app.core.marketo import connection_fingerprint
+from app.core.marketo import MarketoClient, connection_fingerprint
 from app.core.security import now
+from app.database import SessionLocal
+from app.deps import CurrentUser
 from app.models import (
     MARKETO_SYNC_STATES,
     Event,
@@ -211,6 +233,82 @@ def _next(
     return "queued", None
 
 
+@dataclass(frozen=True)
+class _Facts:
+    """What eligibility needs beyond the lead rows, loaded once for a batch."""
+
+    holds: dict[uuid.UUID, str | None]
+    open_jobs: set[uuid.UUID]
+    custom: dict[uuid.UUID, dict[str, Any]]
+
+
+async def _lead_facts(db: AsyncSession, leads: Sequence[Lead]) -> _Facts:
+    lead_ids = [lead.id for lead in leads]
+    open_jobs = set(
+        (
+            await db.execute(
+                select(ExtractionJob.lead_id).where(
+                    ExtractionJob.lead_id == any_(_uuid_array(lead_ids)),
+                    ExtractionJob.state.in_(("queued", "running")),
+                )
+            )
+        ).scalars()
+    )
+    custom = {
+        lead_id: {cv.key: cv.value for cv in cvs}
+        for lead_id, cvs in (await custom_values_by_lead(db, lead_ids)).items()
+    }
+    return _Facts(await consent.processing_holds(db, leads), open_jobs, custom)
+
+
+def _lead_hold(row: MarketoSync, lead: Lead, event: Event, connection: Connection, facts: _Facts):
+    return _gate(event, row.connection_id, connection) or _hold(
+        lead, facts.holds[lead.id], lead.id in facts.open_jobs
+    )
+
+
+def _decide(
+    row: MarketoSync, lead: Lead, event: Event, connection: Connection, facts: _Facts
+) -> tuple[str, str | None]:
+    """The state and hold an existing row should have now (the sweep's per-row decision)."""
+    hold = _lead_hold(row, lead, event, connection, facts)
+    kind = None
+    if hold is None:
+        digest = payload_digest(marketo_payload(lead, facts.custom.get(lead.id, {})))
+        kind = run_kind(row, event, digest)
+    changed = row.snapshot_lead_updated_at is None or lead.updated_at > (
+        row.snapshot_lead_updated_at
+    )
+    return _next(
+        row,
+        hold,
+        kind,
+        lead_changed=changed,
+        changed_since_attempt=row.claim_at is None or lead.updated_at > row.claim_at,
+        reevaluate=row.reevaluate_at is not None,
+    )
+
+
+def _apply(
+    row: MarketoSync,
+    decision: tuple[str, str | None],
+    lead: Lead,
+    stamp: datetime,
+    before: tuple[str, str | None] | None = None,
+) -> None:
+    """Write a decision. `updated_at` (and a queued row's `next_attempt_at`) move only when
+    the state or the hold differs from `before`, the row's state as others last saw it."""
+    if before is None:
+        before = (row.state, row.hold_reason)
+    if decision != before:
+        if decision[0] == "queued":
+            row.next_attempt_at = stamp
+        row.updated_at = stamp
+    row.state, row.hold_reason = decision
+    row.reevaluate_at = None
+    row.snapshot_lead_updated_at = lead.updated_at
+
+
 # --- the connection registry (MKT-3) -------------------------------------------------------- #
 
 
@@ -380,31 +478,16 @@ async def sweep_marketo_eligibility(
         if (lead.id in rows and rows[lead.id].state != "running")
         or (lead.id not in existing and lead.dedup_state == "primary" and lead.event_id in live)
     ]
-    holds = await consent.processing_holds(db, leads)
-    lead_ids = [lead.id for lead in leads]
-    open_jobs = set(
-        (
-            await db.execute(
-                select(ExtractionJob.lead_id).where(
-                    ExtractionJob.lead_id == any_(_uuid_array(lead_ids)),
-                    ExtractionJob.state.in_(("queued", "running")),
-                )
-            )
-        ).scalars()
-    )
-    custom = {
-        lead_id: {cv.key: cv.value for cv in cvs}
-        for lead_id, cvs in (await custom_values_by_lead(db, lead_ids)).items()
-    }
+    facts = await _lead_facts(db, leads)
     stamp = now()
     evaluated = created = 0
     for lead in leads:
         event = events[lead.event_id]
         row = rows.get(lead.id)
-        hold = _gate(event, row.connection_id if row else connection.id, connection) or _hold(
-            lead, holds[lead.id], lead.id in open_jobs
-        )
         if row is None:
+            hold = _gate(event, connection.id, connection) or _hold(
+                lead, facts.holds[lead.id], lead.id in facts.open_jobs
+            )
             state = "held" if hold else "queued"
             inserted = await db.execute(
                 insert(MarketoSync)
@@ -424,27 +507,7 @@ async def sweep_marketo_eligibility(
                 created += 1
                 evaluated += 1
             continue
-        kind = None
-        if hold is None:
-            digest = payload_digest(marketo_payload(lead, custom.get(lead.id, {})))
-            kind = run_kind(row, event, digest)
-        changed = row.snapshot_lead_updated_at is None or lead.updated_at > (
-            row.snapshot_lead_updated_at
-        )
-        state, reason = _next(
-            row,
-            hold,
-            kind,
-            lead_changed=changed,
-            changed_since_attempt=row.claim_at is None or lead.updated_at > row.claim_at,
-            reevaluate=row.reevaluate_at is not None,
-        )
-        if (state, reason) != (row.state, row.hold_reason):
-            if state == "queued":
-                row.next_attempt_at = stamp
-            row.state, row.hold_reason, row.updated_at = state, reason, stamp
-        row.reevaluate_at = None
-        row.snapshot_lead_updated_at = lead.updated_at
+        _apply(row, _decide(row, lead, event, connection, facts), lead, stamp)
         evaluated += 1
     await db.flush()
     return SweepBatch(candidates=len(ids), evaluated=evaluated, created=created, last=ids[-1])
@@ -481,3 +544,663 @@ async def forget_lead(db: AsyncSession, lead: Lead) -> None:
                 ~exists().where(MarketoSync.person_id == person_id),
             )
         )
+
+
+# --- the enable gate and the settings (MKT-5) ----------------------------------------------- #
+
+
+class MarketoSettingsInvalid(Exception):
+    """A refused Marketo setting with a user-facing sentence (422)."""
+
+
+class MarketoCheckRequired(Exception):
+    """Enabling needs a passing Check for the current connection, program, and status."""
+
+
+class MarketoCheckStale(Exception):
+    """The settings or the connection changed while Marketo answered: nothing was stored."""
+
+
+class MarketoUnavailable(Exception):
+    """Marketo is disabled in this deployment (`MARKETO_PROVIDER=disabled`)."""
+
+
+_MAX_PROGRAM_ID = 2**31 - 1  # INTEGER
+
+
+def _clean(program_id: int | None, member_status: str | None) -> tuple[int | None, str | None]:
+    if program_id is not None and (
+        isinstance(program_id, bool)
+        or not isinstance(program_id, int)
+        or not 1 <= program_id <= _MAX_PROGRAM_ID
+    ):
+        raise MarketoSettingsInvalid("Enter the Marketo program id as a positive whole number.")
+    if member_status is not None:
+        member_status = member_status.strip() or None
+    if member_status is not None and len(member_status) > 80:
+        raise MarketoSettingsInvalid("Enter a member status of 80 characters or fewer.")
+    return program_id, member_status
+
+
+async def _mark_event(db: AsyncSession, event_id: uuid.UUID) -> None:
+    """Ask the sweep to re-check every sync row of the event, in the one multi-row lock order."""
+    await consent._mark_reevaluate(db, MarketoSync.event_id == event_id)
+
+
+async def set_marketo_settings(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    event_id: uuid.UUID,
+    program_id: int | None,
+    member_status: str | None,
+    dry_run: bool,
+    enabled: bool,
+    expected_revision: int | None = None,
+) -> Event:
+    """Save an event's Marketo settings: the whole form, like every event configuration write.
+
+    A new program or status clears the stored Check and disables the event, whatever the form
+    asked: the Check proved the old target only. `enabled` can become true only with a stored
+    Check for this connection, program, and status. Every change bumps
+    `marketo_config_generation` and marks the event's sync rows for the sweep.
+
+    Raises MarketoSettingsInvalid, MarketoCheckRequired, events.EventNotFound / EventChanged."""
+    program_id, member_status = _clean(program_id, member_status)
+    if enabled and (program_id is None or member_status is None):
+        raise MarketoSettingsInvalid("Set the program and the member status first.")
+    event = await event_ops.lock_event(db, event_id, expected_revision=expected_revision)
+    changed = []
+    if program_id != event.marketo_program_id:
+        changed.append("marketo_program_id")
+    if member_status != event.marketo_member_status:
+        changed.append("marketo_member_status")
+    if bool(dry_run) != event.marketo_dry_run:
+        changed.append("marketo_dry_run")
+    retarget = (program_id, member_status) != (
+        event.marketo_program_id,
+        event.marketo_member_status,
+    )
+    if retarget:
+        enabled = False
+        changed += [
+            name
+            for name in ("marketo_checked_at", "marketo_check_digest")
+            if getattr(event, name) is not None
+        ]
+    elif enabled and not event.marketo_enabled:
+        fp = connection_fingerprint(settings)
+        if (
+            fp is None
+            or event.marketo_checked_at is None
+            or event.marketo_check_digest != check_digest(fp, program_id, member_status)
+        ):
+            raise MarketoCheckRequired()
+    if bool(enabled) != event.marketo_enabled:
+        changed.append("marketo_enabled")
+    if not changed:
+        return event
+    if retarget:
+        event.marketo_checked_at = event.marketo_check_digest = None
+    event.marketo_program_id, event.marketo_member_status = program_id, member_status
+    event.marketo_dry_run, event.marketo_enabled = bool(dry_run), bool(enabled)
+    event.marketo_config_generation += 1
+    event_ops.bump(event)
+    await db.flush()
+    await _mark_event(db, event.id)
+    await activity.record(
+        db,
+        actor_id=actor.id,
+        action="event.marketo_settings_changed",
+        target_type="event",
+        target_id=event.id,
+        request_id=request_id,
+        changed_fields=changed,
+    )
+    return event
+
+
+# --- Check and connection adoption (MKT-1, MKT-3, MKT-5) ------------------------------------ #
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    checked_at: datetime
+    adopted: int  # rows moved from an earlier connection to the current one
+
+
+async def check_event(
+    client: MarketoClient,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    event_id: uuid.UUID,
+    sessions=SessionLocal,
+) -> CheckResult:
+    """Check the event's program and status against Marketo and store the result, then adopt
+    the event's rows from any earlier connection.
+
+    No transaction is open while Marketo answers (MKT-1): the settings are read and committed
+    first, and the result is stored in a second transaction only if the settings and the
+    connection are still the ones that were checked. So call this outside a request
+    transaction. A failed Check raises the client's MarketoError and stores nothing.
+
+    Raises MarketoUnavailable, MarketoSettingsInvalid, MarketoCheckStale, MarketoError,
+    events.EventNotFound."""
+    async with sessions() as db, db.begin():
+        connection = await register_connection(db)
+        if connection is None:
+            raise MarketoUnavailable()
+        event = await db.get(Event, event_id)
+        if event is None:
+            raise event_ops.EventNotFound()
+        program_id, member_status = event.marketo_program_id, event.marketo_member_status
+        if program_id is None or member_status is None:
+            raise MarketoSettingsInvalid("Set the program and the member status first.")
+    await client.check(program_id, member_status)
+    async with sessions() as db, db.begin():
+        current = await register_connection(db)
+        event = await event_ops.lock_event(db, event_id)
+        if current != connection or (event.marketo_program_id, event.marketo_member_status) != (
+            program_id,
+            member_status,
+        ):
+            raise MarketoCheckStale()
+        stamp = now()
+        event.marketo_checked_at = stamp
+        event.marketo_check_digest = check_digest(connection.fp, program_id, member_status)
+        await db.flush()
+        adopted = await adopt_connection(db, event, connection)
+        await activity.record(
+            db,
+            actor_id=actor.id,
+            action="event.marketo_checked",
+            target_type="event",
+            target_id=event.id,
+            request_id=request_id,
+            changed_fields=["marketo_checked_at", "marketo_check_digest"],
+            counts={"adopted": adopted},
+        )
+    return CheckResult(checked_at=stamp, adopted=adopted)
+
+
+# What a row forgets when it moves to another connection: every remote fact, the binding, and
+# the attempts spent against the old instance.
+_ADOPTION_RESET = {
+    "person_id": None,
+    "phase": None,
+    "target_generation": None,
+    "sent_lead_updated_at": None,
+    "sent_payload_digest": None,
+    "sent_mode": None,
+    "upsert_outcome": None,
+    "upsert_code": None,
+    "membership_outcome": None,
+    "membership_code": None,
+    "last_error": None,
+    "last_attempt_at": None,
+    "synced_at": None,
+    "attempts": 0,
+    "claim_token": None,
+    "claim_at": None,
+    "started_at": None,
+    "snapshot_payload_digest": None,
+    "reevaluate_at": None,
+}
+
+
+async def adopt_connection(db: AsyncSession, event: Event, connection: Connection) -> int:
+    """Move the event's rows from earlier connections to `connection` (MKT-3): unbound, with
+    no phase, sent facts, or outcomes, and the state their fresh eligibility gives (queued
+    rows start again with a lookup and a full run). The caller holds the event lock and has
+    just stored a passing Check for `connection`. Running rows are taken too: clearing the
+    claim token fences out a worker still talking to the old instance. Persons of the old
+    connection stay until the purge. Returns the number of rows adopted."""
+    s = MarketoSync
+    stale = and_(s.event_id == event.id, s.connection_id != connection.id)
+    leads = list(
+        (
+            await db.execute(
+                select(Lead)
+                .where(Lead.id.in_(select(s.lead_id).where(stale)))
+                .order_by(Lead.id)
+                .with_for_update(read=True)
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+    )
+    if not leads:
+        return 0
+    rows = {
+        row.lead_id: row
+        for row in (
+            await db.execute(
+                select(s)
+                .where(s.lead_id == any_(_uuid_array(lead.id for lead in leads)), stale)
+                .order_by(s.lead_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+    }
+    leads = [lead for lead in leads if lead.id in rows]
+    facts = await _lead_facts(db, leads)
+    stamp = now()
+    for lead in leads:
+        row = rows[lead.id]
+        before = (row.state, row.hold_reason)
+        for column, value in _ADOPTION_RESET.items():
+            setattr(row, column, value)
+        row.connection_id, row.state, row.hold_reason = connection.id, "queued", None
+        _apply(row, _decide(row, lead, event, connection, facts), lead, stamp, before)
+    await db.flush()
+    return len(rows)
+
+
+# --- the retired-connection purge (MKT-3) --------------------------------------------------- #
+
+RETIRED_PURGE_AFTER = timedelta(days=30)
+PURGE_BATCH = 500
+
+
+@dataclass(frozen=True)
+class PurgeResult:
+    unbound: int  # sync rows whose binding was cleared
+    deleted: int  # persons deleted
+
+
+async def purge_retired_persons(db: AsyncSession, *, limit: int = PURGE_BATCH) -> PurgeResult:
+    """One batch of the purge: persons of connections retired more than 30 days ago. Their
+    sync rows lose the binding first (the foreign key refuses a dangling one), in the lock
+    order sync row -> person; the rows themselves stay, held until a Check adopts them.
+    Never waits on a lock: a locked row or person waits for the next run."""
+    p, s = MarketoPerson, MarketoSync
+    expired = select(MarketoConnection.id).where(
+        MarketoConnection.retired_at < func.now() - RETIRED_PURGE_AFTER
+    )
+    bound = list(
+        (
+            await db.execute(
+                select(s.lead_id)
+                .join(p, p.id == s.person_id)
+                .where(p.connection_id.in_(expired))
+                .order_by(s.lead_id)
+                .limit(limit)
+                .with_for_update(of=s, skip_locked=True)
+            )
+        ).scalars()
+    )
+    if bound:
+        await db.execute(
+            update(s).where(s.lead_id == any_(_uuid_array(bound))).values(person_id=None)
+        )
+    unreferenced = ~exists().where(s.person_id == p.id)
+    persons = list(
+        (
+            await db.execute(
+                select(p.id)
+                .where(p.connection_id.in_(expired), unreferenced)
+                .order_by(p.id)
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            )
+        ).scalars()
+    )
+    if persons:
+        await db.execute(delete(p).where(p.id == any_(_uuid_array(persons)), unreferenced))
+    return PurgeResult(unbound=len(bound), deleted=len(persons))
+
+
+# --- Retry (MKT-4) -------------------------------------------------------------------------- #
+
+
+async def retry_failed(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    event_id: uuid.UUID,
+    lead_ids: Sequence[uuid.UUID] | None = None,
+) -> int:
+    """Admin Retry: the event's failed rows (all, or those of `lead_ids`) get their attempts
+    back and queue again. A row that failed at `phase='upserted'` resumes at membership; the
+    upsert is never repeated. The failed claim no longer counts against the row (`claim_at`
+    is cleared), so a hold that comes and goes does not undo the Retry. The sweep re-checks
+    each row. Returns the number of rows; zero records nothing."""
+    if (await db.execute(select(Event.id).where(Event.id == event_id))).first() is None:
+        raise event_ops.EventNotFound()
+    s = MarketoSync
+    query = select(s.lead_id).where(s.event_id == event_id, s.state == "failed")
+    if lead_ids is not None:
+        query = query.where(s.lead_id == any_(_uuid_array(lead_ids)))
+    ids = list((await db.execute(query.order_by(s.lead_id).with_for_update())).scalars())
+    if not ids:
+        return 0
+    await db.execute(
+        update(s)
+        .where(s.lead_id == any_(_uuid_array(ids)))
+        .values(
+            state="queued",
+            attempts=0,
+            claim_at=None,
+            next_attempt_at=func.now(),
+            updated_at=func.now(),
+            reevaluate_at=func.clock_timestamp(),
+        )
+    )
+    await activity.record(
+        db,
+        actor_id=actor.id,
+        action="marketo.retry_requested",
+        target_type="event",
+        target_id=event_id,
+        request_id=request_id,
+        counts={"rows": len(ids)},
+    )
+    return len(ids)
+
+
+# --- the claim (MKT-4) ---------------------------------------------------------------------- #
+
+CLAIM_BATCH = 100
+# A claim this old belongs to a worker that died. One run makes at most 40 calls of at most
+# 30 s each (MKT-1), so a live run finishes well inside it.
+CLAIM_STALE_AFTER = timedelta(minutes=30)
+STALE_CLAIM_ERROR = "stale_claim: the worker did not finish"
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A worker's hold on one row. Every write it makes names `token`."""
+
+    lead_id: uuid.UUID
+    event_id: uuid.UUID
+    token: uuid.UUID
+    attempts: int
+    generation: int  # the event's marketo_config_generation when claimed
+    lead_updated_at: datetime
+    payload_digest: str
+
+
+def _claimable(stale_after: timedelta):
+    s = MarketoSync
+    return and_(
+        or_(
+            and_(s.state == "queued", s.next_attempt_at <= func.now()),
+            and_(s.state == "running", s.started_at < func.now() - stale_after),
+        ),
+        s.attempts < settings.marketo_max_tries,
+    )
+
+
+def _fenced(claim: Claim):
+    return and_(MarketoSync.lead_id == claim.lead_id, MarketoSync.claim_token == claim.token)
+
+
+async def claim_rows(
+    db: AsyncSession, *, limit: int = CLAIM_BATCH, stale_after: timedelta = CLAIM_STALE_AFTER
+) -> list[Claim]:
+    """Claim due queued rows, and running rows whose claim went stale, within the attempts
+    bound (the durable retry budget, never ARQ's). A claim takes a new token, stamps
+    `claim_at`/`started_at`, spends an attempt, and snapshots the lead version and payload
+    digest under the lead's share lock. A stale claim with no attempts left fails instead.
+    Never waits on a lock."""
+    s = MarketoSync
+    spent = list(
+        (
+            await db.execute(
+                select(s.lead_id)
+                .where(
+                    s.state == "running",
+                    s.started_at < func.now() - stale_after,
+                    s.attempts >= settings.marketo_max_tries,
+                )
+                .order_by(s.lead_id)
+                .with_for_update(skip_locked=True)
+            )
+        ).scalars()
+    )
+    if spent:
+        await db.execute(
+            update(s)
+            .where(s.lead_id == any_(_uuid_array(spent)))
+            .values(
+                state="failed", claim_token=None, last_error=STALE_CLAIM_ERROR, updated_at=now()
+            )
+        )
+    ids = list(
+        (
+            await db.execute(
+                select(s.lead_id)
+                .where(_claimable(stale_after))
+                .order_by(s.next_attempt_at, s.lead_id)
+                .limit(limit)
+            )
+        ).scalars()
+    )
+    if not ids:
+        return []
+    leads = {
+        lead.id: lead
+        for lead in (
+            await db.execute(
+                select(Lead)
+                .where(Lead.id == any_(_uuid_array(ids)))
+                .order_by(Lead.id)
+                .with_for_update(read=True, skip_locked=True)
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+    }
+    locked = list(
+        (
+            await db.execute(
+                select(s.lead_id)
+                .where(s.lead_id == any_(_uuid_array(leads)), _claimable(stale_after))
+                .order_by(s.lead_id)
+                .with_for_update(skip_locked=True)
+            )
+        ).scalars()
+    )
+    if not locked:
+        return []
+    batch = [leads[lead_id] for lead_id in locked]
+    custom = {
+        lead_id: {cv.key: cv.value for cv in cvs}
+        for lead_id, cvs in (await custom_values_by_lead(db, locked)).items()
+    }
+    digests = [
+        payload_digest(marketo_payload(lead, custom.get(lead.id, {}))) for lead in batch
+    ]
+    snapshot = select(
+        func.unnest(_uuid_array(locked)).label("lead_id"),
+        func.unnest(literal(digests, type_=ARRAY(String))).label("digest"),
+    ).subquery()
+    claimed = await db.execute(
+        update(s)
+        .where(
+            s.lead_id == snapshot.c.lead_id,
+            Lead.id == s.lead_id,
+            Event.id == s.event_id,
+            _claimable(stale_after),
+        )
+        .values(
+            state="running",
+            claim_token=func.gen_random_uuid(),
+            claim_at=func.now(),
+            started_at=func.now(),
+            attempts=s.attempts + 1,
+            snapshot_lead_updated_at=Lead.updated_at,
+            snapshot_payload_digest=snapshot.c.digest,
+            updated_at=case((s.state != "running", func.now()), else_=s.updated_at),
+        )
+        .returning(
+            s.lead_id,
+            s.event_id,
+            s.claim_token,
+            s.attempts,
+            Event.marketo_config_generation,
+            s.snapshot_lead_updated_at,
+            s.snapshot_payload_digest,
+        )
+    )
+    return sorted(
+        (
+            Claim(
+                lead_id=r[0],
+                event_id=r[1],
+                token=r[2],
+                attempts=r[3],
+                generation=r[4],
+                lead_updated_at=r[5],
+                payload_digest=r[6],
+            )
+            for r in claimed.all()
+        ),
+        key=lambda c: c.lead_id,
+    )
+
+
+async def release_claim(db: AsyncSession, claim: Claim, *, hold_reason: str | None = None) -> bool:
+    """Give a claimed row back before anything was disclosed: held with the reason a
+    re-validation found, or queued again. The attempt is refunded, because Marketo saw
+    nothing. False when the claim was taken over: then nothing is written."""
+    if hold_reason is not None and hold_reason not in HOLD_REASONS:
+        raise ValueError(f"unknown hold reason {hold_reason!r}")
+    s = MarketoSync
+    values: dict[str, Any] = {
+        "state": "held" if hold_reason else "queued",
+        "hold_reason": hold_reason,
+        "claim_token": None,
+        "attempts": func.greatest(s.attempts - 1, 0),
+        "updated_at": func.now(),
+    }
+    if hold_reason is None:
+        values["next_attempt_at"] = func.now()
+    released = await db.execute(
+        update(s).where(_fenced(claim)).values(**values).returning(s.lead_id)
+    )
+    return released.first() is not None
+
+
+# --- the dry run (MKT-4) -------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class PreviewField:
+    name: str
+    size: int  # UTF-8 bytes of the value; the value itself is never kept
+
+
+@dataclass(frozen=True)
+class DryRunPreview:
+    """What a push would send, without the values: the partition, each field's name and
+    size, and the encoded record size (MKT-1's 900 KB request limit counts it)."""
+
+    partition: Literal["createOrUpdate", "updateOnly"]
+    fields: tuple[PreviewField, ...]
+    record_bytes: int
+
+
+def dry_run_preview(payload: Mapping[str, str], *, marketo_lead_id: int | None) -> DryRunPreview:
+    """A pure function of the payload, so the portal can show it for any row on demand
+    (the row stores no field names or sizes). A bound person is updated by id, so its
+    record carries `id`; an unbound one is created or updated by email."""
+    record: dict[str, object] = dict(payload)
+    if marketo_lead_id is not None:
+        record["id"] = marketo_lead_id
+    encoded = json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode()
+    return DryRunPreview(
+        partition="updateOnly" if marketo_lead_id is not None else "createOrUpdate",
+        fields=tuple(
+            PreviewField(name=name, size=len(str(value).encode()))
+            for name, value in sorted(record.items())
+        ),
+        record_bytes=len(encoded),
+    )
+
+
+@dataclass(frozen=True)
+class DryRunOutcome:
+    recorded: bool  # False: released (state says why) or the claim was lost (state None)
+    state: str | None
+    hold_reason: str | None
+    preview: DryRunPreview | None  # returned to the caller, never stored
+
+
+async def run_dry(db: AsyncSession, claim: Claim, connection: Connection) -> DryRunOutcome:
+    """A dry run of one claimed row: MKT-4 step (1) and the payload build, then the record.
+    It takes no client and so makes no call. Re-validation under the lead lock: the event is
+    live, still in dry run, at the claimed generation, and the lead is eligible (group holds
+    included); a row that fails is released with its reason. The record is the facts the
+    sweep needs and no values: `state='dry_run'`, `phase='complete'`, `sent_mode='dry_run'`,
+    the payload digest and lead version, and the generation. A finished run gives the
+    attempts back. Every write is fenced by the claim token."""
+    lost = DryRunOutcome(recorded=False, state=None, hold_reason=None, preview=None)
+    lead = (
+        await db.execute(
+            select(Lead)
+            .where(Lead.id == claim.lead_id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    row = (
+        await db.execute(
+            select(MarketoSync)
+            .where(_fenced(claim))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if lead is None or row is None:
+        return lost
+    event = (
+        await db.execute(
+            select(Event).where(Event.id == row.event_id).execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    facts = await _lead_facts(db, [lead])
+    hold = _lead_hold(row, lead, event, connection, facts)
+    if hold is not None:
+        await release_claim(db, claim, hold_reason=hold)
+        return DryRunOutcome(recorded=False, state="held", hold_reason=hold, preview=None)
+    if not event.marketo_dry_run or event.marketo_config_generation != claim.generation:
+        await release_claim(db, claim)
+        return DryRunOutcome(recorded=False, state="queued", hold_reason=None, preview=None)
+    payload = marketo_payload(lead, facts.custom.get(lead.id, {}))
+    marketo_lead_id = None
+    if row.person_id is not None:
+        marketo_lead_id = (
+            await db.execute(
+                select(MarketoPerson.marketo_lead_id).where(MarketoPerson.id == row.person_id)
+            )
+        ).scalar_one_or_none()
+    preview = dry_run_preview(payload, marketo_lead_id=marketo_lead_id)
+    s = MarketoSync
+    stamp = now()
+    recorded = await db.execute(
+        update(s)
+        .where(_fenced(claim))
+        .values(
+            state="dry_run",
+            hold_reason=None,
+            phase="complete",
+            sent_mode="dry_run",
+            sent_payload_digest=payload_digest(payload),
+            sent_lead_updated_at=lead.updated_at,
+            target_generation=claim.generation,
+            claim_token=None,
+            attempts=0,
+            last_error=None,
+            last_attempt_at=stamp,
+            updated_at=stamp,
+            # A mark made during the run asks for another look; one made before it is done.
+            reevaluate_at=case((s.reevaluate_at <= s.claim_at, None), else_=s.reevaluate_at),
+        )
+        .returning(s.lead_id)
+    )
+    if recorded.first() is None:
+        return lost
+    return DryRunOutcome(recorded=True, state="dry_run", hold_reason=None, preview=preview)
