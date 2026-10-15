@@ -265,6 +265,9 @@ async def set_event_consent(
         )
     event_ops.bump(event)
     await db.flush()
+    if "consent_mode" in changed:
+        # The mode decides the hold of every not-asked lead in the event (CON-6).
+        await _mark_reevaluate(db, MarketoSync.event_id == event.id)
     await activity.record(
         db,
         actor_id=actor.id,
@@ -386,12 +389,18 @@ async def mark_group_reevaluate(
     dedup states). The caller holds the lead lock it changed; the rows are locked in lead id
     order, the one order every multi-row sync lock uses, so two group marks cannot deadlock.
     clock_timestamp(), not now(): the mark is as late as the statement, not the transaction."""
+    await _mark_reevaluate(
+        db, MarketoSync.event_id == event_id, func.lower(Lead.email) == email_lower
+    )
+
+
+async def _mark_reevaluate(db: AsyncSession, *where) -> None:
     ids = (
         (
             await db.execute(
                 select(MarketoSync.lead_id)
                 .join(Lead, Lead.id == MarketoSync.lead_id)
-                .where(MarketoSync.event_id == event_id, func.lower(Lead.email) == email_lower)
+                .where(*where)
                 .order_by(MarketoSync.lead_id)
                 .with_for_update(of=MarketoSync)
             )
@@ -405,7 +414,6 @@ async def mark_group_reevaluate(
             .where(MarketoSync.lead_id == any_(_uuid_array(ids)))
             .values(reevaluate_at=func.clock_timestamp())
         )
-    return None
 
 
 # --- processing holds (CON-6) --------------------------------------------------------------- #

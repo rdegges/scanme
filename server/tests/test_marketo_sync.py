@@ -426,6 +426,23 @@ async def test_worker_holds_stay_until_the_lead_or_its_group_changes(marketo_on,
     assert await _state(lead_id) == ("held", "review")
 
 
+async def test_an_event_consent_mode_change_reevaluates_its_rows(marketo_on):
+    from app.deps import CurrentUser
+
+    owner = await _owner()
+    event_id = await _event(owner, marketo_on)
+    lead_id = await _lead(event_id, owner)
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("queued", None)
+    async with SessionLocal() as db, db.begin():
+        await consent.set_event_consent(
+            db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id,
+            mode="attendee_opt_in", notice_ids=[],
+        )
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("held", "consent_not_asked")
+
+
 # --- requeue rules (MKT-4 a-d), attempts, and the backstop ------------------------------------ #
 
 
