@@ -218,7 +218,10 @@ def test_live_without_each_credential_is_refused_everywhere(
 
 def test_live_needs_an_https_base_url(monkeypatch):
     s = _live(_settings(monkeypatch, "development", "live"), marketo_base_url="http://x.example")
-    assert integration_violations(s) == ["MARKETO_BASE_URL must be an https:// URL"]
+    assert integration_violations(s) == [
+        "MARKETO_BASE_URL must be an https:// URL with a host and no credentials, query or "
+        "fragment"
+    ]
 
 
 def _prod(**over) -> Settings:

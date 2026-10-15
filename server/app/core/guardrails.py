@@ -9,14 +9,16 @@ processes use (`integration_violations`): Render gives the worker no JWT secret 
 settings, so the API's checks would refuse every hosted worker.
 
 What green proves: the values below are set to non-default, non-development values, no
-hosted process runs the Marketo stub, and a live Marketo client has its credentials and an
-HTTPS base URL.
+hosted process runs the Marketo stub, and a live Marketo client has its credentials and a
+base URL that parses as https with a host and no credentials, query, or fragment.
 It does not prove that S3, Anthropic, Marketo, or the identity provider work.
 """
 
 from __future__ import annotations
 
 import os
+
+import httpx
 
 from app.config import Settings
 
@@ -52,7 +54,10 @@ def is_hosted(s: Settings) -> bool:
 
 
 def live_marketo_problems(s: Settings) -> list[str]:
-    """What the live Marketo client needs; the client's constructor checks the same."""
+    """What the live Marketo client needs; the client's constructor checks the same. A pass
+    proves that the three settings are set and that the base URL parses as https with a host
+    and no credentials, query, or fragment, so every request the client builds can pass its
+    URL hook. It does not prove that the host is a Marketo instance or that it answers."""
     missing = [
         name.upper()
         for name in ("marketo_base_url", "marketo_client_id", "marketo_client_secret")
@@ -60,9 +65,24 @@ def live_marketo_problems(s: Settings) -> list[str]:
     ]
     if missing:
         return ["MARKETO_PROVIDER=live needs " + ", ".join(missing)]
-    if not s.marketo_base_url.strip().lower().startswith("https://"):
-        # The token request carries the client secret.
-        return ["MARKETO_BASE_URL must be an https:// URL"]
+    try:
+        url = httpx.URL(s.marketo_base_url.strip())
+    except (httpx.InvalidURL, ValueError):
+        url = None
+    # The token request carries the client secret, so the scheme must be https. Userinfo would
+    # trip the client's URL hook on every request; a query or fragment would corrupt each path.
+    if (
+        url is None
+        or url.scheme != "https"
+        or not url.host
+        or url.userinfo
+        or url.query
+        or url.fragment
+    ):
+        return [
+            "MARKETO_BASE_URL must be an https:// URL with a host and no credentials, query "
+            "or fragment"
+        ]
     return []
 
 

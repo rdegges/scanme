@@ -358,18 +358,26 @@ async def test_a_base_url_the_boot_check_accepts_gives_a_working_or_failing_clos
         await live.aclose()
 
 
-# --- redaction proposals --------------------------------------------------------------------- #
+# --- redaction of setting names, encoded names, and escaped quotes ---------------------------- #
 
 
-@pytest.mark.xfail(
-    reason="PROPOSED CONTRACT: `_SECRET_PARAM` starts at `\\b`, so a key with a word-character "
-    "prefix (MARKETO_CLIENT_SECRET=, the setting's own name; marketo_client_secret= in a "
-    "Settings repr) keeps its value. The client never logs these today.",
-    strict=False,
-)
 @pytest.mark.parametrize(
     "text",
     ["MARKETO_CLIENT_SECRET=abc123", "marketo_client_secret='abc123'"],
 )
 def test_proposed_contract_the_setting_name_is_redacted_too(text):
     assert "abc123" not in redact(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "client%5Fsecret=abc123",
+        "access%5Ftoken=abc123",
+        "CLIENT%5fSECRET%3Dabc123",
+        '{"client_secret": "ab\\"cd123"}',
+    ],
+)
+def test_encoded_names_and_escaped_quotes_are_redacted(text):
+    out = redact(text)
+    assert "abc123" not in out and "cd123" not in out, out

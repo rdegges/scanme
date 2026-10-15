@@ -137,6 +137,10 @@ UPDATE_BY_ID = Route(
     ),
     body="json",
     body_keys=frozenset({"action", "input"}),
+    uncited=(
+        "updateOnly with id and no lookupField matches on id, not on the default lookupField "
+        "email (a changed email could otherwise update a different person)",
+    ),
 )
 
 MEMBERSHIP = Route(

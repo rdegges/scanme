@@ -687,6 +687,14 @@ async def test_record_results(client, ledger, item, expected):
     assert await client.upsert_by_email([{"email": "a@one.example"}]) == [expected]
 
 
+async def test_an_update_result_for_another_id_is_malformed(client, ledger):
+    """updateOnly must match on the sent id; a result for another person means it did not."""
+    ledger.expect(TOKEN, token())
+    ledger.expect(UPDATE_BY_ID, ok([{"id": 99, "status": "updated"}]))
+    with pytest.raises(MarketoError, match="malformed"):
+        await client.update_by_id([{"id": 10, "email": "ada@new.example"}])
+
+
 async def test_record_results_follow_seq_when_marketo_sends_it(client, ledger):
     ledger.expect(TOKEN, token())
     ledger.expect(

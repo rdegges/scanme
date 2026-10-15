@@ -58,6 +58,11 @@ _CODES: dict[str, tuple[str, bool, str]] = {
     "malformed": ("protocol", False, "response not understood"),
     "program_not_found": ("config", False, "program not found"),
     "status_not_found": ("config", False, "status not found in the program's channel"),
+    "unsupported_channel_name": (
+        "config",
+        False,
+        "the program's channel name has characters scanme will not put in a URL",
+    ),
 }
 _UNKNOWN = ("unknown", False, "unrecognized Marketo error")
 _NUMERIC_CODE = re.compile(r"\d{1,6}")
@@ -364,7 +369,7 @@ _LOOKUP_FIELDS = "id,email,unsubscribed,marketingSuspended"
 _MAX_LOOKUP_PAGES = 5
 _TOKEN_CODES = frozenset({"601", "602"})
 # Parsed defensively, as in core/oidc.py: an unexpected body is `malformed`, never a crash.
-_PARSE_ERRORS = (ValueError, KeyError, TypeError, AttributeError)
+_PARSE_ERRORS = (ValueError, KeyError, TypeError, AttributeError, RecursionError)
 _UNSAFE_URL = re.compile(r"(?i)access(?:_|%5f)token|client(?:_|%5f)secret|@|%40")
 
 
@@ -642,7 +647,12 @@ class LiveMarketoClient:
         request carries no lookupField. 1004 (no such person) comes back per record."""
         if not all(_is_id(record.get("id")) for record in records):
             raise ValueError("every update_by_id record needs a Marketo id")
-        return await self._push("update_by_id", {"action": "updateOnly"}, records)
+        results = await self._push("update_by_id", {"action": "updateOnly"}, records)
+        # A result for another person means the request did not match on id as intended.
+        for result, record in zip(results, records, strict=True):
+            if result.lead_id is not None and result.lead_id != record["id"]:
+                raise _malformed()
+        return results
 
     async def _push(
         self,
@@ -724,6 +734,9 @@ class LiveMarketoClient:
         channel = programs[0].get("channel")
         if not isinstance(channel, str) or not channel:
             raise _malformed()
+        if _UNSAFE_URL.search(channel):
+            # The URL hook would refuse the request; a Check reports it as a code instead.
+            raise MarketoError("unsupported_channel_name")
         payload = await self._call("check", "GET", _CHANNEL_PATH, params={"Name": channel})
         channels = payload.get("result")
         if not channels:
@@ -733,7 +746,12 @@ class LiveMarketoClient:
         statuses = channels[0].get("progressionStatuses")
         if not isinstance(statuses, list):
             raise _malformed()
-        if status_name not in {s.get("name") for s in statuses if isinstance(s, Mapping)}:
+        names = {
+            s.get("name")
+            for s in statuses
+            if isinstance(s, Mapping) and isinstance(s.get("name"), str)
+        }
+        if status_name not in names:
             raise MarketoError("status_not_found")
 
     async def aclose(self) -> None:
@@ -755,13 +773,17 @@ def get_marketo_client() -> MarketoClient | None:
 
 # --- log redaction -------------------------------------------------------------------------- #
 
-# A secret's value runs to its closing quote (spaces included; to the end when unclosed), or,
-# unquoted, through every following word that is not the next `key=` (form and URL encodings
-# carry no spaces). The separator can be percent-encoded (%3D, %3A). Every repetition starts
-# at a fixed character class, so a match is linear in its length.
+# A key matches after any non-alphanumeric character, so MARKETO_CLIENT_SECRET= counts too, and
+# its underscore can be percent-encoded (%5F). A secret's value runs to its closing quote
+# (spaces and backslash escapes included; to the end when unclosed), or, unquoted, through
+# every following word that is not the next `key=` (form and URL encodings carry no spaces).
+# The separator can be percent-encoded (%3D, %3A). Every repetition starts at a fixed
+# character class, so a match is linear in its length.
 _SECRET_PARAM = re.compile(
-    r"(?i)\b(client_secret|access_token|filterValues)([\"']?\s*(?:[=:]|%3[ad])\s*)"
-    r"(\"[^\"]*\"?|'[^']*'?|[^&\s\"',;}]+(?:[ \t]+[^&\s\"',;}=:]+(?=[\s&\"',;}]|$))*)"
+    r"(?i)(?<![A-Za-z0-9])(client(?:_|%5f)secret|access(?:_|%5f)token|filterValues)"
+    r"([\"']?\s*(?:[=:]|%3[ad])\s*)"
+    r"(\"(?:[^\"\\]|\\.)*\"?|'(?:[^'\\]|\\.)*'?"
+    r"|[^&\s\"',;}]+(?:[ \t]+[^&\s\"',;}=:]+(?=[\s&\"',;}]|$))*)"
 )
 _BEARER = re.compile(r"(?i)\bbearer\s+[^\s\"',;]+")
 # Any token holding an @ (or its URL encoding): emails, and credentials in URLs.
