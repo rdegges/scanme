@@ -172,7 +172,8 @@ async def retire_notice(
     db: AsyncSession, *, actor: CurrentUser, request_id: str, notice_id: uuid.UUID
 ) -> ConsentNotice:
     """Retire a notice; it still resolves for the leads and exports that name it. Retiring a
-    retired notice changes nothing."""
+    retired notice changes nothing. The last active notice of an attendee consent event cannot
+    be retired: that event would have nothing to show."""
     notice = (
         await db.execute(
             select(ConsentNotice)
@@ -185,6 +186,35 @@ async def retire_notice(
         raise NoticeNotFound()
     if notice.retired_at is not None:
         return notice
+    # Lock every event that uses the notice (the order set_event_consent locks in), then count
+    # with a fresh read, so two concurrent retirements cannot both leave an event empty.
+    events = (
+        await db.execute(
+            select(Event)
+            .where(
+                Event.id.in_(
+                    select(EventConsentNotice.event_id).where(
+                        EventConsentNotice.notice_id == notice.id
+                    )
+                )
+            )
+            .order_by(Event.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalars().all()
+    for event in events:
+        if event.consent_mode != "attendee_opt_in":
+            continue
+        others = [
+            n for n in await event_notices(db, event.id)
+            if n.id != notice.id and n.retired_at is None
+        ]
+        if not others:
+            raise ConsentInvalid(
+                "This notice is the last active notice of an attendee consent event. "
+                "Assign another notice to that event first."
+            )
     notice.retired_at = now()
     await db.flush()
     await activity.record(
@@ -246,6 +276,10 @@ async def set_event_consent(
         # Keeping a notice that was retired while assigned is not assigning it.
         if any(found[nid] is not None for nid in ordered if nid not in current):
             raise ConsentInvalid("A retired notice cannot be assigned to an event.")
+    else:
+        found = {}
+    if mode == "attendee_opt_in" and all(found[nid] is not None for nid in ordered):
+        raise ConsentInvalid("An attendee consent event needs at least one active notice.")
     changed = []
     if event.consent_mode != mode:
         changed.append("consent_mode")
@@ -310,6 +344,8 @@ async def record_decision(
         raise ValueError(f"record_decision does not write method {method!r}")
     if method in DECLINE_METHODS and decision != "declined":
         raise ValueError(f"{method} records declines only")
+    if method == "admin_declined" and actor.role not in ADMINS:
+        raise ValueError("admin_declined is recorded by an admin only")
     lead = await lead_ops.lock_lead(db, lead_id)
     notice = await db.get(ConsentNotice, notice_id) if notice_id is not None else None
     warnings: tuple[str, ...] = ()

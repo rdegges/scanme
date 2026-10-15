@@ -176,8 +176,11 @@ async def test_a_pending_without_evidence_carries_the_warning_but_a_toggle_does_
     complete = await _post(client, tok, ev, consent=_decision("pending", notice.id))
     assert complete["warnings"] == []
     # The legacy toggle on an attendee-opt-in event is pending too, but it is no screen decision.
-    r = await client.patch(f"/v1/events/{ev}", json={"consent_mode": "attendee_opt_in"},
-                           headers=auth(tok))
+    r = await client.patch(
+        f"/v1/events/{ev}",
+        json={"consent_mode": "attendee_opt_in", "consent_notice_ids": [str(notice.id)]},
+        headers=auth(tok),
+    )
     assert r.status_code == 200, r.text
     toggle = await _post(client, tok, ev, opted_in=True)
     assert (toggle["consent_decision"], toggle["consent_method"], toggle["warnings"]) == (

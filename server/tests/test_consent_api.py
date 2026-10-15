@@ -506,19 +506,21 @@ async def test_admins_set_the_event_consent_mode_and_notices_without_touching_le
     listed = (await client.get("/v1/events", headers=auth(tok))).json()
     assert listed[0]["consent_mode"] == "attendee_opt_in"
     # Notices alone keep the mode; a retired assigned notice leaves the phone's list.
-    r = await client.patch(f"/v1/events/{ev}", json={"consent_notice_ids": [str(eu.id)]},
-                           headers=auth(tok))
+    r = await client.patch(
+        f"/v1/events/{ev}", json={"consent_notice_ids": [str(eu.id), str(uk.id)]},
+        headers=auth(tok),
+    )
     assert r.status_code == 200 and r.json()["consent_mode"] == "attendee_opt_in"
     async with SessionLocal() as db, db.begin():
         await consent.retire_notice(db, actor=owner, request_id="t", notice_id=eu.id)
     detail = (await client.get(f"/v1/events/{ev}", headers=auth(tok))).json()
-    assert detail["consent_notices"] == []
+    assert [n["id"] for n in detail["consent_notices"]] == [str(uk.id)]
     # A mode change keeps the retired assignment instead of refusing it.
     r = await client.patch(f"/v1/events/{ev}", json={"consent_mode": "event_default"},
                            headers=auth(tok))
     assert r.status_code == 200 and r.json()["consent_mode"] == "event_default", r.text
     async with SessionLocal() as db:
-        assert [n.id for n in await consent.event_notices(db, uuid.UUID(ev))] == [eu.id]
+        assert [n.id for n in await consent.event_notices(db, uuid.UUID(ev))] == [eu.id, uk.id]
         actions = (await db.execute(select(AdminActivity.action))).scalars().all()
     assert actions.count("event.consent_changed") == 3
 
@@ -555,3 +557,69 @@ async def test_event_consent_settings_refusals_change_nothing(client):
     assert r.status_code == 422 and "retired" in r.json()["detail"]
     after = (await client.get(f"/v1/events/{ev}", headers=auth(tok))).json()
     assert after == start
+
+
+async def test_an_attendee_consent_event_needs_an_active_notice(client):
+    tok, owner, ev = await _owner(client)
+    start = (await client.get(f"/v1/events/{ev}", headers=auth(tok))).json()
+    for body in (
+        {"consent_mode": "attendee_opt_in", "consent_notice_ids": []},
+        {"consent_mode": "attendee_opt_in"},  # mode only: the event has no notices
+    ):
+        r = await client.patch(f"/v1/events/{ev}", json=body, headers=auth(tok))
+        assert r.status_code == 422, (body, r.text)
+        assert r.json()["detail"] == "An attendee consent event needs at least one active notice."
+    after = (await client.get(f"/v1/events/{ev}", headers=auth(tok))).json()
+    assert after == start
+    assert after["configuration_revision"] == start["configuration_revision"]
+
+
+async def test_the_last_active_notice_of_an_attendee_consent_event_cannot_be_retired(client):
+    tok, owner, ev = await _owner(client)
+    only, spare = await _notice(owner, "eu"), await _notice(owner, "uk")
+    r = await client.patch(
+        f"/v1/events/{ev}",
+        json={"consent_mode": "attendee_opt_in", "consent_notice_ids": [str(only.id)]},
+        headers=auth(tok),
+    )
+    assert r.status_code == 200, r.text
+    with pytest.raises(consent.ConsentInvalid, match="last active notice"):
+        async with SessionLocal() as db, db.begin():
+            await consent.retire_notice(db, actor=owner, request_id="t", notice_id=only.id)
+    async with SessionLocal() as db:
+        assert (await db.get(consent.ConsentNotice, only.id)).retired_at is None
+    # A notice no attendee event depends on still retires.
+    async with SessionLocal() as db, db.begin():
+        retired = await consent.retire_notice(db, actor=owner, request_id="t", notice_id=spare.id)
+    assert retired.retired_at is not None
+
+
+async def test_admin_declined_is_refused_for_a_member_and_recorded_for_an_admin(client):
+    tok, owner, ev = await _owner(client)
+    _, member = await _member(client)
+    lead = await _post(client, tok, ev)
+    before = _evidence(await _row(lead["id"]))
+
+    async def admin_decline(actor):
+        async with SessionLocal() as db, db.begin():
+            return await consent.record_decision(
+                db, actor=actor, request_id="t", lead_id=uuid.UUID(lead["id"]),
+                decision="declined", method="admin_declined", notice_id=None, decided_at=None,
+            )
+
+    with pytest.raises(ValueError, match="admin only"):
+        await admin_decline(member)
+    assert _evidence(await _row(lead["id"])) == before
+    result = await admin_decline(owner)
+    assert result.changed
+    after = await _row(lead["id"])
+    assert (after.consent_decision, after.consent_method, after.consent_decided_by) == (
+        "declined", "admin_declined", owner.id,
+    )
+    async with SessionLocal() as db:
+        rows = (
+            await db.execute(
+                select(AdminActivity).where(AdminActivity.action == "lead.consent_declined")
+            )
+        ).scalars().all()
+    assert [(row.target_id, row.actor_id) for row in rows] == [(after.id, owner.id)]

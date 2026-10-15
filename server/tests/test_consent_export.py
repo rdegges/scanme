@@ -73,9 +73,16 @@ async def test_every_held_state_blanks_the_opt_in(client):
     tok, owner, ev = await _setup(client)
     attendee = uuid.UUID((await create_event(client, tok, name="Attendee Booth"))["id"])
     async with SessionLocal() as db, db.begin():
+        # An attendee consent event needs an active notice (made-up wording, not legal text).
+        notice = await consent.create_notice(
+            db, actor=owner, request_id="t", region_key="eu", title="Fictional booth notice",
+            body="Made-up wording for automated tests. Not legal text.", agree_label="Okay",
+            privacy_url="https://privacy.example.test/fictional", version="held-1",
+            privacy_notice_version="pn-held-1",
+        )
         await consent.set_event_consent(
             db, actor=owner, request_id="t", event_id=attendee, mode="attendee_opt_in",
-            notice_ids=[],
+            notice_ids=[notice.id],
         )
     pending = await _lead(client, tok, ev, "pending.person@example.com")
     declined = await _lead(client, tok, ev, "declined.person@example.com", opted_in=True)
