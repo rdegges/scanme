@@ -194,8 +194,13 @@ def _next(
         return "held", hold
     if row.state == "held" and row.hold_reason in WORKER_HOLDS and not (lead_changed or reevaluate):
         return "held", row.hold_reason  # only a new lookup can lift it
-    if row.state == "failed" and not lead_changed:
-        return "failed", None  # an admin Retry, or a changed lead, sends it again
+    # A failure survives a hold that comes and goes (an event switched off and on): only an
+    # admin Retry, or a changed lead, sends it again. The outcome columns remember it.
+    failed = row.state == "failed" or (
+        row.state == "held" and "failed" in (row.upsert_outcome, row.membership_outcome)
+    )
+    if failed and not lead_changed:
+        return "failed", None
     if kind is None:
         return ("dry_run" if row.sent_mode == "dry_run" else "synced"), None  # (d) restored
     if row.attempts >= settings.marketo_max_tries:

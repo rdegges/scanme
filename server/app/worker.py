@@ -515,10 +515,11 @@ async def sweep_admin_activity(ctx: dict) -> int:
     return total
 
 
-# The per-minute Marketo sweep converges, so 25 batches of 200 is plenty; the hourly backstop
-# re-reads every synced and held row, so it walks the whole table.
+# The per-minute Marketo sweep converges, so 25 batches of 200 per run is enough. The hourly
+# backstop re-reads every synced and held row, so it walks the whole table, however long, under
+# its own job timeout; a cap would leave the rows past it unexamined forever.
 MARKETO_SWEEP_MAX_BATCHES = 25
-MARKETO_BACKSTOP_MAX_BATCHES = 500
+MARKETO_BACKSTOP_TIMEOUT_SECONDS = 30 * 60
 
 
 async def _sweep_marketo(backstop: bool) -> int:
@@ -528,16 +529,16 @@ async def _sweep_marketo(backstop: bool) -> int:
         connection = await marketo_sync.register_connection(db)
     if connection is None:
         return 0  # Marketo is disabled: no registry row and no sync rows
-    evaluated, after = 0, None
-    for _ in range(MARKETO_BACKSTOP_MAX_BATCHES if backstop else MARKETO_SWEEP_MAX_BATCHES):
+    evaluated, after, batches = 0, None, 0
+    while backstop or batches < MARKETO_SWEEP_MAX_BATCHES:
         async with _session() as db:
             batch = await marketo_sync.sweep_marketo_eligibility(
-                db, connection, backstop=backstop, after=after
+                db, connection, backstop=backstop, after=after, limit=marketo_sync.SWEEP_BATCH
             )
-        evaluated += batch.evaluated
+        evaluated, batches = evaluated + batch.evaluated, batches + 1
         if batch.candidates < marketo_sync.SWEEP_BATCH:
             break
-        after = batch.last
+        after = batch.last  # strictly increasing, so the walk ends
     if evaluated:
         logger.info(
             "marketo sweep%s: %d row(s) evaluated", " (hourly backstop)" if backstop else "",
@@ -583,7 +584,12 @@ class WorkerSettings:
         cron(sweep_storage_measurements, minute=set(range(2, 60, 10)), second=15),
         cron(sweep_admin_activity, minute={12}, second=30),
         cron(sweep_marketo_eligibility, minute=set(range(60)), second=50),
-        cron(sweep_marketo_backstop, minute={37}, second=20),
+        cron(
+            sweep_marketo_backstop,
+            minute={37},
+            second=20,
+            timeout=MARKETO_BACKSTOP_TIMEOUT_SECONDS,
+        ),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_tries = settings.extraction_max_tries

@@ -586,13 +586,21 @@ async def test_a_failed_row_with_attempts_left_requeues_only_when_the_lead_chang
     lead_id = await _lead(event_id, owner)
     await sweep_marketo_eligibility({})
     await _sql(
-        "UPDATE marketo_sync s SET state = 'failed', attempts = 1, "
-        "snapshot_lead_updated_at = l.updated_at, last_error = 'Marketo 1006: field not found' "
+        "UPDATE marketo_sync s SET state = 'failed', attempts = 1, upsert_outcome = 'failed', "
+        "upsert_code = 1006, snapshot_lead_updated_at = l.updated_at, "
+        "last_error = 'Marketo 1006: field not found' "
         "FROM lead l WHERE l.id = s.lead_id AND s.lead_id = :id", id=lead_id,
     )
     await sweep_marketo_backstop({})
     async with SessionLocal() as db, db.begin():
         await consent.mark_group_reevaluate(db, event_id, "pat.lane@example.com")
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("failed", None)
+    # Disabling and re-enabling the event is not a Retry: the failure comes back.
+    await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("held", "disabled")
+    await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
     await sweep_marketo_eligibility({})
     assert await _state(lead_id) == ("failed", None)
     await _edit(lead_id, company="Fixed Co")
@@ -631,6 +639,22 @@ async def test_the_hourly_backstop_catches_a_missed_reevaluate_call(marketo_on):
     assert await _state(lead_id) == ("synced", None)  # nothing told the sweep
     await sweep_marketo_backstop({})
     assert await _state(lead_id) == ("held", "consent_declined_group")
+
+
+async def test_the_backstop_walks_past_the_per_run_batch_cap(marketo_on, monkeypatch):
+    import app.worker as worker
+
+    monkeypatch.setattr(marketo_sync, "SWEEP_BATCH", 2)
+    monkeypatch.setattr(worker, "MARKETO_SWEEP_MAX_BATCHES", 1)
+    owner = await _owner()
+    event_id = await _event(owner, marketo_on)
+    for n in range(5):
+        await _lead(event_id, owner, email=f"held{n}@example.com", needs_review=True)
+    assert await sweep_marketo_eligibility({}) == 2  # capped at one batch per run
+    while await sweep_marketo_eligibility({}):
+        pass
+    assert await _count(MarketoSync) == 5
+    assert await sweep_marketo_backstop({}) == 5  # every held row, across three batches
 
 
 async def test_running_rows_belong_to_the_worker(marketo_on):
