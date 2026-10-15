@@ -82,7 +82,8 @@ def mismatches(route: Route, request: httpx.Request, program_id: int | None) -> 
     problems = []
     path = route.path.format(program_id=program_id) if "{program_id}" in route.path else route.path
     url = request.url
-    if (request.method, url.scheme, url.host, url.path) != (route.method, "https", HOST, path):
+    expected = (route.method, "https", HOST.lower(), path)  # httpx lowercases the host
+    if (request.method, url.scheme, url.host, url.path) != expected:
         problems.append(f"{route.name}: sent {request.method} {url.scheme}://{url.host}{url.path}")
     items = url.params.multi_items()
     fixed = dict(route.query)
@@ -337,7 +338,7 @@ async def test_aclose_closes_the_http_client(ledger):
     [
         f"{BASE}/x?access_token=abc",
         f"{BASE}/x?ACCESS_TOKEN=abc",
-        f"{BASE}/identity/oauth/token?client_secret=abc",
+        f"{BASE}{TOKEN.path}?client_secret=abc",
         f"{BASE}/x?client_secret=abc",
         f"{BASE}/x?filterValues=ada@one.example",
         f"{BASE}/x?filterValues=ada%40one.example",

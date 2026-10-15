@@ -1,29 +1,34 @@
 """The Marketo seam (lead pipeline spec MKT-1).
 
-`MarketoClient` is the interface the sync worker and the portal's Check use. This module ships
-the stub only: `MARKETO_PROVIDER=live` refuses to boot until the live client exists. Like the
-extraction provider, a client is pure transport: it never touches the database. Callers own
-eligibility, bindings, leases, and state.
+`MarketoClient` is the interface the sync worker and the portal's Check use. There are two:
+`StubMarketoClient` (in memory, tests and local development) and `LiveMarketoClient` (Marketo's
+REST API over one httpx client). Like the extraction provider, a client is pure transport: it
+never touches the database. Callers own eligibility, bindings, leases, backoff, and state.
 
 Privacy: Marketo's responses can echo emails and field values, and its URLs can carry tokens.
-`MarketoError` therefore holds a code and a fixed message from `_CODES`, never Marketo's text,
-and the log filter below redacts secrets and emails on the loggers that see Marketo traffic.
+`MarketoError` therefore holds a code and a fixed message from `_CODES`, never Marketo's text;
+the live client puts no credential and no email in any URL (a request hook refuses one); and
+the log filter below redacts secrets and emails on the loggers that see Marketo traffic.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import re
+import time
 import traceback
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
+import httpx
+
 from app.config import Settings, settings
-from app.core.guardrails import is_hosted
+from app.core.guardrails import is_hosted, live_marketo_problems
 
 # One request: at most 300 records, and 900 KB of encoded records (Adobe's limit is 1 MB; the
 # rest is headroom for the request envelope).
@@ -34,6 +39,7 @@ MAX_BATCH_BYTES = 900 * 1024
 _CODES: dict[str, tuple[str, bool, str]] = {
     "601": ("token", True, "access token invalid"),
     "602": ("token", True, "access token expired"),
+    "603": ("permission", False, "access denied: check the API role's permissions"),
     "606": ("rate_limit", True, "rate limit reached (100 calls per 20 seconds)"),
     "607": ("quota", True, "daily API quota reached"),
     "615": ("concurrency", True, "concurrent request limit reached"),
@@ -44,10 +50,14 @@ _CODES: dict[str, tuple[str, bool, str]] = {
     "1005": ("record", False, "person already exists"),
     "1006": ("record", False, "field not found"),
     "1007": ("record", False, "more than one person matches"),
+    "1037": ("record", False, "already at or past this program status"),
     "http_5xx": ("transient", True, "Marketo server error"),
+    "http_status": ("protocol", False, "unexpected HTTP status from Marketo"),
     "connection": ("transient", True, "could not reach Marketo"),
     "timeout": ("transient", True, "Marketo did not answer in time"),
     "malformed": ("protocol", False, "response not understood"),
+    "program_not_found": ("config", False, "program not found"),
+    "status_not_found": ("config", False, "status not found in the program's channel"),
 }
 _UNKNOWN = ("unknown", False, "unrecognized Marketo error")
 _NUMERIC_CODE = re.compile(r"\d{1,6}")
@@ -334,13 +344,412 @@ class StubMarketoClient:
         raise RuntimeError("scanme never unsubscribes people in Marketo (MKT-6)")
 
 
+# --- the live client ------------------------------------------------------------------------ #
+
+# Every Marketo request has a deadline; Check as a whole has a shorter one, because an admin
+# waits on it (spec MKT-1). They are asyncio deadlines, so they bound DNS and TLS too.
+CALL_TIMEOUT = 30.0
+CHECK_TIMEOUT = 15.0
+# A cached token is dropped this long before the expiry Marketo states.
+TOKEN_SKEW_SECONDS = 60.0
+
+_TOKEN_PATH = "/identity/oauth/token"
+_LEADS_PATH = "/rest/v1/leads.json"
+_MEMBERS_PATH = "/rest/v1/programs/{}/members/status.json"
+_PROGRAM_PATH = "/rest/asset/v1/program/{}.json"
+_CHANNEL_PATH = "/rest/asset/v1/channel/byName.json"
+_LOOKUP_FIELDS = "id,email,unsubscribed,marketingSuspended"
+# More than 1000 matches is a 1003, so four pages of 300 hold any sound answer; a fifth allows
+# for an empty last page. A server that keeps paging after that is not understood.
+_MAX_LOOKUP_PAGES = 5
+_TOKEN_CODES = frozenset({"601", "602"})
+# Parsed defensively, as in core/oidc.py: an unexpected body is `malformed`, never a crash.
+_PARSE_ERRORS = (ValueError, KeyError, TypeError, AttributeError)
+_UNSAFE_URL = re.compile(r"(?i)access_token|client_secret|@|%40")
+
+
+class UnsafeRequestError(RuntimeError):
+    """A request that would carry a credential or an email in its URL. The request hook raises
+    it before anything is sent. It is a programming error, never retried, and its message names
+    no part of the URL."""
+
+
+async def _refuse_unsafe_url(request: httpx.Request) -> None:
+    if _UNSAFE_URL.search(str(request.url)):
+        raise UnsafeRequestError("refusing a Marketo request with a credential or email in its URL")
+
+
+def _require_live_settings(s: Settings) -> None:
+    if problems := live_marketo_problems(s):
+        raise ValueError("; ".join(problems))
+
+
+def _malformed() -> MarketoError:
+    return MarketoError("malformed")
+
+
+def _is_id(value: object) -> bool:
+    return type(value) is int and value > 0  # not a bool, not a numeric string
+
+
+def _check_size(count: int) -> None:
+    if count > MAX_BATCH_RECORDS:
+        raise ValueError(f"at most {MAX_BATCH_RECORDS} records per Marketo request")
+
+
+def _first_code(entries: object) -> str:
+    """The first entry's code from an `errors` or `reasons` list, through the code table (free
+    text in the code slot becomes `unknown`); `malformed` when there is none."""
+    if isinstance(entries, list) and entries and isinstance(entries[0], Mapping):
+        if "code" in entries[0]:
+            return MarketoError(entries[0]["code"]).code
+    return "malformed"
+
+
+def _envelope_code(payload: Mapping[str, object]) -> str | None:
+    """None on success, else the error code. Codes 1002 and 1003 can come here as well as in a
+    record's reasons (lookup reports "Too many results" as 1003 in the envelope)."""
+    success = payload.get("success")
+    if success is True:
+        return None
+    if success is False:
+        return _first_code(payload.get("errors"))
+    return "malformed"
+
+
+def _in_order(
+    payload: Mapping[str, object], count: int, *, require_seq: bool = False
+) -> list[Mapping[str, object]]:
+    """The result entries in request order: by `seq` when Marketo sends it, else as listed. One
+    entry per input, or the whole answer is malformed: a record whose outcome is unknown may
+    have been written."""
+    result = payload.get("result")
+    if (
+        not isinstance(result, list)
+        or len(result) != count
+        or not all(isinstance(entry, Mapping) for entry in result)
+    ):
+        raise _malformed()
+    seqs = [entry.get("seq") for entry in result]
+    if not require_seq and all(seq is None for seq in seqs):
+        return result
+    if sorted(seq for seq in seqs if type(seq) is int) != list(range(count)):
+        raise _malformed()
+    return sorted(result, key=lambda entry: entry["seq"])
+
+
+def _people(payload: Mapping[str, object]) -> list[MarketoPerson]:
+    """A suppression flag Marketo did not answer is never read as false: the answer is
+    malformed, and the caller holds the lead instead of pushing a person who may be
+    suppressed."""
+    result = payload.get("result")
+    if not isinstance(result, list):
+        raise _malformed()
+    people = []
+    for entry in result:
+        if not isinstance(entry, Mapping):
+            raise _malformed()
+        lead_id, email = entry.get("id"), entry.get("email")
+        unsubscribed, suspended = entry.get("unsubscribed"), entry.get("marketingSuspended")
+        if not (
+            _is_id(lead_id)
+            and isinstance(email, str)
+            and type(unsubscribed) is bool
+            and type(suspended) is bool
+        ):
+            raise _malformed()
+        people.append(MarketoPerson(lead_id, email, unsubscribed, suspended))
+    return people
+
+
+def _upsert_result(entry: Mapping[str, object]) -> UpsertResult:
+    status = entry.get("status")
+    if status in ("created", "updated"):
+        if not _is_id(entry.get("id")):
+            raise _malformed()
+        return UpsertResult(status=status, lead_id=entry["id"])
+    if status == "skipped":  # not written; the reason's code is kept, its text is not
+        return UpsertResult(status="failed", code=_first_code(entry.get("reasons")))
+    raise _malformed()
+
+
+class LiveMarketoClient:
+    """Marketo's REST API (spec MKT-1) through the httpx client it is given, which it then owns
+    and closes. Constructing it sends nothing; the token is fetched on first use.
+
+    Every request goes through `_send`: one entry in `calls`, a CALL_TIMEOUT deadline, the URL
+    hook, and the HTTP and JSON layers. `_call` adds the bearer token and the envelope layer,
+    and refetches the token once on 601/602. The client retries nothing else and never sleeps:
+    backoff belongs to the caller (`next_attempt_at`), so 606/607/615 are raised at once. Only
+    httpx errors, the deadline, and parse errors are caught. Each becomes a MarketoError that is
+    raised after its `except` block ends, so the error has no cause or context to print."""
+
+    name = "live"
+
+    def __init__(
+        self,
+        s: Settings,
+        http: httpx.AsyncClient,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        _require_live_settings(s)
+        self.fingerprint = _fingerprint("", s)
+        self.calls: list[str] = []
+        self.call_timeout = CALL_TIMEOUT
+        self.check_timeout = CHECK_TIMEOUT
+        self._base = s.marketo_base_url.strip().rstrip("/")
+        self._credentials = {
+            "grant_type": "client_credentials",
+            "client_id": s.marketo_client_id.strip(),
+            "client_secret": s.marketo_client_secret.strip(),
+        }
+        self._http = http
+        # Last, so the hook also sees what the caller's own hooks changed.
+        hooks = http.event_hooks
+        http.event_hooks = {**hooks, "request": [*hooks["request"], _refuse_unsafe_url]}
+        self._clock = clock
+        self._token: str | None = None
+        self._token_expires = 0.0
+        self._token_lock = asyncio.Lock()
+        self._closed = False
+
+    async def _send(
+        self,
+        operation: str,
+        method: str,
+        path: str,
+        *,
+        token: str | None = None,
+        params: Mapping[str, str] | None = None,
+        data: Mapping[str, str] | None = None,
+        payload: Mapping[str, object] | None = None,
+    ) -> Mapping[str, object]:
+        if self._closed:
+            raise RuntimeError("the Marketo client is closed")
+        headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
+        content = None
+        if payload is not None:
+            # Encoded here, the way chunk_records measures it, so the size bound is exact.
+            content = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+            headers["Content-Type"] = "application/json"
+        self.calls.append(operation)
+        failure = None
+        try:
+            async with asyncio.timeout(self.call_timeout):
+                response = await self._http.request(
+                    method,
+                    self._base + path,
+                    params=params,
+                    data=data,
+                    content=content,
+                    headers=headers,
+                )
+        except (TimeoutError, httpx.TimeoutException):
+            failure = "timeout"
+        except httpx.HTTPError:
+            failure = "connection"
+        if failure:
+            raise MarketoError(failure)
+        if response.status_code >= 500:
+            raise MarketoError("http_5xx")
+        if not 200 <= response.status_code < 300:
+            raise MarketoError("http_status")
+        try:
+            body = response.json()
+        except _PARSE_ERRORS:
+            body = None
+        if not isinstance(body, Mapping):
+            raise _malformed()
+        return body
+
+    async def _access_token(self) -> str:
+        """The cached token, or a new one (one request at a time). The credentials go in a form
+        body, never in the URL; the token goes in the Authorization header only, because Adobe
+        removed the access_token query parameter on 2026-08-31."""
+        async with self._token_lock:
+            if self._token is not None and self._clock() < self._token_expires:
+                return self._token
+            payload = await self._send("token", "POST", _TOKEN_PATH, data=self._credentials)
+            token, expires_in = payload.get("access_token"), payload.get("expires_in")
+            if not (isinstance(token, str) and token) or type(expires_in) is not int:
+                raise _malformed()
+            self._token = token
+            self._token_expires = self._clock() + expires_in - TOKEN_SKEW_SECONDS
+            return token
+
+    def _forget(self, token: str) -> None:
+        if self._token == token:  # a concurrent call may already have fetched a new one
+            self._token = None
+
+    async def _call(
+        self, operation: str, method: str, path: str, **request: object
+    ) -> Mapping[str, object]:
+        token = await self._access_token()
+        payload = await self._send(operation, method, path, token=token, **request)
+        code = _envelope_code(payload)
+        if code in _TOKEN_CODES:
+            self._forget(token)
+            token = await self._access_token()
+            payload = await self._send(operation, method, path, token=token, **request)
+            code = _envelope_code(payload)
+        if code is not None:
+            raise MarketoError(code)
+        return payload
+
+    async def lookup(self, emails: Sequence[str]) -> list[MarketoPerson]:
+        """POST with _method=GET: the emails go in the form body, never in the URL. Pages are
+        followed until Marketo sends no nextPageToken. Every match is returned, so a caller sees
+        an ambiguous email as two people."""
+        _check_size(len(emails))
+        if any("," in email for email in emails):
+            raise ValueError("an email with a comma cannot be looked up (filterValues uses commas)")
+        if not emails:
+            return []
+        form = {
+            "filterType": "email",
+            "filterValues": ",".join(emails),
+            "fields": _LOOKUP_FIELDS,
+            "batchSize": str(MAX_BATCH_RECORDS),
+        }
+        people: list[MarketoPerson] = []
+        seen: set[str] = set()
+        for _ in range(_MAX_LOOKUP_PAGES):
+            payload = await self._call(
+                "lookup", "POST", _LEADS_PATH, params={"_method": "GET"}, data=form
+            )
+            people += _people(payload)
+            page = payload.get("nextPageToken")
+            if page is None:
+                return people
+            if not isinstance(page, str) or not page or page in seen:
+                raise _malformed()
+            seen.add(page)
+            form = {**form, "nextPageToken": page}
+        raise _malformed()
+
+    async def upsert_by_email(self, records: Sequence[Mapping[str, object]]) -> list[UpsertResult]:
+        if any("id" in record for record in records):
+            raise ValueError("records with a Marketo id go through update_by_id")
+        if not all(isinstance(r.get("email"), str) and r["email"].strip() for r in records):
+            raise ValueError("every upsert_by_email record needs an email")
+        return await self._push(
+            "upsert_by_email", {"action": "createOrUpdate", "lookupField": "email"}, records
+        )
+
+    async def update_by_id(self, records: Sequence[Mapping[str, object]]) -> list[UpsertResult]:
+        """Adobe documents `id` in each record with updateOnly, and no lookupField=id, so the
+        request carries no lookupField. 1004 (no such person) comes back per record."""
+        if not all(_is_id(record.get("id")) for record in records):
+            raise ValueError("every update_by_id record needs a Marketo id")
+        return await self._push("update_by_id", {"action": "updateOnly"}, records)
+
+    async def _push(
+        self,
+        operation: str,
+        envelope: Mapping[str, str],
+        records: Sequence[Mapping[str, object]],
+    ) -> list[UpsertResult]:
+        if not records:
+            return []
+        # Splitting here would lose the first requests' outcomes if a later one failed, so the
+        # caller splits and records each request's results.
+        if len(chunk_records(records)) != 1:
+            raise ValueError("over 300 records or 900 KB: split the records with chunk_records")
+        payload = await self._call(
+            operation,
+            "POST",
+            _LEADS_PATH,
+            payload={**envelope, "input": [dict(record) for record in records]},
+        )
+        return [_upsert_result(entry) for entry in _in_order(payload, len(records))]
+
+    async def set_program_status(
+        self, program_id: int, status_name: str, lead_ids: Sequence[int]
+    ) -> list[MembershipResult]:
+        """Results correlate by `seq`. 1037 (already at or past the status) is reported as
+        `already_at_or_past`, not `applied`; any other skip is a failure with its code."""
+        if not _is_id(program_id):
+            raise ValueError("program_id must be a positive integer")
+        if not isinstance(status_name, str) or not status_name.strip():
+            raise ValueError("status_name is required")
+        if not all(_is_id(lead_id) for lead_id in lead_ids):
+            raise ValueError("lead ids must be positive integers")
+        _check_size(len(lead_ids))
+        if not lead_ids:
+            return []
+        payload = await self._call(
+            "set_program_status",
+            "POST",
+            _MEMBERS_PATH.format(program_id),
+            payload={"statusName": status_name, "input": [{"leadId": i} for i in lead_ids]},
+        )
+        results = []
+        entries = _in_order(payload, len(lead_ids), require_seq=True)
+        for lead_id, entry in zip(lead_ids, entries, strict=True):
+            if entry.get("leadId", lead_id) != lead_id:
+                raise _malformed()
+            status = entry.get("status")
+            if status in ("created", "updated"):
+                results.append(MembershipResult(lead_id=lead_id, status="applied"))
+            elif status == "skipped":
+                code = _first_code(entry.get("reasons"))
+                outcome = "already_at_or_past" if code == "1037" else "failed"
+                results.append(MembershipResult(lead_id=lead_id, status=outcome, code=code))
+            else:
+                raise _malformed()
+        return results
+
+    async def check(self, program_id: int, status_name: str) -> None:
+        """Read the program, then its channel by name, and confirm that the status is one of the
+        channel's. CHECK_TIMEOUT bounds the whole Check, a token request included."""
+        if not _is_id(program_id):
+            raise ValueError("program_id must be a positive integer")
+        timed_out = False
+        try:
+            async with asyncio.timeout(self.check_timeout):
+                await self._check(program_id, status_name)
+        except TimeoutError:
+            timed_out = True
+        if timed_out:
+            raise MarketoError("timeout")
+
+    async def _check(self, program_id: int, status_name: str) -> None:
+        payload = await self._call("check", "GET", _PROGRAM_PATH.format(program_id))
+        programs = payload.get("result")
+        if not programs:
+            raise MarketoError("program_not_found")
+        if not isinstance(programs, list) or not isinstance(programs[0], Mapping):
+            raise _malformed()
+        channel = programs[0].get("channel")
+        if not isinstance(channel, str) or not channel:
+            raise _malformed()
+        payload = await self._call("check", "GET", _CHANNEL_PATH, params={"Name": channel})
+        channels = payload.get("result")
+        if not channels:
+            raise MarketoError("status_not_found")
+        if not isinstance(channels, list) or not isinstance(channels[0], Mapping):
+            raise _malformed()
+        statuses = channels[0].get("progressionStatuses")
+        if not isinstance(statuses, list):
+            raise _malformed()
+        if status_name not in {s.get("name") for s in statuses if isinstance(s, Mapping)}:
+            raise MarketoError("status_not_found")
+
+    async def aclose(self) -> None:
+        self._closed = True
+        await self._http.aclose()
+
+
 def get_marketo_client() -> MarketoClient | None:
     """The configured client, or None when Marketo is disabled. The worker holds one for its
     lifetime (arq on_startup/on_shutdown)."""
     if settings.marketo_provider == "stub":
         return StubMarketoClient()
     if settings.marketo_provider == "live":
-        raise RuntimeError("MARKETO_PROVIDER=live: live client not yet available")
+        _require_live_settings(settings)  # before an HTTP client exists that would need closing
+        # httpx's own timeout is a backstop; asyncio.timeout bounds each call (CALL_TIMEOUT).
+        return LiveMarketoClient(settings, httpx.AsyncClient(timeout=CALL_TIMEOUT))
     return None
 
 

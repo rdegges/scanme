@@ -8,8 +8,9 @@ rolled back before it serves a request. The worker check covers only the integra
 processes use (`integration_violations`): Render gives the worker no JWT secret and no sign-in
 settings, so the API's checks would refuse every hosted worker.
 
-What green proves: the values below are set to non-default, non-development values, and no
-hosted process runs the Marketo stub or a Marketo client that does not exist yet.
+What green proves: the values below are set to non-default, non-development values, no
+hosted process runs the Marketo stub, and a live Marketo client has its credentials and an
+HTTPS base URL.
 It does not prove that S3, Anthropic, Marketo, or the identity provider work.
 """
 
@@ -50,11 +51,26 @@ def is_hosted(s: Settings) -> bool:
     return s.is_production or s.environment == "staging" or bool(os.environ.get("RENDER"))
 
 
+def live_marketo_problems(s: Settings) -> list[str]:
+    """What the live Marketo client needs; the client's constructor checks the same."""
+    missing = [
+        name.upper()
+        for name in ("marketo_base_url", "marketo_client_id", "marketo_client_secret")
+        if not getattr(s, name).strip()
+    ]
+    if missing:
+        return ["MARKETO_PROVIDER=live needs " + ", ".join(missing)]
+    if not s.marketo_base_url.strip().lower().startswith("https://"):
+        # The token request carries the client secret.
+        return ["MARKETO_BASE_URL must be an https:// URL"]
+    return []
+
+
 def integration_violations(s: Settings) -> list[str]:
     """Checks for integrations the API and the worker share (spec MKT-1)."""
     problems: list[str] = []
     if s.marketo_provider == "live":
-        problems.append("MARKETO_PROVIDER=live: live client not yet available")
+        problems += live_marketo_problems(s)
     elif s.marketo_provider == "stub" and is_hosted(s):
         problems.append("MARKETO_PROVIDER=stub is for tests and local development; use disabled")
     return problems
