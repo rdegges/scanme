@@ -103,7 +103,8 @@ def test_the_worker_refuses_marketo_stub_and_live_on_render(tmp_path, provider, 
     assert "worker started" not in result.stdout
 
 
-def test_arq_runs_the_startup_and_shutdown_hooks():
+def test_arq_is_given_the_startup_and_shutdown_hooks():
+    """Wiring only; test_marketo_hardening.py runs the hooks and checks the client lifecycle."""
     from arq.worker import create_worker
 
     from app.worker import WorkerSettings
