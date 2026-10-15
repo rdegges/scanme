@@ -1958,9 +1958,12 @@ class _Run:
     async def _lookup(self, pushes: list[_Push]) -> list[_Push]:
         """Confirm every binding and check suppression live (MKT-2/MKT-3). The client looks up
         by email only, so a bound row is confirmed when its Marketo id comes back for the
-        person's or the lead's email; an id that does not is not trusted (another instance
-        behind the same settings, or a person merged away) and the row re-resolves by
-        email, like a 1004."""
+        person's or the lead's email. An id that does not come back (its email was changed
+        in Marketo, the person was merged, or another instance answers behind the same
+        settings) holds the row `marketo_ambiguous`: nothing is written to Marketo and the
+        binding is kept. A lookup by id (`filterType=id`) in the client interface is the
+        follow-up that replaces this hold (AI-4105). Only a 1004 from `update_by_id` forgets
+        an id."""
         found, sent = [], []
         for start in range(0, len(pushes), _LOOKUP_ROWS):
             rows, result, error = await self._send(
@@ -1977,7 +1980,6 @@ class _Run:
         async with self.sessions() as db:
             keys = await _folded(db, (person.email for person in found))
         holds: dict[uuid.UUID, str] = {}
-        unconfirmed: list[_Push] = []
         for push in pushes:
             matches = [person for person in found if keys[person.email] == push.key]
             if push.marketo_lead_id is not None:
@@ -1990,7 +1992,7 @@ class _Run:
                     if person.id == push.marketo_lead_id and keys[person.email] in own
                 ]
                 if not mine:
-                    unconfirmed.append(push)
+                    holds[push.claim.lead_id] = "marketo_ambiguous"  # never a guess by id
                 elif any(m.unsubscribed or m.marketing_suspended for m in mine):
                     holds[push.claim.lead_id] = "marketo_suppressed"
                 elif push.moves and any(m.id != push.marketo_lead_id for m in matches):
@@ -1999,33 +2001,14 @@ class _Run:
                 holds[push.claim.lead_id] = "marketo_ambiguous"
             elif matches and (matches[0].unsubscribed or matches[0].marketing_suspended):
                 holds[push.claim.lead_id] = "marketo_suppressed"
-        out = [x for x in pushes if x.claim.lead_id in holds or x in unconfirmed]
+        out = [x for x in pushes if x.claim.lead_id in holds]
         if out:
             async with self.sessions() as db, db.begin():
-                released = set()
                 for push in sorted(out, key=lambda x: x.claim.lead_id):
-                    if await release_claim(
-                        db, push.claim, hold_reason=holds.get(push.claim.lead_id), looked_up=True
-                    ):
-                        released.add(push.claim.lead_id)
-                for push in sorted(out, key=lambda x: x.person_id or uuid.UUID(int=0)):
-                    if push in unconfirmed and push.claim.lead_id in released:
-                        # Forget the id only while the person is still as this run read it:
-                        # a person another run moved meanwhile was not looked up here.
-                        await db.execute(
-                            update(MarketoPerson)
-                            .where(
-                                MarketoPerson.id == push.person_id,
-                                MarketoPerson.marketo_lead_id == push.marketo_lead_id,
-                                MarketoPerson.email_lower == push.person_key,
-                                or_(
-                                    MarketoPerson.lease_token.is_(None),
-                                    MarketoPerson.lease_token == push.lease,
-                                ),
-                            )
-                            .values(marketo_lead_id=None)
-                        )
-                    await _release_lease(db, push)
+                    await release_claim(
+                        db, push.claim, hold_reason=holds[push.claim.lead_id], looked_up=True
+                    )
+                await _release_leases(db, out)
             self._drop(out)
         return [x for x in pushes if x not in out]
 

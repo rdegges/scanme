@@ -922,6 +922,22 @@ async def test_a_suppressed_person_holds_with_the_lookup_time_as_its_as_of(stub)
     assert row.last_attempt_at is not None
 
 
+async def test_a_bound_id_the_email_lookup_does_not_return_holds_and_is_kept(stub):
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+    await _run(stub)
+    assert (await _person_of(lead_id)).marketo_lead_id == 1
+    stub.people[1]["email"] = "changed.in.marketo@example.com"  # someone edited it there
+    await _edit(lead_id, company="Edited Co")
+    await sweep_marketo_eligibility({})
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == ["lookup"]  # no write to Marketo
+    assert await _state(lead_id) == ("held", "marketo_ambiguous")
+    assert len(stub.people) == 1
+    assert (await _person_of(lead_id)).marketo_lead_id == 1  # the binding is kept
+
+
 async def test_two_stub_instances_with_different_people_under_one_id_never_cross(marketo_on):
     owner = await _owner()
     first = StubMarketoClient()
@@ -936,18 +952,14 @@ async def test_two_stub_instances_with_different_people_under_one_id_never_cross
     assert stranger.id == bound.marketo_lead_id
     await _edit(lead_id, company="Changed Co")
     await sweep_marketo_eligibility({})
-    for _ in range(2):
-        await _run(other)
-        await _due(lead_id)
-    assert "update_by_id" not in other.calls
+    await _run(other)
+    assert other.calls == ["lookup"]  # the id did not come back for this lead's email
     assert other.people[stranger.id] == {
         "email": "stranger@two.example", "unsubscribed": False, "marketingSuspended": False,
     }
     assert (PROGRAM, stranger.id) not in other.memberships
-    rebound = await _person_of(lead_id)
-    assert rebound.marketo_lead_id != stranger.id
-    assert other.people[rebound.marketo_lead_id]["email"] == "ada@one.example"
-    _assert_synced(await _row(lead_id))
+    assert await _state(lead_id) == ("held", "marketo_ambiguous")
+    assert (await _person_of(lead_id)).marketo_lead_id == bound.marketo_lead_id
 
 
 async def test_another_rows_result_with_the_same_id_never_confirms_a_binding(marketo_on):
@@ -967,7 +979,7 @@ async def test_another_rows_result_with_the_same_id_never_confirms_a_binding(mar
     assert other.people[1]["email"] == "bea@two.example"
     assert other.people[1]["company"] == "Beta Co"  # the newcomer's own update by email
     _assert_synced(await _row(newcomer), outcome="updated")
-    assert await _state(bound) == ("queued", None)  # its binding was not confirmed
+    assert await _state(bound) == ("held", "marketo_ambiguous")  # its binding was not confirmed
 
 
 async def test_a_decline_during_one_partition_stops_the_next_partitions_send(stub):
