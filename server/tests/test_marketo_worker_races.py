@@ -1,0 +1,227 @@
+"""The sync worker against concurrent writers (spec MKT-3, MKT-4).
+
+Each race opens two real transactions. The first holds its locks, and the second is confirmed
+to be waiting on a lock in Postgres before the first commits, so each order is forced rather
+than left to the scheduler.
+"""
+
+import asyncio
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import select
+
+from app.config import settings
+from app.core import consent, marketo_sync
+from app.core import leads as lead_ops
+from app.core.marketo import StubMarketoClient
+from app.database import SessionLocal
+from app.deps import CurrentUser
+from app.models import Lead, MarketoPerson, MarketoSync
+from app.worker import sweep_marketo_eligibility
+from tests.test_marketo_sync import _edit, _event, _lead, _owner, _row, _sql, _state
+from tests.test_marketo_sync_races import _lock_waiters
+from tests.test_marketo_worker import (
+    _assert_synced,
+    _Gate,
+    _person_of,
+    _queued,
+    _run,
+)
+
+
+@pytest.fixture
+def stub(monkeypatch):
+    monkeypatch.setattr(settings, "marketo_provider", "stub")
+    monkeypatch.setattr(settings, "marketo_base_url", "https://mkto.example")
+    monkeypatch.setattr(settings, "marketo_client_id", "scanme-tests")
+    return StubMarketoClient()
+
+
+async def _until_waiting(task) -> None:
+    for _ in range(200):
+        if await _lock_waiters() >= 1 or task.done():
+            break
+        await asyncio.sleep(0.05)
+    assert not task.done(), "the second transaction did not wait for the first one's lock"
+
+
+async def _remove(owner, lead_id, db):
+    lead = await db.get(Lead, lead_id)
+    await lead_ops.remove(db, actor=CurrentUser(id=owner, role="owner"), request_id="t", lead=lead)
+
+
+async def _bound_elsewhere(stub):
+    """One person bound by a synced lead of one event; a lead of another event with the same
+    email queued, so the worker sends it by that person's id and then binds it."""
+    owner = await _owner()
+    _, first = await _queued(owner, stub.fingerprint, "shared.person@example.com")
+    await _run(stub)
+    person = await _person_of(first)
+    _, second = await _queued(owner, stub.fingerprint, "shared.person@example.com")
+    return owner, first, second, person
+
+
+async def test_a_delete_that_commits_first_leaves_the_checkpoint_nothing_to_bind(stub):
+    owner, first, second, person = await _bound_elsewhere(stub)
+    gate = _Gate(stub, "update_by_id")
+    worker = asyncio.create_task(_run(stub))
+    await gate.wait_entered()
+    deleting = SessionLocal()
+    try:
+        await deleting.begin()
+        await _remove(owner, first, deleting)
+        await deleting.flush()  # the person went with its last bound lead, uncommitted
+        gate.release.set()
+        await _until_waiting(worker)  # the checkpoint waits for the person's lock
+        await deleting.commit()
+    finally:
+        await deleting.close()
+    await asyncio.wait_for(worker, timeout=20)
+    row = await _row(second)
+    assert (row.state, row.person_id, row.phase) == ("queued", None, None)
+    async with SessionLocal() as db:
+        assert await db.get(MarketoPerson, person.id) is None
+    # The next run resolves by email again and binds a new record of the same Marketo person.
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == ["lookup", "upsert_by_email", "set_program_status"]
+    _assert_synced(await _row(second), outcome="updated", membership="already_at_or_past")
+    assert (await _person_of(second)).marketo_lead_id == person.marketo_lead_id
+    assert len(stub.people) == 1
+
+
+async def test_a_checkpoint_that_commits_first_keeps_the_person_for_its_row(
+    stub, monkeypatch
+):
+    owner, first, second, person = await _bound_elsewhere(stub)
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = marketo_sync._bind_person
+
+    async def bind_then_hold(*args, **kwargs):
+        bound = await real(*args, **kwargs)
+        entered.set()
+        await release.wait()  # inside the checkpoint transaction, the person locked
+        return bound
+
+    monkeypatch.setattr(marketo_sync, "_bind_person", bind_then_hold)
+    worker = asyncio.create_task(_run(stub))
+    await asyncio.wait_for(entered.wait(), timeout=20)
+
+    async def delete_first():
+        async with SessionLocal() as db, db.begin():
+            await _remove(owner, first, db)
+
+    deleting = asyncio.create_task(delete_first())
+    await _until_waiting(deleting)
+    release.set()
+    await asyncio.wait_for(worker, timeout=20)
+    await asyncio.wait_for(deleting, timeout=20)
+    _assert_synced(await _row(second), outcome="updated", membership="already_at_or_past")
+    assert (await _row(second)).person_id == person.id
+    async with SessionLocal() as db:
+        assert await db.get(MarketoPerson, person.id) is not None  # its row still points at it
+        assert await db.get(Lead, first) is None
+
+
+async def test_each_checkpoint_transaction_locks_one_lead(stub, monkeypatch):
+    owner = await _owner()
+    event_id, _ = await _queued(owner, stub.fingerprint)
+    for n in range(2):
+        await _lead(event_id, owner, email=f"more{n}@example.com")
+    await sweep_marketo_eligibility({})
+    seen: list[tuple[object, uuid.UUID]] = []
+    real = marketo_sync._lock_for_checkpoint
+
+    async def spy(db, push, **kwargs):
+        seen.append((db, push.claim.lead_id))
+        return await real(db, push, **kwargs)
+
+    monkeypatch.setattr(marketo_sync, "_lock_for_checkpoint", spy)
+    assert (await _run(stub)).synced == 3
+    assert len(seen) == 6  # three upsert and three membership checkpoints
+    sessions = [db for db, _ in seen]
+    assert all(sessions.count(db) == 1 for db in sessions)  # one lead per transaction
+
+
+async def test_a_row_created_while_its_group_is_marked_is_held_before_any_call(stub):
+    owner = await _owner()
+    event_id = await _event(owner, stub.fingerprint)
+    primary = await _lead(event_id, owner, email="sam.group@example.com")
+    async with SessionLocal() as db, db.begin():
+        connection = await marketo_sync.register_connection(db)
+    sweeping = SessionLocal()
+    try:
+        await sweeping.begin()
+        batch = await marketo_sync.sweep_marketo_eligibility(sweeping, connection)
+        assert batch.created == 1  # the row exists, uncommitted
+        # Meanwhile a duplicate record of the same person declines and marks the group: the
+        # mark cannot see the uncommitted row.
+        async with SessionLocal() as db, db.begin():
+            db.add(
+                Lead(
+                    event_id=event_id, captured_by=owner, client_uuid=uuid.uuid4(),
+                    email="Sam.Group@Example.com", last_name="Group", company="Fictional Co",
+                    dedup_state="duplicate", consent_decision="declined",
+                    consent_method="attendee_screen", consent_basis="none",
+                    captured_at=datetime(2026, 5, 4, 17, 5, tzinfo=UTC),
+                )
+            )
+            await db.flush()
+            await asyncio.wait_for(
+                consent.mark_group_reevaluate(db, event_id, "Sam.Group@Example.com"), timeout=10
+            )
+        await sweeping.commit()
+    finally:
+        await sweeping.close()
+    row = await _row(primary)
+    assert (row.state, row.reevaluate_at) == ("queued", None)  # the race happened
+    await _run(stub)
+    assert stub.calls == []  # step (1) re-validates group holds before any disclosure
+    assert await _state(primary) == ("held", "consent_declined_group")
+
+
+async def test_a_row_synced_max_tries_times_and_then_edited_is_queued_not_failed(stub):
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+    for n in range(settings.marketo_max_tries):
+        await _run(stub)
+        _assert_synced(
+            await _row(lead_id),
+            outcome="created" if n == 0 else "updated",
+            membership="applied" if n == 0 else "already_at_or_past",
+        )
+        await _edit(lead_id, company=f"Edit {n} Co")
+        await sweep_marketo_eligibility({})
+        assert await _state(lead_id) == ("queued", None)
+    assert (await _row(lead_id)).attempts == 0
+
+
+@pytest.mark.parametrize("lift", ["group_mark", "gate_hold"])
+async def test_a_lifted_worker_hold_is_decided_again_by_lookup_before_any_upsert(
+    stub, lift
+):
+    owner = await _owner()
+    stub.add_person("twice@example.com")
+    stub.add_person("twice@example.com")
+    event_id, lead_id = await _queued(owner, stub.fingerprint, "twice@example.com")
+    await _run(stub)
+    assert await _state(lead_id) == ("held", "marketo_ambiguous")
+    if lift == "group_mark":
+        async with SessionLocal() as db, db.begin():
+            await consent.mark_group_reevaluate(db, event_id, "twice@example.com")
+        await sweep_marketo_eligibility({})
+    else:
+        await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
+        await sweep_marketo_eligibility({})
+        assert await _state(lead_id) == ("held", "disabled")
+        await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
+        await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("queued", None)
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == ["lookup"]
+    assert await _state(lead_id) == ("held", "marketo_ambiguous")
+    async with SessionLocal() as db:
+        assert (await db.execute(select(MarketoSync.attempts))).scalar_one() == 0

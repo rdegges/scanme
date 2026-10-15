@@ -37,6 +37,14 @@ RENDER_WORKER_ENV = {
     "S3_BUCKET": "scanme-uploads",
     "S3_ACCESS_KEY_ID": "placeholder",
     "S3_SECRET_ACCESS_KEY": "placeholder",
+    "MARKETO_PROVIDER": "disabled",
+    "MARKETO_BASE_URL": "",
+    "MARKETO_CLIENT_ID": "",
+    "MARKETO_CLIENT_SECRET": "",
+    "MARKETO_FIELD_CONFERENCE_NOTES": "",
+    "MARKETO_FIELD_LIST_UPLOAD_OPT_IN": "",
+    "MARKETO_MAX_TRIES": "5",
+    "MARKETO_LEASE_SECONDS": "120",
 }
 
 _START_WORKER = """
@@ -80,6 +88,14 @@ def _run(script: str, tmp_path: Path, **extra: str) -> subprocess.CompletedProce
 
 def test_the_worker_starts_under_the_render_worker_env(tmp_path):
     result = _run(_START_WORKER, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "worker started; marketo client: None" in result.stdout
+
+
+def test_the_worker_starts_with_an_empty_marketo_provider(tmp_path):
+    """An empty value is disabled. The database in this env is unreachable, so the start also
+    proves that a disabled worker does not touch it (no connection registry write)."""
+    result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER="")
     assert result.returncode == 0, result.stderr
     assert "worker started; marketo client: None" in result.stdout
 
