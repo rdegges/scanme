@@ -131,10 +131,35 @@ def test_the_worker_refuses_marketo_stub_and_live_without_credentials_on_render(
 
 
 def test_the_worker_starts_live_with_credentials_on_render(tmp_path):
-    """Startup builds the live client and sends nothing: the token is fetched on first use."""
-    result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER="live", **LIVE_CREDENTIALS)
+    """Startup builds the live client and sends nothing: the token is fetched on first use.
+    It records the connection (spec MKT-3), so this start gets the suite's database."""
+    result = _run(
+        _START_WORKER,
+        tmp_path,
+        MARKETO_PROVIDER="live",
+        DATABASE_URL=os.environ["DATABASE_URL"],
+        **LIVE_CREDENTIALS,
+    )
     assert result.returncode == 0, result.stderr
     assert "worker started; marketo client: <app.core.marketo.LiveMarketoClient" in result.stdout
+    count = subprocess.run(
+        [sys.executable, "-c", _COUNT_CONNECTIONS], env=os.environ, capture_output=True,
+        text=True, timeout=60,
+    )
+    assert count.stdout.strip() == "1", count.stderr
+
+
+_COUNT_CONNECTIONS = """
+import asyncio
+from sqlalchemy import text
+from app.database import SessionLocal
+
+async def main():
+    async with SessionLocal() as db:
+        print((await db.execute(text("SELECT count(*) FROM marketo_connection"))).scalar_one())
+
+asyncio.run(main())
+"""
 
 
 def test_arq_is_given_the_startup_and_shutdown_hooks():
