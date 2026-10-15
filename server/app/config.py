@@ -188,6 +188,9 @@ class Settings(BaseSettings):
     def _positive_marketo_bound(cls, v: int, info) -> int:
         if v < 1:
             raise ValueError(f"{info.field_name.upper()} must be at least 1")
+        # The worker sends under a lease only while it outlives one call (30 s, MKT-1).
+        if info.field_name == "marketo_lease_seconds" and v <= 30:
+            raise ValueError("MARKETO_LEASE_SECONDS must be more than 30 (one Marketo call)")
         return v
 
     @property
