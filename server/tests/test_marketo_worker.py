@@ -500,6 +500,28 @@ async def test_one_failed_record_does_not_fail_the_batch(stub, caplog):
         assert "sentinel" not in haystack.lower()
 
 
+async def test_an_email_the_lookup_cannot_carry_fails_its_row_only(stub):
+    owner = await _owner()
+    event_id = await _event(owner, stub.fingerprint)
+    comma = await _lead(event_id, owner, email="last,first@example.com")
+    good = await _lead(event_id, owner, email="good@example.com")
+    await sweep_marketo_eligibility({})
+    assert await _state(comma) == ("queued", None)  # scanme accepts the address
+    real = stub.lookup
+
+    async def like_the_live_client(emails):
+        if any("," in e for e in emails):  # filterValues is comma-separated
+            raise ValueError("an email with a comma cannot be looked up")
+        return await real(emails)
+
+    stub.lookup = like_the_live_client
+    await _run(stub)
+    row = await _row(comma)
+    assert (row.state, row.claim_token) == ("failed", None)
+    assert row.last_error == marketo_sync.EMAIL_NOT_LOOKUP_SAFE
+    _assert_synced(await _row(good))
+
+
 async def test_a_rate_limit_backs_off_through_next_attempt_at_without_sleeping(stub):
     owner = await _owner()
     _, first = await _queued(owner, stub.fingerprint)

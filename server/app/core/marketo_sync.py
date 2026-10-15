@@ -1316,6 +1316,7 @@ CALL_TIMEOUT_SECONDS = 30
 LEASE_RECHECK = timedelta(seconds=15)
 CHANGED_DURING_SEND = "changed_during_send"
 RECORD_TOO_LARGE = "record_too_large: over the Marketo request size limit"
+EMAIL_NOT_LOOKUP_SAFE = "email_not_lookup_safe: an email with a comma cannot be looked up"
 # Marketo's own limits: they say nothing about the row, so they cost it no attempt.
 _THROTTLES = frozenset({"rate_limit", "concurrency", "quota"})
 
@@ -1662,6 +1663,18 @@ class _Run:
                         push.claim,
                         state="dry_run" if c.row.sent_mode == "dry_run" else "synced",
                         attempts=0,
+                    )
+                    self._drop([push])
+                    continue
+                if "," in c.lead.email:
+                    # A lookup sends its emails comma-separated, so this one would fail the
+                    # whole batch. It fails alone, before any call, until it is corrected.
+                    await _finish(
+                        db,
+                        push.claim,
+                        state="failed",
+                        last_error=EMAIL_NOT_LOOKUP_SAFE,
+                        last_attempt_at=func.now(),
                     )
                     self._drop([push])
                     continue
