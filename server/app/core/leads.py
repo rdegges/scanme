@@ -22,7 +22,7 @@ from sqlalchemy import delete, func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import activity
+from app.core import activity, consent
 from app.core.capture_images import lock_image
 from app.core.extraction import review_reasons
 from app.core.lead_views import custom_values_by_lead
@@ -298,6 +298,7 @@ async def correct(
     # A queued edit that clears review without the (possibly newly) required answers still
     # saves its other changes; review simply stays on and the response says so (spec FORM-2).
     lead.edited_fields = sorted(set(lead.edited_fields or []) | set(changes))
+    old_email = lead.email
     for name, value in changes.items():
         setattr(lead, name, value)
     lead.updated_by = actor.id
@@ -353,6 +354,11 @@ async def correct(
                 )
         # Every material change moves the parent, answer-only edits included.
         await touch(db, lead)
+        # An email change moves the lead between consent groups (spec CON-6): both re-check.
+        if "email" in changes and (old_email or "").lower() != (lead.email or "").lower():
+            for email in (old_email, lead.email):
+                if email:
+                    await consent.mark_group_reevaluate(db, lead.event_id, email.lower())
     except IntegrityError as exc:
         if "uq_lead_event_email" in str(exc.orig):
             raise EmailRace("Another lead in this event already uses that email.") from exc

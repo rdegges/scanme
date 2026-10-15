@@ -184,10 +184,18 @@ async def _create_lead_with_dedup(
             # and its original, like a duplicate discovered by OCR, rather than discarding it.
             duplicate_photo = True
 
-    if body.opted_in:
-        consent_basis, consent_method = "consent", "explicit_toggle"
+    # The legacy toggle (spec CON-3): the rep's word, never an attendee's notice decision. On an
+    # attendee-opt-in event it is held as pending, and the event's basis does not apply.
+    if event.consent_mode == "attendee_opt_in":
+        consent_basis = "none"
+        consent_method, consent_decision = (
+            ("legacy_toggle", "pending") if body.opted_in else ("event_default", "not_asked")
+        )
+    elif body.opted_in:
+        consent_basis, consent_method, consent_decision = "consent", "legacy_toggle", "granted"
     else:
-        consent_basis, consent_method = (body.consent_basis or event.consent_basis), "event_default"
+        consent_basis = body.consent_basis or event.consent_basis
+        consent_method, consent_decision = "event_default", "not_asked"
 
     values = {
         "event_id": event.id,
@@ -222,8 +230,11 @@ async def _create_lead_with_dedup(
         ),
         "consent_basis": consent_basis,
         "consent_method": consent_method,
+        "consent_decision": consent_decision,
         "notice_version": event.notice_version,
         "consent_timestamp": now() if body.opted_in else None,
+        "consent_decided_by": user.id if body.opted_in else None,
+        "consent_recorded_at": now() if body.opted_in else None,
         "captured_at": body.captured_at,
         "synced_at": now(),
     }

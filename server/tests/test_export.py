@@ -144,7 +144,7 @@ async def test_json_export_is_complete_and_keeps_emailless(client):
     assert jane["phone"]["raw"] == "(415) 555-0100"
     assert jane["mobile"]["raw"] is None
     assert jane["consent"]["consent_basis"] == "consent"
-    assert jane["consent"]["consent_method"] == "explicit_toggle"
+    assert jane["consent"]["consent_method"] == "legacy_toggle"
     assert jane["consent"]["consent_timestamp"] is not None  # opt-in stamps consent time (audit)
     assert jane["custom_fields"]["campaign"] == "RSAC"
     assert jane["hot_flag"] is True

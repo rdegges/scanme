@@ -70,3 +70,48 @@ def assert_opaque_500(response) -> None:
     assert "PRIVATE" not in response.text
     assert response.headers["cache-control"] == "no-store"
     assert len(response.headers["x-request-id"]) == 32
+
+
+async def seed_declined_group(db, event_id, user_id) -> dict:
+    """A same-event email group with one declined member, shared by the export and (later)
+    Marketo eligibility tests (spec CON-6). Fictional people only.
+
+    - `primary`: event default, legitimate interest, never asked; held only by the group.
+    - `declined`: a duplicate photo record of the same person (mixed-case email) whose
+      attendee declined on the screen.
+    - `control`: another person in the same event; processable.
+    - `elsewhere`: the same email in a different event; a decline does not cross events."""
+    import uuid
+    from datetime import UTC, datetime
+
+    from app.models import Event, Lead
+
+    other = Event(
+        name="Elsewhere Booth", timezone="UTC", starts_at=datetime(2026, 5, 4).date(),
+        created_by=user_id,
+    )
+    db.add(other)
+    await db.flush()
+
+    def lead(event, email, minute, **extra):
+        values = {
+            "event_id": event, "captured_by": user_id, "client_uuid": uuid.uuid4(),
+            "email": email, "first_name": "Group", "last_name": f"Member{minute}",
+            "company": "Fictional Co", "scorable": True, "consent_basis": "legitimate_interest",
+            "notice_version": "v1", "captured_at": datetime(2026, 5, 4, 17, minute, tzinfo=UTC),
+        }
+        return Lead(**(values | extra))
+
+    leads = {
+        "primary": lead(event_id, "sam.group@example.com", 1),
+        "declined": lead(
+            event_id, "Sam.Group@Example.com", 2, dedup_state="duplicate",
+            consent_decision="declined", consent_method="attendee_screen",
+            consent_basis="none",
+        ),
+        "control": lead(event_id, "lee.solo@example.com", 3),
+        "elsewhere": lead(other.id, "sam.group@example.com", 4),
+    }
+    db.add_all(leads.values())
+    await db.commit()
+    return leads
