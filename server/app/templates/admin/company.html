@@ -51,5 +51,16 @@
     <a class="secondary button-link" href="/admin/">Cancel</a>
   </div>
 </form>
+<section class="card" aria-labelledby="marketo-title">
+  <h2 id="marketo-title" class="card-title">Marketo connection</h2>
+  {% include "_marketo_simulated.html" %}
+  <dl class="meta-grid">
+    <div><dt>Configured</dt><dd>{% if marketo_connection.provider == "live" %}Yes{% elif marketo_connection.provider == "stub" %}Simulated{% else %}No{% endif %}</dd></div>
+    <div><dt>Conference Notes field</dt><dd>{% if marketo_connection.conference_notes_field %}<code>{{ marketo_connection.conference_notes_field }}</code>{% else %}Not sent{% endif %}</dd></div>
+    <div><dt>List Upload Opt-In field</dt><dd>{% if marketo_connection.opt_in_field %}<code>{{ marketo_connection.opt_in_field }}</code>{% else %}Not sent{% endif %}</dd></div>
+    <div><dt>Current connection first used</dt><dd>{% if first_seen_local %}{{ first_seen_local }} ({{ current.default_timezone }}){% elif marketo_connection.provider != "disabled" %}Not used yet{% else %}—{% endif %}</dd></div>
+  </dl>
+  <p class="field-help">An operator sets the Marketo instance, the credentials, and the field names in the server settings. This page never shows the credentials. Each event’s program and status are on that event’s Marketo page.</p>
+</section>
 <script src="/admin/static/forms.js" defer></script>
 {% endblock %}

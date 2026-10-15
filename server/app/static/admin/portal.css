@@ -9,6 +9,7 @@
   --accent-ink: #ffffff;
   --focus: #1763be;
   --error: #ad2424;
+  --warn: #8a4b08;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -21,6 +22,7 @@
     --accent-ink: #12291c;
     --focus: #a7caff;
     --error: #ffb8b2;
+    --warn: #f5c27a;
   }
 }
 * { box-sizing: border-box; }
@@ -214,3 +216,12 @@ textarea { width: 100%; box-sizing: border-box; font: inherit; padding: .7rem .8
 .preview-control { display: block; color: var(--muted); font-size: .9rem; }
 .required-mark { color: var(--error); }
 code { font-size: .9em; }
+
+/* --- Marketo pages --- */
+.simulated, .notice { border: 1px solid var(--border); border-left: 4px solid var(--warn); border-radius: .75rem; padding: .75rem 1rem; margin: 0 0 1.25rem; background: var(--surface); }
+.simulated strong { color: var(--warn); }
+.notice { border-left-color: var(--accent); }
+.chip.ok { color: var(--accent); border-color: currentColor; }
+.row-note { display: block; font-size: .85rem; margin-top: .2rem; }
+.row-note.muted { color: var(--muted); }
+.card-title.subhead { font-size: 1rem; margin-top: 1.25rem; }

@@ -120,6 +120,21 @@
     {% if lead.full_name_raw or lead.company_raw or lead.job_title_raw %}<div><dt>As captured</dt><dd>{{ [lead.full_name_raw, lead.job_title_raw, lead.company_raw] | select | join(" · ") }}</dd></div>{% endif %}
   </dl>
 </section>
+{% if marketo_shown %}
+<section class="card" aria-labelledby="marketo-title">
+  <h2 id="marketo-title" class="card-title">Marketo</h2>
+  {% include "_marketo_simulated.html" %}
+  {% if pipeline %}
+  <p><span class="chip{% if pipeline.state == 'failed' %} review{% elif pipeline.state == 'synced' %} ok{% endif %}">{{ state_labels.get(pipeline.state, pipeline.state) }}</span>{% if pipeline.hold_reason %} {{ hold_labels.get(pipeline.hold_reason, pipeline.hold_reason) }}{% endif %}</p>
+  {% for code, as_of in pipeline_local.warnings %}{% if code == "marketo_suppressed" %}<p class="row-note error-inline" role="note">Marketo reported this person as unsubscribed or suspended as of {{ as_of }} ({{ event.timezone }}). scanme does not add them to the program.</p>{% endif %}{% endfor %}
+  <dl class="meta-grid">
+    <div><dt>Last attempt</dt><dd>{{ pipeline_local.last_attempt or "None yet" }}</dd></div>
+    <div><dt>State since</dt><dd>{{ pipeline_local.updated }}</dd></div>
+  </dl>
+  {% else %}<p class="field-help">Not in Marketo sync yet.</p>{% endif %}
+  <p><a href="/admin/events/{{ event.id }}/marketo/leads/{{ lead.id }}">Preview the Marketo payload</a> · <a href="/admin/events/{{ event.id }}/marketo">Event Marketo page</a></p>
+</section>
+{% endif %}
 <section class="card" aria-labelledby="delete-title">
   <h2 id="delete-title" class="card-title">Delete this lead</h2>
   <p class="field-help">Removes the lead, its answers, and its original photo from the server. Exports generated later will not include it. This cannot be undone.</p>

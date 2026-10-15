@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}Marketo · {{ event.name }}{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › Marketo</nav>
+<h1>Marketo</h1>
+<p class="intro">Sends this event’s eligible leads to one Marketo program and sets their program status. A lead that is not eligible waits, and this page says why.</p>
+{% include "_marketo_simulated.html" %}
+{% if provider == "disabled" %}<p class="notice" role="note">Marketo is off in this deployment (<code>MARKETO_PROVIDER=disabled</code>). An operator turns it on in the server settings. You can still save the program and the status.</p>{% endif %}
+{% if connection_changed %}<p class="notice" role="note">Marketo connection changed — run Check, then turn the push on. Until a Check under the current connection passes, this event’s leads wait and nothing is sent.</p>{% endif %}
+{% if notice %}<p class="status" role="status">{{ notice }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if conflict %}
+<section class="conflict" role="alert" aria-labelledby="conflict-title">
+  <h2 id="conflict-title">Someone else changed this event first.</h2>
+  <p>Your entries are kept below and were not saved. Compare them with the current values, then save again to replace them, or <a href="/admin/events/{{ event.id }}/marketo">reload the current values</a>.</p>
+  <dl>
+    <div class="{% if 'program_id' in differs %}differs{% endif %}"><dt>Program id</dt><dd>{{ conflict.marketo_program_id or "—" }}</dd></div>
+    <div class="{% if 'member_status' in differs %}differs{% endif %}"><dt>Member status</dt><dd>{{ conflict.marketo_member_status or "—" }}</dd></div>
+    <div class="{% if 'dry_run' in differs %}differs{% endif %}"><dt>Dry run</dt><dd>{{ "On" if conflict.marketo_dry_run else "Off" }}</dd></div>
+    <div class="{% if 'enabled' in differs %}differs{% endif %}"><dt>Push</dt><dd>{{ "On" if conflict.marketo_enabled else "Off" }}</dd></div>
+  </dl>
+</section>
+{% endif %}
+
+<section class="card" aria-labelledby="check-title">
+  <h2 id="check-title" class="card-title">Check</h2>
+  {% if check_current %}<p>Check passed at {{ checked_local }} ({{ event.timezone }}) for this connection, program, and status.</p>
+  {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }} ({{ event.timezone }}), does not match the current Marketo connection. Run Check again before the push can continue.</p>
+  {% else %}<p>Not checked yet.</p>{% endif %}
+  <p class="field-help">Check asks Marketo for the program and its member status with this deployment’s credentials. A pass means they worked at that time. It does not prove that every field mapping works: Marketo refuses an unknown field per lead, with code 1006.</p>
+  <form action="/admin/events/{{ event.id }}/marketo/check" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
+    <button class="secondary" type="submit"{% if provider == "disabled" %} disabled{% endif %}>Run Check</button>
+  </form>
+</section>
+
+<form class="card" action="/admin/events/{{ event.id }}/marketo" method="post" data-warn-unsaved="{{ 'dirty' if dirty else '' }}" aria-labelledby="settings-title">
+  <h2 id="settings-title" class="card-title">Settings</h2>
+  <p>Push: <strong>{% if live %}On{% if event.marketo_dry_run %}, as a dry run{% endif %}{% elif event.marketo_enabled %}On, waiting for a Check under the current connection{% else %}Off{% endif %}</strong></p>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
+  <div class="field-row">
+    <div class="field">
+      <label for="program_id">Program id</label>
+      <input id="program_id" name="program_id" type="text" inputmode="numeric" maxlength="20" autocomplete="off" value="{{ values.program_id }}" aria-describedby="program-help">
+      <p id="program-help" class="field-help">The Marketo program’s numeric id.</p>
+    </div>
+    <div class="field">
+      <label for="member_status">Member status</label>
+      <input id="member_status" name="member_status" type="text" maxlength="80" autocomplete="off" value="{{ values.member_status }}" aria-describedby="status-help">
+      <p id="status-help" class="field-help">Exactly as the program’s channel names it, for example Visited Booth.</p>
+    </div>
+  </div>
+  <div class="field checkbox">
+    <input id="marketo_dry_run" name="dry_run" type="checkbox"{% if values.dry_run %} checked{% endif %}>
+    <label for="marketo_dry_run">Dry run: record what would be sent, and send nothing</label>
+  </div>
+  <div class="field checkbox">
+    <input id="marketo_enabled" name="enabled" type="checkbox"{% if values.enabled and can_enable %} checked{% endif %}{% if not can_enable %} disabled{% endif %} aria-describedby="enabled-help">
+    <label for="marketo_enabled">Send this event’s leads to Marketo</label>
+  </div>
+  <p id="enabled-help" class="field-help">{% if can_enable %}Turning the push off stops future sends. It cannot recall what Marketo already received.{% else %}Available after a passing Check for this program and status.{% endif %} A new program or status clears the Check and turns the push off.</p>
+  <div class="actions">
+    <button class="primary" type="submit">Save</button>
+    <a class="secondary button-link" href="/admin/events/{{ event.id }}">Cancel</a>
+  </div>
+</form>
+
+<section class="card" aria-labelledby="counts-title">
+  <h2 id="counts-title" class="card-title">Leads in Marketo sync</h2>
+  {% if counts.total %}
+  <dl class="stat-grid">
+    {% for key, label in state_labels.items() %}<div><dt>{{ label }}</dt><dd>{{ counts.states.get(key, 0) }}</dd></div>{% endfor %}
+  </dl>
+  {% if counts.holds %}
+  <h3 class="card-title subhead">Why leads wait</h3>
+  <dl class="meta-grid">
+    {% for key, label in hold_labels.items() %}{% if counts.holds.get(key) %}<div><dt>{{ label }}</dt><dd>{{ counts.holds[key] }}</dd></div>{% endif %}{% endfor %}
+  </dl>
+  {% endif %}
+  {% else %}<p class="field-help">No lead is in Marketo sync yet. When the push is on, the worker adds the event’s leads within a minute.</p>{% endif %}
+  <p class="field-help">Queued leads wait for the sync worker. Synced means Marketo accepted the lead and reports the person at or past the program status, under the current connection and settings. It does not mean the person is mailable now, that a smart list picked them up, or that later edits were sent. A dry run sends nothing.</p>
+</section>
+
+<section class="card" aria-labelledby="rows-title">
+  <h2 id="rows-title" class="card-title">Leads</h2>
+  <div class="actions">
+    <form action="/admin/events/{{ event.id }}/marketo" method="get" class="inline-form">
+      <label for="state" class="visually-hidden">State</label>
+      <select id="state" name="state">
+        <option value="">All states</option>
+        {% for key, label in state_labels.items() %}<option value="{{ key }}"{% if state == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+      <button class="secondary small" type="submit">Show</button>
+    </form>
+    {% if counts.states.get("failed") %}
+    <form action="/admin/events/{{ event.id }}/marketo/retry" method="post" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="secondary small" type="submit">Retry all failed ({{ counts.states.failed }})</button>
+    </form>
+    {% endif %}
+  </div>
+  {% if rows %}
+  <div class="table-scroll">
+  <table class="data-table">
+    <thead><tr><th scope="col">Lead</th><th scope="col">State</th><th scope="col">Outcome</th><th scope="col">Attempts</th><th scope="col">Last attempt</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td data-label="Lead"><a class="person-name" href="/admin/leads/{{ r.lead.id }}">{{ r.name }}</a><span class="person-email">{{ r.lead.email or "No email" }}</span></td>
+        <td data-label="State"><span class="chip{% if r.row.state == 'failed' %} review{% elif r.row.state == 'synced' %} ok{% endif %}">{{ state_labels.get(r.row.state, r.row.state) }}</span>{% if r.row.hold_reason %}<span class="row-note">{{ hold_labels.get(r.row.hold_reason, r.row.hold_reason) }}</span>{% endif %}{% if r.help %}<span class="row-note muted">{{ r.help }}</span>{% endif %}</td>
+        <td data-label="Outcome">{{ r.outcome }}{% if r.row.last_error %}<span class="row-note error-inline">{{ r.row.last_error }}</span>{% endif %}</td>
+        <td data-label="Attempts">{{ r.row.attempts }}</td>
+        <td data-label="Last attempt" class="nowrap">{{ r.last_attempt or "—" }}</td>
+        <td data-label="Actions" class="row-actions">
+          <a class="secondary button-link small" href="/admin/events/{{ event.id }}/marketo/leads/{{ r.lead.id }}">Preview<span class="visually-hidden"> {{ r.name }}</span></a>
+          {% if r.row.state == "failed" %}
+          <form action="/admin/events/{{ event.id }}/marketo/retry" method="post" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="lead_id" value="{{ r.lead.id }}">
+            <button class="secondary small" type="submit">Retry<span class="visually-hidden"> {{ r.name }}</span></button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if total > rows | length %}<p class="field-help">Showing {{ rows | length }} of {{ total }} leads, the ones that need attention first. Choose a state to narrow the list.</p>{% endif %}
+  <p class="field-help">Retry gives a failed lead its attempts back. A lead that failed after Upserted exists in Marketo without the program status: Retry resumes there and does not repeat the upsert.</p>
+  {% elif counts.total %}<p class="field-help">No lead is in this state.</p>{% endif %}
+</section>
+<script src="/admin/static/forms.js" defer></script>
+{% endblock %}
