@@ -140,3 +140,21 @@ async def test_members_read_the_same_fields(client, marketo_on):
     member = auth((await otp_login(client, "member@example.com"))["access_token"])
     body = (await client.get(f"/v1/leads/{lead_id}", headers=member)).json()
     assert body["marketo_state"] == "queued"
+
+
+async def test_consent_and_marketo_warnings_share_one_list(client, marketo_on):
+    headers, owner, event_id = await _setup(client, marketo_on)
+    lead_id = await _lead(event_id, owner, email="both@example.com")
+    other_event = await _event(owner, marketo_on, enabled=False)
+    await _lead(
+        other_event, owner, email="both@example.com", consent_decision="declined",
+        consent_method="admin_declined", consent_basis="none",
+    )
+    await sweep_marketo_eligibility({})
+    await _sql(
+        "UPDATE marketo_sync SET state = 'held', hold_reason = 'marketo_suppressed', "
+        "last_attempt_at = now() WHERE lead_id = :id",
+        id=lead_id,
+    )
+    body = (await client.get(f"/v1/leads/{lead_id}", headers=headers)).json()
+    assert [w["code"] for w in body["warnings"]] == ["prior_decline", "marketo_suppressed"]

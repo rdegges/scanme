@@ -57,6 +57,7 @@ from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.models import (
     MARKETO_SYNC_STATES,
+    AdminActivity,
     Event,
     ExtractionJob,
     Lead,
@@ -737,20 +738,29 @@ async def check_event(
     connection are still the ones that were checked. So call this outside a request
     transaction. A failed Check raises the client's MarketoError and stores nothing. With
     `expected_revision`, it checks only the revision the caller showed: the revision is read
-    with the program and the status, before any call.
+    with the program and the status, before any call, and before the registry update, which
+    disables the event (and so moves its revision) when the connection has just changed.
 
     Raises MarketoUnavailable, MarketoSettingsInvalid, MarketoCheckStale, MarketoError,
     events.EventNotFound, events.EventChanged."""
     async with sessions() as db, db.begin():
-        connection = await register_connection(db)
-        if connection is None:
+        if connection_fingerprint(settings) is None:
             raise MarketoUnavailable()
-        event = await db.get(Event, event_id)
-        if event is None:
+        shown = (
+            await db.execute(
+                select(
+                    Event.configuration_revision,
+                    Event.marketo_program_id,
+                    Event.marketo_member_status,
+                ).where(Event.id == event_id)
+            )
+        ).first()
+        if shown is None:
             raise event_ops.EventNotFound()
-        if expected_revision is not None and event.configuration_revision != expected_revision:
-            raise event_ops.EventChanged(event.configuration_revision)
-        program_id, member_status = event.marketo_program_id, event.marketo_member_status
+        if expected_revision is not None and shown.configuration_revision != expected_revision:
+            raise event_ops.EventChanged(shown.configuration_revision)
+        connection = await register_connection(db)
+        program_id, member_status = shown.marketo_program_id, shown.marketo_member_status
         if program_id is None or member_status is None:
             raise MarketoSettingsInvalid("Set the program and the member status first.")
     await client.check(program_id, member_status)
@@ -1395,6 +1405,26 @@ async def on_earlier_connection(db: AsyncSession, event_id: uuid.UUID) -> bool:
             )
         ).scalar()
     )
+
+
+async def disabled_by_connection_change(db: AsyncSession, event: Event) -> bool:
+    """The registry turned the event off when the connection changed, and no Check has
+    passed since: its latest Marketo settings change has no actor (`register_connection`)."""
+    if check_current(event):
+        return False
+    actor = (
+        await db.execute(
+            select(AdminActivity.actor_id)
+            .where(
+                AdminActivity.target_type == "event",
+                AdminActivity.target_id == event.id,
+                AdminActivity.action == "event.marketo_settings_changed",
+            )
+            .order_by(AdminActivity.occurred_at.desc())
+            .limit(1)
+        )
+    ).first()
+    return actor is not None and actor.actor_id is None
 
 
 @dataclass(frozen=True)

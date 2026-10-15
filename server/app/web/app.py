@@ -2075,7 +2075,8 @@ async def _marketo_page(
         simulated=settings.marketo_provider == "stub",
         live=fp is not None and marketo_sync.event_live(event, fp),
         check_current=check_current,
-        connection_changed=await marketo_sync.on_earlier_connection(db, event.id),
+        connection_changed=await marketo_sync.on_earlier_connection(db, event.id)
+        or await marketo_sync.disabled_by_connection_change(db, event),
         # The box is offered once a Check for these settings passed, or to switch it off.
         can_enable=check_current or event.marketo_enabled,
         checked_local=_local(event.marketo_checked_at, event.timezone),
