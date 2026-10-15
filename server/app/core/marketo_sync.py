@@ -1619,13 +1619,19 @@ class _Run:
             and rows[c.lead_id].claim_token == c.token
         ]
         facts = await _lead_facts(db, [leads[c.lead_id] for c in mine])
+        by_lead = {x.claim.lead_id: x for x in pushes}
+        identity = await _identity_holds(db, [by_lead[c.lead_id] for c in mine], leads)
         ok: dict[uuid.UUID, _Checked] = {}
         for claim in mine:
             row, lead = rows[claim.lead_id], leads[claim.lead_id]
             hold = _lead_hold(row, lead, event, self.connection, facts)
             payload = marketo_payload(lead, facts.custom.get(lead.id, {}))
+            moved = identity.get(claim.lead_id)
             if hold is not None:
                 await release_claim(db, claim, hold_reason=hold)
+            elif moved is not None:
+                # The person changed under the run (another run moved it): never send on.
+                await release_claim(db, claim, hold_reason=moved or None)
             elif event.marketo_dry_run or event.marketo_config_generation != claim.generation:
                 await release_claim(db, claim)  # the settings changed since the claim
             elif same_payload and payload_digest(payload) != claim.payload_digest:
@@ -2052,7 +2058,9 @@ class _Run:
         s = MarketoSync
         for push in sorted(pushes, key=lambda x: x.claim.lead_id):
             async with self.sessions() as db, db.begin():
-                locked = await _lock_for_checkpoint(db, push, person=False)
+                # The person lock serializes this checkpoint with a move by another run, so
+                # either the move sees this row synced, or this sees the move.
+                locked = await _lock_for_checkpoint(db, push)
                 if locked is None:
                     continue  # taken over: write nothing
                 row, lead, event = locked
@@ -2070,7 +2078,10 @@ class _Run:
                     )
                     continue
                 facts = await _lead_facts(db, [lead])
-                hold = _lead_hold(row, lead, event, self.connection, facts)
+                moved = (await _identity_holds(db, [push], {lead.id: lead})).get(lead.id)
+                hold = _lead_hold(row, lead, event, self.connection, facts) or (
+                    "marketo_email_conflict" if moved is not None else None
+                )
                 await _finish(
                     db,
                     push.claim,
@@ -2092,8 +2103,41 @@ class _Run:
         self._drop(pushes)
 
 
+async def _identity_holds(db: AsyncSession, pushes, leads) -> dict[uuid.UUID, str]:
+    """For rows sent by a person binding this run does not lease (a membership-only run, or
+    after the upsert checkpoint released the lease): {lead id: hold} when the person is no
+    longer as the run resolved it. "marketo_email_conflict" when another run moved it to an
+    email this lead does not carry; "" (give the row back, resolve again) when its Marketo
+    id changed or it is gone. A leased person cannot change: a move needs the lease."""
+    exposed = [x for x in pushes if x.person_id is not None and x.lease is None]
+    if not exposed:
+        return {}
+    persons = {
+        person.id: person
+        for person in (
+            await db.execute(
+                select(MarketoPerson)
+                .where(MarketoPerson.id == any_(_uuid_array(x.person_id for x in exposed)))
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+    }
+    keys = await _folded(db, (leads[x.claim.lead_id].email for x in exposed))
+    holds: dict[uuid.UUID, str] = {}
+    for push in exposed:
+        person = persons.get(push.person_id)
+        if person is None or person.marketo_lead_id != push.marketo_lead_id:
+            holds[push.claim.lead_id] = ""
+        elif person.email_lower != push.person_key:
+            lead_key = keys[leads[push.claim.lead_id].email]
+            holds[push.claim.lead_id] = (
+                "marketo_email_conflict" if lead_key != person.email_lower else ""
+            )
+    return holds
+
+
 async def _lock_for_checkpoint(
-    db: AsyncSession, push: _Push, *, person: bool = True
+    db: AsyncSession, push: _Push
 ) -> tuple[MarketoSync, Lead, Event] | None:
     """One lead (share), then its own sync row (fenced), then its person: the total lock
     order, for one lead only, so a checkpoint never holds a lead while it waits for another
@@ -2118,7 +2162,7 @@ async def _lock_for_checkpoint(
     ).scalar_one_or_none()
     if lead is None or row is None:
         return None
-    if person and push.person_id is not None:
+    if push.person_id is not None:
         await db.execute(
             select(MarketoPerson.id).where(MarketoPerson.id == push.person_id).with_for_update()
         )
@@ -2203,8 +2247,9 @@ async def _checkpoint_upserts(sync: _Run, pushes: list[_Push], results) -> list[
 async def _hold_left_behind(sync: _Run, person_ids: list[uuid.UUID]) -> None:
     """After a person's email moved, every other lead bound to it that still carries another
     email holds `marketo_email_conflict` at once (MKT-3): the person no longer has that
-    email, so their `synced` would be stale. One transaction per lead, lead first; a row that
-    a worker holds, or that is locked, is left to its own run's step (2), which holds it too."""
+    email, so their `synced` would be stale. One transaction per lead, lead first, waiting for
+    a locked one (this transaction holds nothing else). A running row is left to its own run,
+    which re-checks its person before each call and at each checkpoint."""
     p, s = MarketoPerson, MarketoSync
     behind = and_(
         s.person_id == any_(_uuid_array(person_ids)),
@@ -2227,7 +2272,7 @@ async def _hold_left_behind(sync: _Run, person_ids: list[uuid.UUID]) -> None:
                 await db.execute(
                     select(Lead)
                     .where(Lead.id == lead_id)
-                    .with_for_update(read=True, skip_locked=True)
+                    .with_for_update(read=True)
                     .execution_options(populate_existing=True)
                 )
             ).scalar_one_or_none()
@@ -2239,7 +2284,7 @@ async def _hold_left_behind(sync: _Run, person_ids: list[uuid.UUID]) -> None:
                     .join(Lead, Lead.id == s.lead_id)
                     .join(p, p.id == s.person_id)
                     .where(s.lead_id == lead_id, behind)
-                    .with_for_update(of=s, skip_locked=True)
+                    .with_for_update(of=s)
                     .execution_options(populate_existing=True)
                 )
             ).scalar_one_or_none()
@@ -2313,7 +2358,7 @@ async def _checkpoint_upsert(sync: _Run, db: AsyncSession, push: _Push, result) 
         )
         await _release_lease(db, push)
         return False
-    push.marketo_lead_id = result.lead_id
+    push.marketo_lead_id, push.person_key = result.lead_id, push.key
     if push.moves:
         sync.moved.add(push.person_id)
     hold = _lead_hold(row, lead, event, sync.connection, await _lead_facts(db, [lead]))

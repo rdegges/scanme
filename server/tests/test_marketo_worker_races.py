@@ -333,3 +333,25 @@ async def test_a_run_removes_unbound_persons_whose_lease_ran_out(stub):
     async with SessionLocal() as db:
         left = set((await db.execute(select(MarketoPerson.email_lower))).scalars())
     assert left == {"live@example.com", "unrelated@example.com"}
+
+
+async def test_a_locked_sibling_still_gets_its_conflict_hold_after_a_move(stub):
+    owner = await _owner()
+    _, first = await _queued(owner, stub.fingerprint, "old.mail@example.com")
+    _, second = await _queued(owner, stub.fingerprint, "old.mail@example.com")
+    await _run(stub)
+    await _correct(owner, first, "new.mail@example.com")
+    await sweep_marketo_eligibility({})
+    holding = SessionLocal()
+    try:
+        await holding.begin()
+        await holding.execute(
+            text("SELECT 1 FROM lead WHERE id = :id FOR UPDATE"), {"id": second}
+        )
+        mover = asyncio.create_task(_run(stub))
+        await _until_waiting(mover)  # the hold waits for the sibling instead of skipping it
+        await holding.commit()
+    finally:
+        await holding.close()
+    await asyncio.wait_for(mover, timeout=20)
+    assert await _state(second) == ("held", "marketo_email_conflict")

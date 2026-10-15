@@ -992,6 +992,37 @@ async def test_a_lookup_that_raced_a_move_does_not_forget_the_binding(stub):
     assert (person.id, person.marketo_lead_id) == (bound.id, bound.marketo_lead_id)
 
 
+async def test_a_person_moved_after_the_lookup_holds_the_membership_only_row(stub):
+    owner = await _owner()
+    first, second = await _shared_person(owner, stub)
+    await _sql(
+        "UPDATE event SET marketo_config_generation = marketo_config_generation + 1 "
+        "WHERE id = (SELECT event_id FROM lead WHERE id = :id)", id=second,
+    )
+    await sweep_marketo_eligibility({})
+    real_lookup = stub.lookup
+    moved = False
+
+    async def lookup_then_move(emails):
+        nonlocal moved
+        result = await real_lookup(emails)
+        if not moved:
+            moved = True
+            # After Marketo answered, another run moves the person to the corrected email.
+            await _correct(owner, first, "new.mail@example.com")
+            await sweep_marketo_eligibility({})
+            await _run(stub)
+        return result
+
+    stub.lookup = lookup_then_move
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls.count("set_program_status") == 1  # the mover's own; not the old row's
+    assert await _state(second) == ("held", "marketo_email_conflict")
+    await sweep_marketo_backstop({})
+    assert await _state(second) == ("held", "marketo_email_conflict")
+
+
 # --- the dry run through the worker ---------------------------------------------------------- #
 
 
