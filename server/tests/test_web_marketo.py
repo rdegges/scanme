@@ -227,6 +227,39 @@ async def test_a_new_program_clears_the_check_and_turns_the_push_off(browser, ma
     assert "Not checked yet." in page.text and "disabled" in _enable_box(page)
 
 
+async def test_a_connection_change_asks_for_check_then_an_explicit_enable(
+    browser, marketo_on, stub, monkeypatch
+):
+    owner, event_id = await _signed_in(browser, marketo_on)  # enabled and checked
+    lead_id = await _lead(event_id, owner)
+    await sweep_marketo_eligibility({})
+    page = await browser.get(f"/admin/events/{event_id}/marketo")
+    assert "Marketo connection changed" not in page.text
+    # A new instance is configured; the event loses its Check and its push, as the registry
+    # records for every event when the connection changes.
+    monkeypatch.setattr(settings, "marketo_base_url", "https://other-mkto.example")
+    await _sql(
+        "UPDATE event SET marketo_enabled = false, marketo_checked_at = NULL, "
+        "marketo_check_digest = NULL WHERE id = :id",
+        id=event_id,
+    )
+    page = await browser.get(f"/admin/events/{event_id}/marketo")
+    assert "Marketo connection changed — run Check, then turn the push on." in page.text
+    assert "disabled" in _enable_box(page)
+    r = await _post(
+        browser, f"/admin/events/{event_id}/marketo/check", page, expected_revision=_revision(page)
+    )
+    assert r.status_code == 303, r.text
+    page = await browser.get(r.headers["location"])
+    assert "Marketo connection changed" not in page.text  # the Check adopted the rows
+    box = _enable_box(page)
+    assert "disabled" not in box and "checked" not in box  # offered, never switched on
+    assert (await _get(event_id)).marketo_enabled is False
+    assert (await _row(lead_id)).connection_id != (
+        await _sql("SELECT id FROM marketo_connection WHERE retired_at IS NOT NULL")
+    ).scalar_one()
+
+
 async def test_settings_refusals_keep_the_entries_and_staleness_comes_first(
     browser, marketo_on, stub
 ):

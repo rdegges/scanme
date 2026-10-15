@@ -1324,6 +1324,28 @@ def check_current(event: Event) -> bool:
     )
 
 
+async def on_earlier_connection(db: AsyncSession, event_id: uuid.UUID) -> bool:
+    """Some of the event's rows belong to a Marketo connection that is no longer the configured
+    one: they wait until a Check under the current connection adopts them (MKT-3). Read-only,
+    so a page view never registers the connection."""
+    fp = connection_fingerprint(settings)
+    if fp is None:
+        return False
+    current = select(MarketoConnection.id).where(MarketoConnection.connection_fp == fp)
+    return bool(
+        (
+            await db.execute(
+                select(
+                    exists().where(
+                        MarketoSync.event_id == event_id,
+                        MarketoSync.connection_id.not_in(current),
+                    )
+                )
+            )
+        ).scalar()
+    )
+
+
 @dataclass(frozen=True)
 class EventCounts:
     states: dict[str, int]
