@@ -521,11 +521,36 @@ MARKETO_SWEEP_MAX_BATCHES = 25
 MARKETO_BACKSTOP_TIMEOUT_SECONDS = 30 * 60
 
 
+async def _purge_retired_marketo_persons() -> int:
+    """Delete the Marketo persons of connections retired more than 30 days ago (spec MKT-3),
+    batch by batch. Only connections that were already retired that long ago are purged. It
+    runs while Marketo is off too, so that those purges still happen."""
+    from app.core import marketo_sync
+
+    deleted = 0
+    while True:
+        async with _session() as db:
+            batch = await marketo_sync.purge_retired_persons(db)
+        deleted += batch.deleted
+        if max(batch.unbound, batch.deleted) < marketo_sync.PURGE_BATCH:
+            break
+    if deleted:
+        logger.info("marketo purge: %d retired person binding(s) deleted", deleted)
+    return deleted
+
+
 async def _sweep_marketo(backstop: bool) -> int:
     from app.core import marketo_sync
 
     async with _session() as db:
         connection = await marketo_sync.register_connection(db)
+    if backstop:
+        # After the registry: it may un-retire one. A purge failure must never skip the
+        # re-evaluation below, which is what keeps a missed mark from leaving a stale green.
+        try:
+            await _purge_retired_marketo_persons()
+        except Exception:  # noqa: BLE001 — logged; the next hourly run tries again
+            logger.exception("marketo purge failed")
     if connection is None:
         return 0  # Marketo is disabled: no registry row and no sync rows
     evaluated, after, batches = 0, None, 0
@@ -552,7 +577,8 @@ async def sweep_marketo_eligibility(ctx: dict) -> int:
 
 
 async def sweep_marketo_backstop(ctx: dict) -> int:
-    """Once an hour, re-evaluate every synced and held row too (spec MKT-4 backstop)."""
+    """Once an hour, purge retired connections' persons (spec MKT-3), then re-evaluate every
+    synced and held row too (spec MKT-4 backstop)."""
     return await _sweep_marketo(backstop=True)
 
 
