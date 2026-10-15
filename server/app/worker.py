@@ -542,10 +542,10 @@ async def _purge_retired_marketo_persons() -> int:
 async def _sweep_marketo(backstop: bool) -> int:
     from app.core import marketo_sync
 
-    if backstop:
-        await _purge_retired_marketo_persons()
     async with _session() as db:
         connection = await marketo_sync.register_connection(db)
+    if backstop:
+        await _purge_retired_marketo_persons()  # after the registry: it may un-retire one
     if connection is None:
         return 0  # Marketo is disabled: no registry row and no sync rows
     evaluated, after, batches = 0, None, 0

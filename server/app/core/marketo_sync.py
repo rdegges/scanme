@@ -814,11 +814,16 @@ async def purge_retired_persons(db: AsyncSession, *, limit: int = PURGE_BATCH) -
     """One batch of the purge: persons of connections retired more than 30 days ago. Their
     sync rows lose the binding first (the foreign key refuses a dangling one), in the lock
     order sync row -> person; the rows themselves stay, held until a Check adopts them.
-    Never waits on a lock: a locked row or person waits for the next run."""
+    The configured connection is never purged, whatever its `retired_at` says: switching
+    back to it makes it current again with its bindings, and the registry may not have
+    noticed yet. Never waits on a lock: a locked row or person waits for the next run."""
     p, s = MarketoPerson, MarketoSync
     expired = select(MarketoConnection.id).where(
         MarketoConnection.retired_at < func.now() - RETIRED_PURGE_AFTER
     )
+    configured = connection_fingerprint(settings)
+    if configured is not None:
+        expired = expired.where(MarketoConnection.connection_fp != configured)
     bound = list(
         (
             await db.execute(

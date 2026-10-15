@@ -459,6 +459,33 @@ async def test_the_hourly_backstop_runs_the_purge_also_with_marketo_off(
     assert (await _row(lead_id)).person_id is None
 
 
+async def test_the_purge_never_touches_the_configured_connection(marketo_on, monkeypatch):
+    """Switching back to a connection retired long ago makes it current again with its
+    bindings (MKT-3). A purge that runs before the registry notices must keep them."""
+    actor = await _actor()
+    event_id = await _event(actor.id, marketo_on)
+    returning = await _retired("45 days")
+    await _sql(
+        "UPDATE marketo_connection SET connection_fp = :fp WHERE id = :id",
+        fp=marketo_on, id=returning,
+    )
+    lead_id, person_id = await _bound_row(event_id, actor.id, returning, "back@example.com")
+    async with SessionLocal() as db, db.begin():
+        result = await marketo_sync.purge_retired_persons(db)
+    assert (result.unbound, result.deleted) == (0, 0)
+    await sweep_marketo_backstop({})
+    async with SessionLocal() as db:
+        assert await db.get(MarketoPerson, person_id) is not None
+        assert (await db.get(MarketoConnection, returning)).retired_at is None
+    assert (await _row(lead_id)).person_id == person_id
+    # Once Marketo is off, no connection is configured, and a retired one is purged.
+    await _sql("UPDATE marketo_connection SET retired_at = now() - interval '31 days'")
+    monkeypatch.setattr(settings, "marketo_provider", "disabled")
+    await sweep_marketo_backstop({})
+    async with SessionLocal() as db:
+        assert await db.get(MarketoPerson, person_id) is None
+
+
 # --- Retry (MKT-4) --------------------------------------------------------------------------- #
 
 
