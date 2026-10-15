@@ -21,6 +21,7 @@ from app.api import (
 )
 from app.config import settings
 from app.core.guardrails import check_production_runtime
+from app.core.marketo import install_log_redaction
 from app.core.request_id import HEADER as REQUEST_ID_HEADER
 from app.core.request_id import get_request_id, request_id_middleware
 from app.web.app import web
@@ -31,6 +32,8 @@ from app.web.security import ApiOnlyCORS, browser_boundary
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
 )
+# Marketo traffic loggers only (spec MKT-1); the console-email line above stays readable.
+install_log_redaction()
 
 
 @asynccontextmanager
