@@ -2236,7 +2236,9 @@ async def event_marketo_check(
     """Check calls Marketo, so no database transaction may stay open while it waits (spec
     MKT-1). This handler therefore takes no request session: it verifies the browser session
     and the form in a transaction that commits before the call, `check_event` reads and stores
-    in transactions of its own, and a refusal is rendered in another."""
+    in transactions of its own, and a refusal is rendered in another. `check_event` compares
+    the form's revision in the same read as the program and the status, so a colleague's save
+    can never make this Check prove settings the admin did not see."""
     secret = session_secret(request)
     data = await checked_form(request, secret)
     try:
@@ -2245,18 +2247,18 @@ async def event_marketo_check(
         raise HTTPException(400) from exc
     async with SessionLocal() as db, db.begin():
         user = await _manager(request, db)
-        event = await _event_or_404(db, event_id)
-        stale = event.configuration_revision != expected
+        await _event_or_404(db, event_id)
     actor = CurrentUser(id=user.id, role=user.role)
-    if stale:  # check what the admin saw, or nothing
-        return await _marketo_refusal(request, event_id, 409, _STALE_CHECK)
     if settings.marketo_provider == "disabled":
         return await _marketo_refusal(request, event_id, 503, _MARKETO_OFF)
     client = marketo.get_marketo_client()
     try:
         result = await marketo_sync.check_event(
-            client, actor=actor, request_id=request_id, event_id=event_id
+            client, actor=actor, request_id=request_id, event_id=event_id,
+            expected_revision=expected,
         )
+    except configuration.EventChanged:  # check what the admin saw, or nothing
+        return await _marketo_refusal(request, event_id, 409, _STALE_CHECK)
     except MarketoError as exc:  # a fixed message from the code table, never Marketo's text
         return await _marketo_refusal(request, event_id, 502, f"Check failed: {exc}.")
     except marketo_sync.MarketoCheckStale:

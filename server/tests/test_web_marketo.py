@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import select, text
 
 from app.config import settings
+from app.core import events as configuration
 from app.core import marketo, marketo_sync, web_sessions
 from app.core.marketo import MarketoError, StubMarketoClient, connection_fingerprint
 from app.database import SessionLocal
@@ -336,8 +337,34 @@ async def test_a_stale_check_form_is_refused_before_marketo_is_called(browser, m
     )
     assert r.status_code == 409
     assert "Someone else changed this event first." in r.text
-    assert stub.calls == [] and stub.closes == 0
+    assert stub.calls == [] and stub.closes == 1  # built, closed, never called
     assert (await _get(event_id)).marketo_checked_at is None
+
+
+async def test_check_reads_the_revision_with_the_settings_it_checks(marketo_on, stub):
+    """The revision is compared in check_event's own read of the program and the status, so
+    a save that lands after the portal's session check is still refused before any call."""
+    async with SessionLocal() as db, db.begin():
+        owner = User(email="owner@example.com", role="owner")
+        db.add(owner)
+        await db.flush()
+        actor = CurrentUser(id=owner.id, role="owner")
+    event_id = await _event(actor.id, marketo_on, enabled=False)
+    await _sql(
+        "UPDATE event SET marketo_program_id = :p, marketo_member_status = :s WHERE id = :id",
+        p=PROGRAM, s=STATUS, id=event_id,
+    )
+    revision = (await _get(event_id)).configuration_revision
+    with pytest.raises(configuration.EventChanged):
+        await marketo_sync.check_event(
+            stub, actor=actor, request_id="t", event_id=event_id,
+            expected_revision=revision - 1,
+        )
+    assert stub.calls == [] and (await _get(event_id)).marketo_checked_at is None
+    await marketo_sync.check_event(
+        stub, actor=actor, request_id="t", event_id=event_id, expected_revision=revision
+    )
+    assert stub.calls == ["check"] and (await _get(event_id)).marketo_checked_at is not None
 
 
 async def test_a_settings_change_during_check_stores_nothing(browser, marketo_on, monkeypatch):

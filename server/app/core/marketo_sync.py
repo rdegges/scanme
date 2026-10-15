@@ -676,6 +676,7 @@ async def check_event(
     actor: CurrentUser,
     request_id: str,
     event_id: uuid.UUID,
+    expected_revision: int | None = None,
     sessions=SessionLocal,
 ) -> CheckResult:
     """Check the event's program and status against Marketo and store the result, then adopt
@@ -684,10 +685,12 @@ async def check_event(
     No transaction is open while Marketo answers (MKT-1): the settings are read and committed
     first, and the result is stored in a second transaction only if the settings and the
     connection are still the ones that were checked. So call this outside a request
-    transaction. A failed Check raises the client's MarketoError and stores nothing.
+    transaction. A failed Check raises the client's MarketoError and stores nothing. With
+    `expected_revision`, it checks only the revision the caller showed: the revision is read
+    with the program and the status, before any call.
 
     Raises MarketoUnavailable, MarketoSettingsInvalid, MarketoCheckStale, MarketoError,
-    events.EventNotFound."""
+    events.EventNotFound, events.EventChanged."""
     async with sessions() as db, db.begin():
         connection = await register_connection(db)
         if connection is None:
@@ -695,6 +698,8 @@ async def check_event(
         event = await db.get(Event, event_id)
         if event is None:
             raise event_ops.EventNotFound()
+        if expected_revision is not None and event.configuration_revision != expected_revision:
+            raise event_ops.EventChanged(event.configuration_revision)
         program_id, member_status = event.marketo_program_id, event.marketo_member_status
         if program_id is None or member_status is None:
             raise MarketoSettingsInvalid("Set the program and the member status first.")
