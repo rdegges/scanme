@@ -212,6 +212,8 @@ def test_live_without_each_credential_is_refused_everywhere(
     assert problem == f"MARKETO_PROVIDER=live needs {missing.upper()}"
     with pytest.raises(RuntimeError, match=missing.upper()):
         check_worker_runtime(s)
+    with pytest.raises(RuntimeError, match=missing.upper()):
+        check_production_runtime(s)
 
 
 def test_live_needs_an_https_base_url(monkeypatch):

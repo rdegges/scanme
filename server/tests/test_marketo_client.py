@@ -8,6 +8,7 @@ What a pass proves: the client speaks the documented contract as recorded there.
 prove that a real Marketo instance accepts these requests (the live smoke does that).
 """
 
+import ast
 import asyncio
 import inspect
 import json
@@ -15,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import traceback
 from collections import deque
 from pathlib import Path
@@ -37,6 +39,7 @@ from app.core.marketo import (
     chunk_records,
     connection_fingerprint,
     get_marketo_client,
+    redact,
 )
 from tests import marketo_contract as contract
 from tests.marketo_contract import (
@@ -344,6 +347,10 @@ async def test_aclose_closes_the_http_client(ledger):
         f"{BASE}/x?filterValues=ada%40one.example",
         f"{BASE}/people/ada@one.example",
         f"https://user@{HOST}/x",
+        f"{BASE}/x?q=access_token%3Dabc",
+        f"{BASE}/x?q=client_secret%3Dabc",
+        f"{BASE}/x?client%5Fsecret=abc",
+        f"{BASE}/x?access%5Ftoken=abc",
     ],
 )
 async def test_the_guard_refuses_credentials_and_emails_in_any_url(ledger, url):
@@ -1169,3 +1176,110 @@ def test_the_live_probe_leaks_without_the_filter(process):
     assert [s for s in LIVE_LEAKS_WITHOUT_FILTER if s not in out] == []
     assert "sentinel.l7" not in out and "SENTINEL-7" not in out
     assert "Marketo connection" in out
+
+
+# --- redaction of encoded and spaced secrets ------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("url ?q=client_secret%3DS3CR3T&x=1", "x=1"),
+        ("url ?q=CLIENT_SECRET%3dS3CR3T", "url"),
+        ("body access_token%3AT0K3N%20T0K3N", "body"),
+        ("body client_secret%3DS3CR3T%20with%20spaces&next=1", "next=1"),
+        ('{"client_secret": "S3CR3T with spaces", "client_id": "c"}', "client_id"),
+        ("{'access_token': 'T0K3N with spaces', 'expires_in': 3599}", "expires_in"),
+        ('{"access_token": "T0K3N unclosed', "{"),
+        ("client_secret=S3CR3T with spaces", "client_secret"),
+        ("access_token=T0K3N spaced T0K3N expires_in=3599", "expires_in=3599"),
+        ("filterValues=ada lovelace&fields=id", "fields=id"),
+    ],
+)
+def test_redaction_covers_percent_encoded_and_spaced_values(text, kept):
+    out = redact(text)
+    for secret in ("S3CR3T", "T0K3N", "spaces", "lovelace", "unclosed"):
+        assert secret not in out, out
+    assert kept in out
+
+
+def test_secret_redaction_stays_linear():
+    """Same budget as the email pattern's test: a long value, a long run of spaced words, and
+    an unclosed quote after many keys must not stall the worker's event loop."""
+    cases = [
+        "access_token=" + "A" * 50_000,
+        "client_secret=" + "word " * 10_000,
+        'access_token: "' * 5_000,
+    ]
+    for text in cases:
+        start = time.perf_counter()
+        redact(text)
+        assert time.perf_counter() - start < 0.25
+
+
+def test_every_marketo_error_raised_in_an_except_block_drops_its_cause():
+    """MarketoError suppresses only its implicit context, so a `raise` inside an `except`
+    block must say `from None`; `from exc` would print the transport error. The chain walk
+    above checks the paths the tests reach; this checks every raise in the module."""
+    tree = ast.parse((ROOT / "app" / "core" / "marketo.py").read_text())
+    offenders = []
+    for handler in ast.walk(tree):
+        if not isinstance(handler, ast.ExceptHandler):
+            continue
+        for node in ast.walk(handler):
+            if isinstance(node, ast.Raise) and node.exc is not None:
+                named = ast.unparse(node.exc)
+                is_marketo = "MarketoError" in named or "_malformed" in named
+                if is_marketo and not (
+                    isinstance(node.cause, ast.Constant) and node.cause.value is None
+                ):
+                    offenders.append(f"line {node.lineno}: {ast.unparse(node)}")
+    assert offenders == []
+
+
+# --- the API's uvicorn handlers -------------------------------------------------------------- #
+
+# uvicorn logs an unhandled request exception on `uvicorn.error`, through the handler of the
+# `uvicorn` logger, which does not propagate to the root handler. The API's Check and Preview
+# will be the first API code to reach Marketo, so that handler must redact too.
+_UVICORN_ERROR_PROBE = r"""
+import logging, sys
+import uvicorn
+
+import app.core.marketo as marketo
+
+if sys.argv[1] == "control":
+    marketo.install_log_redaction = lambda *loggers: None
+config = uvicorn.Config("app.main:app")
+config.load()  # uvicorn's dictConfig first, then the app import, as `python -m app.serve` does
+try:
+    raise RuntimeError("echo sentinel.u1@sentinel-mail.example client_secret=SENTINEL-U2")
+except RuntimeError:
+    logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
+logging.getLogger("uvicorn.error").info("Started server process")
+"""
+
+
+def _uvicorn_probe(mode: str) -> str:
+    result = subprocess.run(
+        [sys.executable, "-c", _UVICORN_ERROR_PROBE, mode],
+        cwd=ROOT,
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stderr
+
+
+def test_uvicorn_error_lines_are_redacted_in_the_api():
+    out = _uvicorn_probe("redacted")
+    assert "Exception in ASGI application" in out and "Traceback" in out
+    assert "Started server process" in out
+    assert "sentinel" not in out.lower(), out
+
+
+def test_the_uvicorn_probe_leaks_without_the_filter():
+    out = _uvicorn_probe("control")
+    assert "sentinel.u1" in out and "SENTINEL-U2" in out

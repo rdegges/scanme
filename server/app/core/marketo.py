@@ -365,7 +365,7 @@ _MAX_LOOKUP_PAGES = 5
 _TOKEN_CODES = frozenset({"601", "602"})
 # Parsed defensively, as in core/oidc.py: an unexpected body is `malformed`, never a crash.
 _PARSE_ERRORS = (ValueError, KeyError, TypeError, AttributeError)
-_UNSAFE_URL = re.compile(r"(?i)access_token|client_secret|@|%40")
+_UNSAFE_URL = re.compile(r"(?i)access(?:_|%5f)token|client(?:_|%5f)secret|@|%40")
 
 
 class UnsafeRequestError(RuntimeError):
@@ -755,8 +755,13 @@ def get_marketo_client() -> MarketoClient | None:
 
 # --- log redaction -------------------------------------------------------------------------- #
 
+# A secret's value runs to its closing quote (spaces included; to the end when unclosed), or,
+# unquoted, through every following word that is not the next `key=` (form and URL encodings
+# carry no spaces). The separator can be percent-encoded (%3D, %3A). Every repetition starts
+# at a fixed character class, so a match is linear in its length.
 _SECRET_PARAM = re.compile(
-    r"(?i)\b(client_secret|access_token|filterValues)([\"']?\s*[=:]\s*[\"']?)[^&\s\"',;}]+"
+    r"(?i)\b(client_secret|access_token|filterValues)([\"']?\s*(?:[=:]|%3[ad])\s*)"
+    r"(\"[^\"]*\"?|'[^']*'?|[^&\s\"',;}]+(?:[ \t]+[^&\s\"',;}=:]+(?=[\s&\"',;}]|$))*)"
 )
 _BEARER = re.compile(r"(?i)\bbearer\s+[^\s\"',;]+")
 # Any token holding an @ (or its URL encoding): emails, and credentials in URLs.
@@ -766,8 +771,10 @@ _AT_TOKEN = re.compile(
     r"[^\s\"'<>()\[\]{},;&=?/]*(?:@|%40)[^\s\"'<>()\[\]{},;&?/]*"
 )
 # Loggers that see Marketo traffic. arq is here because its job-failure line repeats the
-# exception text, and arq's logger does not propagate to the root handler.
-_SCOPE = ("httpx", "httpcore", "arq")
+# exception text, and arq's logger does not propagate to the root handler. uvicorn.error is
+# here for the same reason in the API: it logs an unhandled request exception (a Check that
+# reaches Marketo, for example) through the `uvicorn` handler, not the root one.
+_SCOPE = ("httpx", "httpcore", "arq", "uvicorn.error")
 
 
 def redact(text: str) -> str:

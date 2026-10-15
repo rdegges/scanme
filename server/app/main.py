@@ -33,7 +33,9 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
 )
 # Marketo traffic loggers only (spec MKT-1); the console-email line above stays readable.
-install_log_redaction()
+# uvicorn configures its own handler before it imports this module (`python -m app.serve`,
+# compose's `uvicorn app.main:app`), so that handler is covered here too.
+install_log_redaction(logging.getLogger("uvicorn"))
 
 
 @asynccontextmanager
