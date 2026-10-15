@@ -582,16 +582,12 @@ async def forget_lead(db: AsyncSession, lead: Lead) -> None:
     last lead takes the binding with it (MKT-3). The caller holds the lead lock and, for a
     photo, the image lock; this takes the sync rows and then the person, in the total lock
     order. The email group is marked first, because this lead's decline may be what holds the
-    others. A person that a worker recorded for this email but has not bound yet (its first
-    upsert is in flight, or the worker died) goes too when no row points at it: the worker
-    binds rows only at its checkpoint, and that finds the lead gone and writes nothing."""
+    others."""
     if lead.email:
         await consent.mark_group_reevaluate(db, lead.event_id, lead.email)
     row = (
         await db.execute(
-            select(MarketoSync.person_id, MarketoSync.connection_id)
-            .where(MarketoSync.lead_id == lead.id)
-            .with_for_update()
+            select(MarketoSync.person_id).where(MarketoSync.lead_id == lead.id).with_for_update()
         )
     ).first()
     if row is None:
@@ -607,15 +603,6 @@ async def forget_lead(db: AsyncSession, lead: Lead) -> None:
             delete(MarketoPerson).where(
                 MarketoPerson.id == person_id,
                 ~exists().where(MarketoSync.person_id == person_id),
-            )
-        )
-    if lead.email:
-        await db.execute(
-            delete(MarketoPerson).where(
-                MarketoPerson.connection_id == row.connection_id,
-                MarketoPerson.email_lower == func.lower(lead.email),
-                MarketoPerson.marketo_lead_id.is_(None),
-                ~exists().where(MarketoSync.person_id == MarketoPerson.id),
             )
         )
 
@@ -2203,7 +2190,10 @@ async def _checkpoint_upsert(sync: _Run, db: AsyncSession, push: _Push, result) 
     s = MarketoSync
     locked = await _lock_for_checkpoint(db, push)
     if locked is None:
-        return False  # taken over: write nothing, not even the person
+        # The lead is gone or the claim was taken over: write nothing of the row or the
+        # person, but give back this run's own lease, so an unbound person it recorded goes.
+        await _release_lease(db, push)
+        return False
     row, lead, event = locked
     if result.status == "failed":
         if result.code == "1004" and push.marketo_lead_id is not None:
@@ -2283,6 +2273,23 @@ async def _checkpoint_upsert(sync: _Run, db: AsyncSession, push: _Push, result) 
     return True
 
 
+async def remove_abandoned_persons(db: AsyncSession, *, limit: int = PURGE_BATCH) -> int:
+    """Delete persons that a worker recorded and never bound: no Marketo id, no row pointing
+    at them, and no live lease (a worker that holds one may still bind it). A run that ends
+    normally removes its own; this removes those of a worker that died or lost its row
+    mid-call, so no email stays that Marketo never took for a lead (MKT-3). Never waits on a
+    lock. Returns the number deleted."""
+    p = MarketoPerson
+    abandoned = and_(
+        p.marketo_lead_id.is_(None),
+        or_(p.lease_token.is_(None), p.lease_expires_at < func.now()),
+        ~exists().where(MarketoSync.person_id == p.id),
+    )
+    picked = select(p.id).where(abandoned).limit(limit).with_for_update(skip_locked=True)
+    deleted = await db.execute(delete(p).where(p.id.in_(picked), abandoned).returning(p.id))
+    return len(deleted.all())
+
+
 async def sync_marketo_leads(
     client: MarketoClient,
     connection: Connection,
@@ -2296,6 +2303,8 @@ async def sync_marketo_leads(
     membership, checkpoint. Rows the run does not reach (the call budget, or a throttle) go
     back queued with their attempt refunded."""
     run = _Run(client, connection, sessions)
+    async with sessions() as db, db.begin():
+        await remove_abandoned_persons(db)
     async with sessions() as db, db.begin():
         claims = await claim_rows(db, limit=limit)
     batches: dict[uuid.UUID, list[Claim]] = {}

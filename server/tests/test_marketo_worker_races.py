@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import event as sa_event
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 
 from app.config import settings
 from app.core import consent, marketo_sync
@@ -296,3 +296,40 @@ async def test_a_lead_deleted_during_its_first_upsert_leaves_no_person(stub):
     async with SessionLocal() as db:
         left = (await db.execute(select(MarketoPerson.email_lower))).scalars().all()
     assert left == []  # the deleted lead's email is not kept
+
+
+async def test_a_lead_edited_then_deleted_during_its_first_upsert_leaves_no_person(stub):
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint, "first.address@example.com")
+    gate = _Gate(stub, "upsert_by_email")
+    worker = asyncio.create_task(_run(stub))
+    await gate.wait_entered()
+    await _edit(lead_id, email="second.address@example.com")
+    async with SessionLocal() as db, db.begin():
+        await _remove(owner, lead_id, db)
+    gate.release.set()
+    await asyncio.wait_for(worker, timeout=20)
+    async with SessionLocal() as db:
+        left = (await db.execute(select(MarketoPerson.email_lower))).scalars().all()
+    assert left == []
+
+
+async def test_a_run_removes_unbound_persons_whose_lease_ran_out(stub):
+    """A worker that died mid-call leaves its new person: no Marketo id, no row, a lapsed
+    lease. Nobody else would remove it, so the next run does. A live lease is left alone."""
+    owner = await _owner()
+    await _queued(owner, stub.fingerprint, "unrelated@example.com")
+    async with SessionLocal() as db, db.begin():
+        connection = await marketo_sync.register_connection(db)
+        for email, lease in (("lapsed@example.com", "-1"), ("live@example.com", "+60")):
+            await db.execute(
+                MarketoPerson.__table__.insert().values(
+                    id=uuid.uuid4(), connection_id=connection.id, email_lower=email,
+                    lease_token=uuid.uuid4(),
+                    lease_expires_at=func.now() + text(f"interval '{lease} seconds'"),
+                )
+            )
+    await _run(stub)
+    async with SessionLocal() as db:
+        left = set((await db.execute(select(MarketoPerson.email_lower))).scalars())
+    assert left == {"live@example.com", "unrelated@example.com"}
