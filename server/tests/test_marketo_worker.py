@@ -641,6 +641,56 @@ async def test_a_transient_error_spends_the_attempt_and_backs_off(stub):
     assert row.next_attempt_at > db_now
 
 
+async def test_a_fault_in_one_event_spends_its_tries_and_the_other_event_syncs(
+    stub, monkeypatch
+):
+    owner = await _owner()
+    _, faulty = await _queued(owner, stub.fingerprint, "faulty@example.com")
+    _, other = await _queued(owner, stub.fingerprint, "other@example.com")
+    real = marketo_sync.run_kind
+
+    def run_kind(row, event, digest):
+        if row.lead_id == faulty and row.state == "running":  # the worker's call, not the sweep's
+            raise RuntimeError("a bug")
+        return real(row, event, digest)
+
+    monkeypatch.setattr(marketo_sync, "run_kind", run_kind)
+    for n in range(settings.marketo_max_tries):
+        with pytest.raises(RuntimeError):
+            await _run(stub)
+        if n == 1:
+            _assert_synced(await _row(other))  # given back unspent, then synced by run two
+        await _due(faulty)
+    row = await _row(faulty)
+    assert (row.state, row.attempts, row.claim_token) == (
+        "failed", settings.marketo_max_tries, None,
+    )
+    assert row.last_error == marketo_sync.UNEXPECTED_ERROR == "unexpected_error"
+    assert (await _run(stub)).claimed == 0  # failed until a Retry or a lead change
+
+
+async def test_a_checkpoint_that_always_raises_sends_at_most_max_tries_upserts(
+    stub, monkeypatch
+):
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(marketo_sync, "_checkpoint_upsert", broken)
+    for _ in range(settings.marketo_max_tries + 2):
+        try:
+            await _run(stub)
+        except RuntimeError:
+            pass
+        await _due(lead_id)
+    assert stub.calls.count("upsert_by_email") <= settings.marketo_max_tries
+    row = await _row(lead_id)
+    assert (row.state, row.last_error) == ("failed", "unexpected_error")
+    assert len(stub.people) == 1  # every resend found the same person by email
+
+
 async def test_each_call_is_bounded_by_its_timeout(stub, monkeypatch):
     owner = await _owner()
     _, lead_id = await _queued(owner, stub.fingerprint)

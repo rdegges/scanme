@@ -438,10 +438,13 @@ def _break_once(stub, operation, *, after_marketo: bool = False):
     return seen
 
 
-async def test_an_unexpected_error_gives_back_every_unsent_row_with_the_attempt_refunded(stub):
-    """Two events: the first one's lookup raises, the second is never reached. Neither row
-    was sent, so both go back queued with no attempt spent, no lease kept, and the next run
-    syncs both."""
+async def test_an_unexpected_error_spends_its_events_attempt_and_refunds_the_unreached_event(
+    stub,
+):
+    """Two events: the first one's lookup raises, the second is never reached. The first
+    row spends its attempt and backs off with a fixed error; the second goes back with no
+    attempt spent. No lease is kept. The next run syncs only the second; once the first is
+    due again, a run syncs it."""
     owner = await _owner()
     _, first = await _queued(owner, stub.fingerprint, "first@example.com")
     _, second = await _queued(owner, stub.fingerprint, "second@example.com")
@@ -449,14 +452,21 @@ async def test_an_unexpected_error_gives_back_every_unsent_row_with_the_attempt_
     with pytest.raises(RuntimeError):
         await _run(stub)
     assert seen == ["lookup"]  # the second event was never tried
-    for lead_id in (first, second):
-        row = await _row(lead_id)
-        assert (row.state, row.claim_token, row.attempts, row.phase) == ("queued", None, 0, None)
+    async with SessionLocal() as db:
+        db_now = (await db.execute(select(func.now()))).scalar_one()
+    row = await _row(first)
+    assert (row.state, row.claim_token, row.attempts, row.phase) == ("queued", None, 1, None)
+    assert row.last_error == "unexpected_error" and row.next_attempt_at > db_now
+    row = await _row(second)
+    assert (row.state, row.claim_token, row.attempts, row.phase) == ("queued", None, 0, None)
     assert await _leased() == 0
     assert stub.people == {}
     await _run(stub)
-    for lead_id in (first, second):
-        _assert_synced(await _row(lead_id))
+    _assert_synced(await _row(second))
+    assert await _state(first) == ("queued", None)
+    await _due(first)
+    await _run(stub)
+    _assert_synced(await _row(first))
     assert len(stub.people) == 2
 
 
@@ -471,9 +481,10 @@ async def test_an_unexpected_error_after_marketo_took_the_upsert_resends_without
     with pytest.raises(RuntimeError):
         await _run(stub)
     row = await _row(lead_id)
-    assert (row.state, row.claim_token, row.attempts) == ("queued", None, 0)
+    assert (row.state, row.claim_token, row.attempts) == ("queued", None, 1)
     assert await _leased() == 0
     assert len(stub.people) == 1  # Marketo has it
+    await _due(lead_id)
     await _run(stub)
     row = await _row(lead_id)
     assert (row.state, row.phase, row.membership_outcome) == ("synced", "complete", "applied")
@@ -519,7 +530,7 @@ async def test_a_give_back_that_fails_logs_the_class_only_and_raises_the_runs_ow
         async def refuse(*args, **kwargs):
             raise ValueError("duplicate key: zq.sentinel@sentinel-qz.example")
 
-        monkeypatch.setattr(marketo_sync, "release_claim", refuse)
+        monkeypatch.setattr(marketo_sync, "_finish", refuse)
         await real(emails)
         raise RuntimeError("the run's own fault")
 

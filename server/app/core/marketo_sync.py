@@ -1072,6 +1072,7 @@ async def claim_rows(
     )
     if not ids:
         return []
+    due_order = {lead_id: n for n, lead_id in enumerate(ids)}
     leads = {
         lead.id: lead
         for lead in (
@@ -1149,7 +1150,7 @@ async def claim_rows(
             )
             for r in claimed.all()
         ),
-        key=lambda c: c.lead_id,
+        key=lambda c: due_order[c.lead_id],  # oldest due first, the order they were picked
     )
 
 
@@ -1336,6 +1337,9 @@ LEASE_RECHECK = timedelta(seconds=15)
 CHANGED_DURING_SEND = "changed_during_send"
 RECORD_TOO_LARGE = "record_too_large: over the Marketo request size limit"
 EMAIL_NOT_LOOKUP_SAFE = "email_not_lookup_safe: an email with a comma cannot be looked up"
+# A fault of the run itself (a bug, a lost connection). Fixed text: an exception's message can
+# carry a lead's values, so it is never stored.
+UNEXPECTED_ERROR = "unexpected_error"
 # Marketo's own limits: they say nothing about the row, so they cost it no attempt.
 _THROTTLES = frozenset({"rate_limit", "concurrency", "quota"})
 
@@ -1611,17 +1615,19 @@ class _Run:
             self._drop(pending)
             raise
         except Exception:
-            # Not Marketo's answer, not the budget: a fault of this run. Every row not yet
-            # sent goes back with its attempt refunded; a row already upserted stays claimed,
-            # and the stale reclaim resumes it at membership.
-            await self._give_back_quietly([x for x in self.open.values() if not x.sent])
+            # Not Marketo's answer, not the budget: a fault of this run while it worked on
+            # this event. Its rows not yet sent spend the attempt and back off, so a fault
+            # that repeats ends in `failed` after MARKETO_MAX_TRIES; a row already upserted
+            # stays claimed, and the stale reclaim resumes it at membership.
+            await self._requeue_quietly([x for x in self.open.values() if not x.sent])
             raise
 
-    async def _give_back_quietly(self, pushes) -> None:
+    async def _requeue_quietly(self, pushes) -> None:
         try:
             async with self.sessions() as db, db.begin():
                 for push in sorted(pushes, key=lambda p: p.claim.lead_id):
-                    await release_claim(db, push.claim)
+                    delay = backoff(MarketoError("timeout"), push.claim.attempts)
+                    await _finish(db, push.claim, **_requeued(delay, UNEXPECTED_ERROR))
                 await _release_leases(db, pushes)
             self._drop(pushes)
         except Exception as exc:  # noqa: BLE001 — the run's own error is the one to raise
@@ -2474,7 +2480,10 @@ async def sync_marketo_leads(
     for claim in claims:
         batches.setdefault(claim.event_id, []).append(claim)
     stop: _Stop | None = None
-    pending = list(batches.values())
+    # The claims come oldest due first. A stable sort puts the events whose rows spent the
+    # fewest attempts first, so an event that faults on every run cannot keep the others of
+    # its batch from being reached.
+    pending = sorted(batches.values(), key=lambda b: min(c.attempts for c in b))
     for index, batch in enumerate(pending):
         if stop is not None:
             await run.give_back(batch, stop.error)
