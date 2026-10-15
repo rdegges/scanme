@@ -646,4 +646,7 @@ async def delete_lead(
     request_id: str = Depends(get_request_id),
 ):
     lead = await _load_lead_for_delete(db, lead_id, user)
-    await corrections.remove(db, actor=user, request_id=request_id, lead=lead)
+    try:
+        await corrections.remove(db, actor=user, request_id=request_id, lead=lead)
+    except corrections.LeadNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "lead not found") from exc

@@ -1663,9 +1663,12 @@ async def lead_delete(
             or "this lead",
             csrf_token=sessions.csrf_token(secret),
         )
-    await corrections.remove(
-        db, actor=CurrentUser(id=user.id, role=user.role), request_id=request_id, lead=lead
-    )
+    try:
+        await corrections.remove(
+            db, actor=CurrentUser(id=user.id, role=user.role), request_id=request_id, lead=lead
+        )
+    except corrections.LeadNotFound as exc:
+        raise HTTPException(404) from exc
     return RedirectResponse(f"/admin/events/{event.id}/leads?deleted=1", status_code=303)
 
 

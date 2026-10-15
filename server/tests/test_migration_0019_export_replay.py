@@ -165,6 +165,8 @@ def test_every_0018_consent_state_exports_its_0018_opt_in_after_the_upgrade(scra
     assert (stamped := _alembic("upgrade", "0018")).returncode == 0, stamped.stderr
     expected = _sql(_populate)
     assert (upgraded := _alembic("upgrade", "0019")).returncode == 0, upgraded.stderr
+    # Today's export code maps every later column too; revisions after 0019 add none of these.
+    assert (head := _alembic("upgrade", "head")).returncode == 0, head.stderr
 
     first = _export_csv()
     got = _opt_ins(first)
@@ -196,6 +198,7 @@ def test_an_old_build_write_during_the_deploy_window_exports_its_0018_opt_in(scr
         return written
 
     expected = _sql(old_build)
+    assert (head := _alembic("upgrade", "head")).returncode == 0, head.stderr
     got = _opt_ins(_export_csv())
     mismatched = {
         email: (got[email], cell) for email, cell in expected.items() if got[email] != cell
