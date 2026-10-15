@@ -19,7 +19,9 @@ from app.worker import sweep_marketo_eligibility
 from tests.helpers import auth, otp_login
 from tests.test_marketo_sync import _event, _lead, _row, _sql
 
-PIPELINE = ("marketo_state", "marketo_hold_reason", "marketo_last_attempt_at", "pipeline_updated_at")
+PIPELINE = (
+    "marketo_state", "marketo_hold_reason", "marketo_last_attempt_at", "pipeline_updated_at",
+)
 
 
 @pytest.fixture

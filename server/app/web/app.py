@@ -26,6 +26,8 @@ from app.core import (
     company,
     idempotency,
     lead_views,
+    marketo,
+    marketo_sync,
     oidc,
     security,
     stats,
@@ -38,9 +40,10 @@ from app.core import leads as corrections
 from app.core import photo_cleanup as cleanup
 from app.core import users as team
 from app.core import web_sessions as sessions
+from app.core.marketo import MarketoError
 from app.core.qualifiers import answered
 from app.core.request_id import get_request_id
-from app.database import get_db
+from app.database import SessionLocal, get_db
 from app.deps import CurrentUser
 from app.models import Event, EventCustomField, Lead, PhotoCleanup, User
 from app.schemas import EmailStartRequest
@@ -428,6 +431,7 @@ def _company_page(
     expected_revision: int,
     status_code: int = 200,
     error: str | None = None,
+    marketo_connection: marketo_sync.ConnectionSummary,
     conflict: company.Company | None = None,
     saved: bool = False,
 ):
@@ -461,6 +465,9 @@ def _company_page(
         dirty=conflict is not None or error is not None,
         saved=saved,
         timezones=_TIMEZONES,
+        marketo_connection=marketo_connection,
+        simulated=marketo_connection.provider == "stub",
+        first_seen_local=_local(marketo_connection.first_seen_at, current.default_timezone),
     )
 
 
@@ -481,6 +488,7 @@ async def company_page(request: Request, db: AsyncSession = Depends(get_db, scop
         current,
         values=_company_values(current),
         expected_revision=current.revision,
+        marketo_connection=await marketo_sync.connection_summary(db),
         saved=current.revision > 0
         and request.query_params.get("saved") == str(current.revision),
     )
@@ -525,6 +533,7 @@ async def company_save(
             current,
             values=changes,
             expected_revision=expected,
+            marketo_connection=await marketo_sync.connection_summary(db),
             status_code=422,
             error=str(exc),
         )
@@ -536,6 +545,7 @@ async def company_save(
             current,
             values=changes,
             expected_revision=current.revision,
+            marketo_connection=await marketo_sync.connection_summary(db),
             status_code=409,
             conflict=current,
         )
@@ -1473,6 +1483,7 @@ async def _lead_page(
         if f.deleted_at is not None and f.id in stored
     ]
     names = await lead_views.user_names(db, [lead.captured_by, lead.updated_by])
+    pipeline = (await marketo_sync.lead_pipelines(db, [lead.id])).get(lead.id)
     current_values = {name: getattr(lead, name) or "" for name in _LEAD_FIELDS}
     current_values["hot_flag"] = lead.hot_flag
     current_values["needs_review"] = lead.needs_review
@@ -1514,6 +1525,20 @@ async def _lead_page(
         dirty=error is not None or conflict is not None,
         as_text=corrections.as_text,
         csrf_token=sessions.csrf_token(session_secret(request)),
+        marketo_shown=pipeline is not None or event.marketo_enabled,
+        pipeline=pipeline,
+        pipeline_local={
+            "last_attempt": _local(pipeline.last_attempt_at, event.timezone) if pipeline else "",
+            "updated": _local(pipeline.updated_at, event.timezone) if pipeline else "",
+            "warnings": [
+                (code, _local(as_of, event.timezone)) for code, as_of in pipeline.warnings
+            ]
+            if pipeline
+            else [],
+        },
+        state_labels=_MARKETO_STATES,
+        hold_labels=_HOLD_LABELS,
+        simulated=settings.marketo_provider == "stub",
     )
 
 
@@ -1926,6 +1951,393 @@ async def event_cleanup_confirm(
     )
 
 
+# --- Marketo (spec MKT-5) ------------------------------------------------------------------- #
+
+_MARKETO_STATES = {
+    "synced": "Synced",
+    "queued": "Queued",
+    "running": "Sending",
+    "held": "Waiting",
+    "failed": "Failed",
+    "dry_run": "Dry run recorded",
+}
+_HOLD_LABELS = {
+    "disabled": "Push off or not checked",
+    "connection_changed": "Marketo connection changed",
+    "duplicate": "Duplicate lead",
+    "no_email": "No valid email",
+    "consent": "No consent basis",
+    "consent_pending": "Consent pending",
+    "consent_not_asked": "Consent not asked",
+    "consent_declined": "Consent declined",
+    "consent_declined_group": "Declined under the same email",
+    "review": "Needs review",
+    "extraction_pending": "Extraction not finished",
+    "marketo_suppressed": "Unsubscribed or suspended in Marketo",
+    "marketo_ambiguous": "More than one Marketo person has this email",
+    "marketo_person_collision": "Email belongs to another Marketo person",
+    "marketo_email_conflict": "One Marketo person, different emails",
+}
+# What an admin can do about the holds that need one (spec MKT-3).
+_HOLD_HELP = {
+    "connection_changed": "Run Check to move this lead to the current Marketo connection.",
+    "marketo_suppressed": "scanme does not add this person to the program.",
+    "marketo_ambiguous": "Merge the people in Marketo; scanme looks again when the lead changes.",
+    "marketo_person_collision": (
+        "Another Marketo person already has this lead’s email, so scanme will not update the "
+        "bound person with it. Correct this lead’s email to continue."
+    ),
+    "marketo_email_conflict": (
+        "Another lead bound to the same Marketo person has a different email. Correct this "
+        "lead’s email or the other lead’s to continue."
+    ),
+}
+_PHASES = {None: "Not sent", "upserted": "Upserted", "complete": "Complete"}
+_MARKETO_OFF = (
+    "Marketo is off in this deployment (MARKETO_PROVIDER=disabled). An operator turns it on "
+    "in the server settings."
+)
+_CHECK_REQUIRED = "Run Check for this program and status before you turn on the push."
+_STALE_CHECK = (
+    "Someone else changed this event first. Nothing was checked. Review the current settings, "
+    "then run Check again."
+)
+_CHECK_STALE = (
+    "The settings changed while Marketo answered, so nothing was stored. Review them and run "
+    "Check again."
+)
+
+
+def _lead_name(lead: Lead) -> str:
+    return (
+        " ".join(p for p in (lead.first_name, lead.last_name) if p)
+        or lead.full_name_raw
+        or "Unnamed lead"
+    )
+
+
+def _outcome(row) -> str:
+    parts = [_PHASES.get(row.phase, row.phase)]
+    if row.upsert_outcome:
+        code = f" ({row.upsert_code})" if row.upsert_code is not None else ""
+        parts.append(f"upsert {row.upsert_outcome}{code}")
+    if row.membership_outcome:
+        code = f" ({row.membership_code})" if row.membership_code is not None else ""
+        parts.append(f"membership {row.membership_outcome.replace('_', ' ')}{code}")
+    if row.sent_mode == "dry_run":
+        parts.append("dry run")
+    return " · ".join(parts)
+
+
+def _marketo_values(event: Event) -> dict:
+    return {
+        "program_id": "" if event.marketo_program_id is None else str(event.marketo_program_id),
+        "member_status": event.marketo_member_status or "",
+        "dry_run": event.marketo_dry_run,
+        "enabled": event.marketo_enabled,
+    }
+
+
+def _marketo_differs(values: dict, current: Event) -> set[str]:
+    theirs = _marketo_values(current)
+    differs = {
+        name for name in ("program_id", "member_status") if values[name].strip() != theirs[name]
+    }
+    return differs | {name for name in ("dry_run", "enabled") if values[name] != theirs[name]}
+
+
+async def _marketo_page(
+    request: Request,
+    db: AsyncSession,
+    user: User,
+    event: Event,
+    *,
+    status_code: int = 200,
+    state: str | None = None,
+    values: dict | None = None,
+    expected_revision: int | None = None,
+    error: str | None = None,
+    conflict: Event | None = None,
+    notice: str | None = None,
+):
+    counts = await marketo_sync.event_counts(db, event.id)
+    rows, total = await marketo_sync.event_rows(db, event.id, state=state)
+    fp = marketo.connection_fingerprint(settings)
+    check_current = marketo_sync.check_current(event)
+    shown = values if values is not None else _marketo_values(event)
+    return page(
+        request,
+        "event_marketo.html",
+        status_code=status_code,
+        user=user,
+        event=event,
+        provider=settings.marketo_provider,
+        simulated=settings.marketo_provider == "stub",
+        live=fp is not None and marketo_sync.event_live(event, fp),
+        check_current=check_current,
+        # The box is offered once a Check for these settings passed, or to switch it off.
+        can_enable=check_current or event.marketo_enabled,
+        checked_local=_local(event.marketo_checked_at, event.timezone),
+        values=shown,
+        expected_revision=(
+            event.configuration_revision if expected_revision is None else expected_revision
+        ),
+        counts=counts,
+        rows=[
+            {
+                "row": row,
+                "lead": lead,
+                "name": _lead_name(lead),
+                "outcome": _outcome(row),
+                "help": _HOLD_HELP.get(row.hold_reason),
+                "last_attempt": _local(row.last_attempt_at, event.timezone),
+            }
+            for row, lead in rows
+        ],
+        total=total,
+        state=state,
+        state_labels=_MARKETO_STATES,
+        hold_labels=_HOLD_LABELS,
+        error=error,
+        conflict=conflict,
+        differs=_marketo_differs(shown, conflict) if conflict is not None else set(),
+        dirty=error is not None or conflict is not None,
+        notice=notice,
+        csrf_token=sessions.csrf_token(session_secret(request)),
+    )
+
+
+@web.get("/events/{event_id}/marketo")
+async def event_marketo(
+    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    params = request.query_params
+    state = params.get("state") or None
+    if state is not None and state not in marketo_sync.STATES:
+        raise HTTPException(422)
+    # Each flash names what it reports, so a stale or forged link shows nothing.
+    notice = None
+    if params.get("saved") == str(event.configuration_revision):
+        notice = "Saved."
+    elif event.marketo_checked_at is not None and params.get("checked") == corrections.iso(
+        event.marketo_checked_at
+    ):
+        notice = "Check passed."
+    elif params.get("retried", "").isdigit():
+        retried = int(params["retried"])
+        notice = (
+            f"Queued {retried} lead{'' if retried == 1 else 's'} again."
+            if retried
+            else "Nothing to retry: no lead has failed."
+        )
+    return await _marketo_page(request, db, user, event, state=state, notice=notice)
+
+
+def _program_id(raw: str) -> int | str | None:
+    raw = raw.strip()
+    if not raw:
+        return None
+    # Anything but a plain whole number goes through as text, so that core refuses it with
+    # its own sentence.
+    return int(raw) if raw.isascii() and raw.isdigit() else raw
+
+
+@web.post("/events/{event_id}/marketo")
+async def event_marketo_save(
+    event_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    try:
+        expected = int(data.get("expected_revision", ""))
+    except ValueError as exc:
+        raise HTTPException(400) from exc
+    values = {
+        "program_id": data.get("program_id", ""),
+        "member_status": data.get("member_status", ""),
+        "dry_run": data.get("dry_run") == "on",
+        "enabled": data.get("enabled") == "on",
+    }
+    try:
+        try:
+            updated = await marketo_sync.set_marketo_settings(
+                db,
+                actor=CurrentUser(id=user.id, role=user.role),
+                request_id=request_id,
+                event_id=event.id,
+                program_id=_program_id(values["program_id"]),
+                member_status=values["member_status"],
+                dry_run=values["dry_run"],
+                enabled=values["enabled"],
+                expected_revision=expected,
+            )
+        except marketo_sync.MarketoSettingsInvalid:
+            # Staleness first (PR 4 rule): a colleague's newer save is the thing to show.
+            await configuration.lock_event(db, event.id, expected_revision=expected)
+            raise
+    except configuration.EventChanged:
+        current = await _event_or_404(db, event_id)
+        raise Refused(
+            await _marketo_page(
+                request,
+                db,
+                user,
+                current,
+                status_code=409,
+                values=values,
+                expected_revision=current.configuration_revision,
+                conflict=current,
+            )
+        ) from None
+    except configuration.EventNotFound as exc:
+        raise HTTPException(404) from exc
+    except (marketo_sync.MarketoSettingsInvalid, marketo_sync.MarketoCheckRequired) as exc:
+        invalid = isinstance(exc, marketo_sync.MarketoSettingsInvalid)
+        raise Refused(
+            await _marketo_page(
+                request,
+                db,
+                user,
+                event,
+                status_code=422 if invalid else 409,
+                values=values,
+                expected_revision=expected,
+                error=str(exc) if invalid else _CHECK_REQUIRED,
+            )
+        ) from None
+    return RedirectResponse(
+        f"/admin/events/{event.id}/marketo?saved={updated.configuration_revision}",
+        status_code=303,
+    )
+
+
+async def _marketo_refusal(request, event_id, status_code: int, error: str):
+    async with SessionLocal() as db, db.begin():
+        user = await _manager(request, db)
+        event = await _event_or_404(db, event_id)
+        return await _marketo_page(
+            request, db, user, event, status_code=status_code, error=error
+        )
+
+
+@web.post("/events/{event_id}/marketo/check")
+async def event_marketo_check(
+    event_id: uuid.UUID, request: Request, request_id: str = Depends(get_request_id)
+):
+    """Check calls Marketo, so no database transaction may stay open while it waits (spec
+    MKT-1). This handler therefore takes no request session: it verifies the browser session
+    and the form in a transaction that commits before the call, `check_event` reads and stores
+    in transactions of its own, and a refusal is rendered in another."""
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    try:
+        expected = int(data.get("expected_revision", ""))
+    except ValueError as exc:
+        raise HTTPException(400) from exc
+    async with SessionLocal() as db, db.begin():
+        user = await _manager(request, db)
+        event = await _event_or_404(db, event_id)
+        stale = event.configuration_revision != expected
+    actor = CurrentUser(id=user.id, role=user.role)
+    if stale:  # check what the admin saw, or nothing
+        return await _marketo_refusal(request, event_id, 409, _STALE_CHECK)
+    if settings.marketo_provider == "disabled":
+        return await _marketo_refusal(request, event_id, 503, _MARKETO_OFF)
+    client = marketo.get_marketo_client()
+    try:
+        result = await marketo_sync.check_event(
+            client, actor=actor, request_id=request_id, event_id=event_id
+        )
+    except MarketoError as exc:  # a fixed message from the code table, never Marketo's text
+        return await _marketo_refusal(request, event_id, 502, f"Check failed: {exc}.")
+    except marketo_sync.MarketoCheckStale:
+        return await _marketo_refusal(request, event_id, 409, _CHECK_STALE)
+    except marketo_sync.MarketoSettingsInvalid as exc:
+        return await _marketo_refusal(request, event_id, 422, str(exc))
+    except marketo_sync.MarketoUnavailable:
+        return await _marketo_refusal(request, event_id, 503, _MARKETO_OFF)
+    except configuration.EventNotFound as exc:
+        raise HTTPException(404) from exc
+    finally:
+        await client.aclose()
+    return RedirectResponse(
+        f"/admin/events/{event_id}/marketo?checked={corrections.iso(result.checked_at)}",
+        status_code=303,
+    )
+
+
+@web.post("/events/{event_id}/marketo/retry")
+async def event_marketo_retry(
+    event_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    """Retry one failed lead, or every failed lead of the event when no lead is named."""
+    secret = session_secret(request)
+    data = await checked_form(request, secret)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    lead_ids = None
+    if data.get("lead_id"):
+        try:
+            lead_ids = [uuid.UUID(data["lead_id"])]
+        except ValueError as exc:
+            raise HTTPException(422) from exc
+    retried = await marketo_sync.retry_failed(
+        db,
+        actor=CurrentUser(id=user.id, role=user.role),
+        request_id=request_id,
+        event_id=event.id,
+        lead_ids=lead_ids,
+    )
+    return RedirectResponse(f"/admin/events/{event.id}/marketo?retried={retried}", status_code=303)
+
+
+@web.get("/events/{event_id}/marketo/leads/{lead_id}")
+async def event_marketo_preview(
+    event_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """The payload a push of this lead would send now: rendered live, never stored, and
+    never recorded in the activity history (spec MKT-5, §7)."""
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    event = await _event_or_404(db, event_id)
+    lead = await _lead_or_404(db, lead_id)
+    if lead.event_id != event.id:
+        raise HTTPException(404)
+    found = await marketo_sync.preview_lead(db, lead)
+    values = dict(found.payload)
+    if found.marketo_lead_id is not None:
+        values["id"] = str(found.marketo_lead_id)
+    return page(
+        request,
+        "event_marketo_preview.html",
+        user=user,
+        event=event,
+        lead=lead,
+        lead_name=_lead_name(lead),
+        found=found,
+        values=values,
+        state_labels=_MARKETO_STATES,
+        hold_labels=_HOLD_LABELS,
+        simulated=settings.marketo_provider == "stub",
+    )
+
+
 # --- Activity (spec AUDIT-1) ---------------------------------------------------------------- #
 
 _ACTIVITY_LABELS = {
@@ -1933,6 +2345,9 @@ _ACTIVITY_LABELS = {
     "event.created": "Event created",
     "event.updated": "Event updated",
     "event.duplicated": "Event duplicated",
+    "event.marketo_settings_changed": "Marketo settings changed",
+    "event.marketo_checked": "Marketo connection checked",
+    "marketo.retry_requested": "Marketo retry requested",
     "custom_field.created": "Question added",
     "custom_field.restored": "Question restored",
     "custom_field.updated": "Question edited",

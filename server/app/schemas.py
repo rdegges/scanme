@@ -329,6 +329,13 @@ class LeadPatch(BaseModel):
         return self
 
 
+class LeadWarning(BaseModel):
+    """Something a teammate should know before following up, observed `as_of`."""
+
+    code: str  # marketo_suppressed
+    as_of: datetime
+
+
 class LeadOut(ORMModel):
     has_capture_image: bool = False
     id: uuid.UUID
@@ -361,6 +368,14 @@ class LeadOut(ORMModel):
     captured_by_name: str | None = None
     updated_by_name: str | None = None
     custom_values: list[LeadCustomValueOut] = []
+    # Marketo pipeline status (spec MKT-5), filled by app.core.lead_views from the lead's sync
+    # row; all null when the lead has none. `pipeline_updated_at` is the sync row's own clock:
+    # merge these fields by it, not by `updated_at`.
+    marketo_state: str | None = None
+    marketo_hold_reason: str | None = None
+    marketo_last_attempt_at: datetime | None = None
+    pipeline_updated_at: datetime | None = None
+    warnings: list[LeadWarning] = []
 
 
 class LeadListResponse(BaseModel):

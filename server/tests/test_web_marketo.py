@@ -15,8 +15,7 @@ import pytest
 from sqlalchemy import select, text
 
 from app.config import settings
-from app.core import marketo, marketo_sync
-from app.core import web_sessions
+from app.core import marketo, marketo_sync, web_sessions
 from app.core.marketo import MarketoError, StubMarketoClient, connection_fingerprint
 from app.database import SessionLocal
 from app.deps import CurrentUser
@@ -126,8 +125,13 @@ async def test_signed_out_marketo_pages_redirect_to_sign_in(browser):
 
 async def test_members_cannot_open_or_change_marketo(browser, client, marketo_on, stub):
     await otp_login(client, "owner@example.com")  # the first account is the owner
+    await otp_login(client, "admin@example.com")
     event_id = await _event(await _owner_id(), marketo_on, enabled=False)
-    await web_login(browser, "member@example.com")
+    # Members never get a browser session, so demote an admin who already has one: the role
+    # is read again on every request.
+    await _sql("UPDATE app_user SET role = 'admin' WHERE email = 'admin@example.com'")
+    await web_login(browser, "admin@example.com")
+    await _sql("UPDATE app_user SET role = 'member' WHERE email = 'admin@example.com'")
     assert (await browser.get(f"/admin/events/{event_id}/marketo")).status_code == 403
     token = web_sessions.csrf_token(browser.cookies.get(web_sessions.SESSION_COOKIE))
     for path, data in (
@@ -372,7 +376,7 @@ async def test_check_without_a_program_says_what_to_set(browser, marketo_on, stu
     )
     assert r.status_code == 422
     assert "Set the program and the member status first." in r.text
-    assert stub.calls == [] and stub.closes == 0
+    assert stub.calls == [] and stub.closes == 1  # the client was built and closed unused
 
 
 async def test_marketo_off_for_the_deployment(browser, monkeypatch):
@@ -447,7 +451,7 @@ async def test_counts_holds_and_the_per_lead_table(browser, marketo_on, stub):
     assert "Email belongs to another Marketo person</dt><dd>1" in page.text
     # The collision and the conflict are shown, with what resolves them. "Use existing person"
     # ships with the worker that records these holds (spec §13, PR 10).
-    assert "Correct this lead's email" in page.text
+    assert "Correct this lead’s email" in page.text
     assert "Use existing person" not in page.text
     assert "membership failed (1013)" in page.text and "Marketo 1013" in page.text
     assert f'/admin/events/{event_id}/marketo/leads/{ids["failing"]}' in page.text
