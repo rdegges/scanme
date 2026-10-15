@@ -224,6 +224,7 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
 
         # Drop an invalid email rather than persisting garbage.
         result_email = result.email.lower() if valid_email(result.email) else None
+        old_email, old_dedup = lead.email, lead.dedup_state
         if duplicate:
             lead.dedup_state = "duplicate"
 
@@ -268,6 +269,15 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
         job.state, job.error = "done", None
         # A worker writeback is a material change: a stale portal save must notice it.
         await touch(db, lead)
+        # A new email or a new duplicate moves the lead between consent groups (spec CON-6).
+        # Imported here: the consent module pulls in the API's dependencies.
+        if (old_email or "").lower() != (lead.email or "").lower() or (
+            lead.dedup_state != old_dedup
+        ):
+            from app.core import consent
+
+            for email in dict.fromkeys(e.lower() for e in (old_email, lead.email) if e):
+                await consent.mark_group_reevaluate(db, lead.event_id, email)
         return lead.extraction_state
 
 
@@ -505,6 +515,47 @@ async def sweep_admin_activity(ctx: dict) -> int:
     return total
 
 
+# The per-minute Marketo sweep converges, so 25 batches of 200 is plenty; the hourly backstop
+# re-reads every synced and held row, so it walks the whole table.
+MARKETO_SWEEP_MAX_BATCHES = 25
+MARKETO_BACKSTOP_MAX_BATCHES = 500
+
+
+async def _sweep_marketo(backstop: bool) -> int:
+    from app.core import marketo_sync
+
+    async with _session() as db:
+        connection = await marketo_sync.register_connection(db)
+    if connection is None:
+        return 0  # Marketo is disabled: no registry row and no sync rows
+    evaluated, after = 0, None
+    for _ in range(MARKETO_BACKSTOP_MAX_BATCHES if backstop else MARKETO_SWEEP_MAX_BATCHES):
+        async with _session() as db:
+            batch = await marketo_sync.sweep_marketo_eligibility(
+                db, connection, backstop=backstop, after=after
+            )
+        evaluated += batch.evaluated
+        if batch.candidates < marketo_sync.SWEEP_BATCH:
+            break
+        after = batch.last
+    if evaluated:
+        logger.info(
+            "marketo sweep%s: %d row(s) evaluated", " (hourly backstop)" if backstop else "",
+            evaluated,
+        )
+    return evaluated
+
+
+async def sweep_marketo_eligibility(ctx: dict) -> int:
+    """Create and re-evaluate Marketo sync rows (spec MKT-4). No network."""
+    return await _sweep_marketo(backstop=False)
+
+
+async def sweep_marketo_backstop(ctx: dict) -> int:
+    """Once an hour, re-evaluate every synced and held row too (spec MKT-4 backstop)."""
+    return await _sweep_marketo(backstop=True)
+
+
 async def startup(ctx: dict) -> None:
     """Refuse to run with Marketo settings this process cannot honor (spec MKT-1), then hold one
     client for the worker's lifetime. The arq CLI configures its own logger after importing
@@ -531,6 +582,8 @@ class WorkerSettings:
         cron(sweep_browser_credentials, minute=set(range(0, 60, 5)), second=45),
         cron(sweep_storage_measurements, minute=set(range(2, 60, 10)), second=15),
         cron(sweep_admin_activity, minute={12}, second=30),
+        cron(sweep_marketo_eligibility, minute=set(range(60)), second=50),
+        cron(sweep_marketo_backstop, minute={37}, second=20),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     max_tries = settings.extraction_max_tries

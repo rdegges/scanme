@@ -22,7 +22,7 @@ from sqlalchemy import delete, func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import activity, consent
+from app.core import activity, consent, marketo_sync
 from app.core.capture_images import lock_image
 from app.core.extraction import review_reasons
 from app.core.lead_views import custom_values_by_lead
@@ -407,7 +407,12 @@ async def _same_answers(db: AsyncSession, lead: Lead, deduped: dict) -> bool:
 async def remove(db: AsyncSession, *, actor: CurrentUser, request_id: str, lead: Lead) -> None:
     """Delete one lead (the capturer or an admin). Its original photo, if any, is fenced so a
     still-valid signed PUT cannot recreate the object after the final delete, unless another
-    lead still references the same object (a duplicate record): then it stays attached."""
+    lead still references the same object (a duplicate record): then it stays attached.
+
+    Locks in the total order (spec MKT-4): the lead (re-read; the caller's copy only passed
+    the permission check), its photo, then its Marketo sync row and person, which go with it.
+    Raises LeadNotFound when a concurrent delete got there first."""
+    lead = await lock_lead(db, lead.id)
     if lead.image_object_key:
         image = await lock_image(db, lead.image_object_key)
         still_referenced = (
@@ -419,6 +424,7 @@ async def remove(db: AsyncSession, *, actor: CurrentUser, request_id: str, lead:
         ).scalar_one_or_none()
         if still_referenced is None:
             image.delete_after = max(now(), image.upload_expires_at + timedelta(minutes=5))
+    await marketo_sync.forget_lead(db, lead)
     if actor.role in ADMINS:
         await activity.record(
             db,

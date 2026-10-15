@@ -48,6 +48,7 @@ CONSENT_METHODS = (
 CONSENT_DECISIONS = ("not_asked", "pending", "granted", "declined")
 CONSENT_MODES = ("event_default", "attendee_opt_in")
 DEDUP_STATES = ("primary", "duplicate")
+MARKETO_SYNC_STATES = ("held", "queued", "running", "synced", "failed", "dry_run")
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
@@ -223,6 +224,21 @@ class Event(Base):
     configuration_revision: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
     )
+    # Marketo push (spec MKT-5). Enabling needs a stored Check: a CHECK constraint refuses
+    # marketo_enabled without the program, status, check time, and check digest.
+    marketo_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    marketo_program_id: Mapped[int | None] = mapped_column(Integer)
+    marketo_member_status: Mapped[str | None] = mapped_column(String(80))
+    marketo_dry_run: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    marketo_config_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    marketo_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    marketo_check_digest: Mapped[str | None] = mapped_column(String(64))
     created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(
@@ -438,6 +454,85 @@ class PhotoCleanup(Base):
     pending_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_error: Mapped[str | None] = mapped_column(String(200))
     error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MarketoConnection(Base):
+    """A Marketo instance and API user scanme has pushed under (spec MKT-3). `retired_at` is
+    when it stopped being the configured one; every remote fact names its connection."""
+
+    __tablename__ = "marketo_connection"
+
+    id: Mapped[uuid.UUID] = _pk()
+    connection_fp: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MarketoPerson(Base):
+    """One Marketo person under one connection: the id binding and the creation lease only.
+    No suppression flags: suppression is checked live before every push (spec MKT-3)."""
+
+    __tablename__ = "marketo_person"
+    __table_args__ = (
+        UniqueConstraint("connection_id", "email_lower", name="marketo_person_connection_email"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("marketo_connection.id"), nullable=False
+    )
+    email_lower: Mapped[str] = mapped_column(String(320), nullable=False)  # as last sent
+    marketo_lead_id: Mapped[int | None] = mapped_column(Integer)
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _created()
+
+
+class MarketoSync(Base):
+    """One primary lead's push to Marketo (spec MKT-4). Eligibility (state/hold_reason), the
+    payload version (digests), the target generation, the mode, and the phase are separate
+    facts. `snapshot_lead_updated_at` is the lead version the row was last evaluated or
+    claimed from. `updated_at` moves only when the state or hold changes."""
+
+    __tablename__ = "marketo_sync"
+
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("lead.id", ondelete="CASCADE"), primary_key=True
+    )
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("event.id", ondelete="CASCADE"), nullable=False
+    )
+    person_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("marketo_person.id"))
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("marketo_connection.id"), nullable=False
+    )
+    state: Mapped[str] = mapped_column(String(12), nullable=False)
+    hold_reason: Mapped[str | None] = mapped_column(String(32))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    claim_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reevaluate_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    phase: Mapped[str | None] = mapped_column(String(12))  # None | upserted | complete
+    snapshot_lead_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    snapshot_payload_digest: Mapped[str | None] = mapped_column(String(64))
+    sent_lead_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_payload_digest: Mapped[str | None] = mapped_column(String(64))
+    upsert_outcome: Mapped[str | None] = mapped_column(String(16))
+    upsert_code: Mapped[int | None] = mapped_column(Integer)
+    membership_outcome: Mapped[str | None] = mapped_column(String(20))
+    membership_code: Mapped[int | None] = mapped_column(Integer)
+    target_generation: Mapped[int | None] = mapped_column(Integer)
+    sent_mode: Mapped[str | None] = mapped_column(String(8))
+    last_error: Mapped[str | None] = mapped_column(String(200))
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _created()
 
 
 class SyncReceipt(Base):

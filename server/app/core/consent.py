@@ -4,7 +4,7 @@ Notices are immutable versions; editing one means creating the next version and 
 old. `record_decision` is the only writer of a lead's consent evidence besides ingest, and it
 applies the CON-4 transition table under the lead's row lock, so a decline wins over a grant in
 either commit order. `processing_holds` decides whether a lead may be processed downstream
-(the CSV opt-in today, Marketo later) from its own decision, its event's mode, and any decline
+(the CSV opt-in and the Marketo push) from its own decision, its event's mode, and any decline
 in its same-event email group.
 
 Expand/contract: rows written by a build from before migration 0019 can still carry
@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, func, literal, select
+from sqlalchemy import any_, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, array_agg
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,7 +33,14 @@ from app.core import events as event_ops
 from app.core import leads as lead_ops
 from app.core.security import now
 from app.deps import CurrentUser
-from app.models import CONSENT_MODES, ConsentNotice, Event, EventConsentNotice, Lead
+from app.models import (
+    CONSENT_MODES,
+    ConsentNotice,
+    Event,
+    EventConsentNotice,
+    Lead,
+    MarketoSync,
+)
 
 ADMINS = ("admin", "owner")
 SCREEN_METHODS = frozenset({"attendee_screen", "attendee_screen_later"})
@@ -375,11 +382,29 @@ async def apply_duplicate_submission(
 async def mark_group_reevaluate(
     db: AsyncSession, event_id: uuid.UUID, email_lower: str
 ) -> None:
-    """Ask downstream processing to re-check every lead in one same-event email group.
-
-    A no-op until migration 0020 adds the Marketo sync rows; it will then set
-    `marketo_sync.reevaluate_at = now()` for the group. The call sites exist now (decisions here,
-    email corrections in `leads.correct`) so that change only fills in this body."""
+    """Ask the Marketo sweep to re-check every sync row of one same-event email group (all
+    dedup states). The caller holds the lead lock it changed; the rows are locked in lead id
+    order, the one order every multi-row sync lock uses, so two group marks cannot deadlock.
+    clock_timestamp(), not now(): the mark is as late as the statement, not the transaction."""
+    ids = (
+        (
+            await db.execute(
+                select(MarketoSync.lead_id)
+                .join(Lead, Lead.id == MarketoSync.lead_id)
+                .where(MarketoSync.event_id == event_id, func.lower(Lead.email) == email_lower)
+                .order_by(MarketoSync.lead_id)
+                .with_for_update(of=MarketoSync)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if ids:
+        await db.execute(
+            update(MarketoSync)
+            .where(MarketoSync.lead_id == any_(_uuid_array(ids)))
+            .values(reevaluate_at=func.clock_timestamp())
+        )
     return None
 
 

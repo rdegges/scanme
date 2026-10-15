@@ -160,10 +160,11 @@ async def _synced(lead_id, *, person: bool = True, mode="live", phase="complete"
         "phase = :phase, sent_mode = :mode, target_generation = :gen, "
         "sent_payload_digest = :digest, sent_lead_updated_at = l.updated_at, "
         "snapshot_lead_updated_at = l.updated_at, upsert_outcome = 'created', "
-        "membership_outcome = CASE WHEN :phase = 'complete' THEN 'applied' END, "
+        "membership_outcome = :membership, "
         "attempts = 1, synced_at = now(), reevaluate_at = NULL "
         "FROM lead l WHERE l.id = s.lead_id AND s.lead_id = :id",
         state=state, person=person_id, phase=phase, mode=mode, gen=generation,
+        membership="applied" if phase == "complete" else None,
         digest=await _digest(lead_id), id=lead_id,
     )
 
