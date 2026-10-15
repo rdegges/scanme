@@ -509,6 +509,80 @@ class LeaderboardResponse(BaseModel):
     computed_at: datetime
 
 
+# --- event dashboard (portal spec DASH-1) ---
+class DashboardRep(TeammateStat):
+    review_open: int  # primary leads with needs_review still set
+
+
+class DashboardDay(BaseModel):
+    date: date  # event-local calendar date
+    count: int
+
+
+class DashboardDays(BaseModel):
+    """Event-local days over the event's date range. With the two outside buckets, the counts
+    sum to the dashboard's total_leads."""
+
+    before_event: int
+    days: list[DashboardDay]
+    after_event: int
+
+
+class DashboardHotLead(BaseModel):
+    lead_id: uuid.UUID
+    first_name: str | None
+    last_name: str | None
+    email: str | None
+    company: str | None
+    job_title: str | None
+    captured_by: uuid.UUID
+    captured_by_name: str
+    captured_at: datetime
+
+
+class DashboardCompany(BaseModel):
+    company: str
+    leads: int
+
+
+class DashboardConsent(BaseModel):
+    consent_basis: str
+    leads: int
+
+
+class DashboardBucket(BaseModel):
+    label: str
+    # option: a current option (Yes/No for boolean); value: an observed number; other: an
+    # answer outside the current options; unanswered: no meaningful answer.
+    kind: Literal["option", "value", "other", "unanswered"]
+    leads: int
+
+
+class DashboardQuestion(BaseModel):
+    field_id: uuid.UUID
+    key: str
+    label: str
+    field_type: str
+    denominator: int  # primary leads in the event
+    buckets: list[DashboardBucket]
+
+
+class EventDashboard(BaseModel):
+    event_id: uuid.UUID
+    total_leads: int
+    unique_reps: int
+    hot_leads: int
+    leads_with_notes: int
+    note_rate: float | None
+    reps: list[DashboardRep]
+    days: DashboardDays
+    recent_hot_leads: list[DashboardHotLead]  # newest first, at most HOT_LEAD_LIMIT
+    top_companies: list[DashboardCompany]
+    consent: list[DashboardConsent]
+    questions: list[DashboardQuestion]
+    computed_at: datetime
+
+
 # --- administration activity (spec AUDIT-1) ---
 class AdminActivityOut(ORMModel):
     id: uuid.UUID

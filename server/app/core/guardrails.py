@@ -8,14 +8,17 @@ rolled back before it serves a request. The worker check covers only the integra
 processes use (`integration_violations`): Render gives the worker no JWT secret and no sign-in
 settings, so the API's checks would refuse every hosted worker.
 
-What green proves: the values below are set to non-default, non-development values, and no
-hosted process runs the Marketo stub or a Marketo client that does not exist yet.
+What green proves: the values below are set to non-default, non-development values, no
+hosted process runs the Marketo stub, and a live Marketo client has its credentials and a
+base URL that parses as https with a host and no credentials, query, or fragment.
 It does not prove that S3, Anthropic, Marketo, or the identity provider work.
 """
 
 from __future__ import annotations
 
 import os
+
+import httpx
 
 from app.config import Settings
 
@@ -50,11 +53,44 @@ def is_hosted(s: Settings) -> bool:
     return s.is_production or s.environment == "staging" or bool(os.environ.get("RENDER"))
 
 
+def live_marketo_problems(s: Settings) -> list[str]:
+    """What the live Marketo client needs; the client's constructor checks the same. A pass
+    proves that the three settings are set and that the base URL parses as https with a host
+    and no credentials, query, or fragment, so every request the client builds can pass its
+    URL hook. It does not prove that the host is a Marketo instance or that it answers."""
+    missing = [
+        name.upper()
+        for name in ("marketo_base_url", "marketo_client_id", "marketo_client_secret")
+        if not getattr(s, name).strip()
+    ]
+    if missing:
+        return ["MARKETO_PROVIDER=live needs " + ", ".join(missing)]
+    try:
+        url = httpx.URL(s.marketo_base_url.strip())
+    except (httpx.InvalidURL, ValueError):
+        url = None
+    # The token request carries the client secret, so the scheme must be https. Userinfo would
+    # trip the client's URL hook on every request; a query or fragment would corrupt each path.
+    if (
+        url is None
+        or url.scheme != "https"
+        or not url.host
+        or url.userinfo
+        or url.query
+        or url.fragment
+    ):
+        return [
+            "MARKETO_BASE_URL must be an https:// URL with a host and no credentials, query "
+            "or fragment"
+        ]
+    return []
+
+
 def integration_violations(s: Settings) -> list[str]:
     """Checks for integrations the API and the worker share (spec MKT-1)."""
     problems: list[str] = []
     if s.marketo_provider == "live":
-        problems.append("MARKETO_PROVIDER=live: live client not yet available")
+        problems += live_marketo_problems(s)
     elif s.marketo_provider == "stub" and is_hosted(s):
         problems.append("MARKETO_PROVIDER=stub is for tests and local development; use disabled")
     return problems

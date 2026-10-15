@@ -1,6 +1,6 @@
 """The Marketo seam (spec MKT-1): types, error table, batching, the stub, and log redaction.
 
-No test here reaches Marketo. The stub is the only client this change ships; `live` refuses.
+No test here reaches Marketo. The live client's transport tests are in test_marketo_client.py.
 """
 
 import dataclasses
@@ -51,9 +51,9 @@ def test_stub_gives_the_stub(monkeypatch):
     assert client.name == "stub"
 
 
-def test_live_refuses_until_the_client_exists(monkeypatch):
+def test_live_without_credentials_refuses(monkeypatch):
     monkeypatch.setattr(settings, "marketo_provider", "live")
-    with pytest.raises(RuntimeError, match="live client not yet available"):
+    with pytest.raises(ValueError, match="MARKETO_BASE_URL"):
         get_marketo_client()
 
 

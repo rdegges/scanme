@@ -1945,6 +1945,7 @@ _ACTIVITY_LABELS = {
     "lead.deleted": "Lead deleted",
     "export.csv_generated": "CSV export generated",
     "export.json_generated": "JSON export generated",
+    "export.dashboard_csv_generated": "Dashboard CSV generated",
     "photo_cleanup.previewed": "Photo cleanup previewed",
     "photo_cleanup.confirmed": "Photo cleanup confirmed",
     "photo_cleanup.completed": "Photo cleanup completed",
