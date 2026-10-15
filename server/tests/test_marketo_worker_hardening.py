@@ -28,6 +28,7 @@ from tests.test_marketo_sync import (
     _owner,
     _row,
     _sql,
+    _state,
 )
 from tests.test_marketo_worker import (
     _assert_synced,
@@ -413,40 +414,264 @@ async def test_three_concurrent_runs_converge_to_one_person_per_email(stub):
     assert set(stub.memberships.values()) == {STATUS}
 
 
-# --- proposed contract ----------------------------------------------------------------------- #
 
 
-async def test_proposed_contract_rows_of_unreached_events_go_back_after_an_unexpected_error(
-    stub,
-):
+# --- an unexpected fault ends the run (spec §13 PR 9) ----------------------------------------- #
+
+
+def _break_once(stub, operation, *, after_marketo: bool = False):
+    """The first call of `operation` raises a non-Marketo error (a bug, a lost connection),
+    before Marketo saw the call, or after Marketo took it when `after_marketo`."""
+    real = getattr(stub, operation)
+    seen = []
+
+    async def broken(*args):
+        seen.append(operation)
+        if len(seen) == 1 and not after_marketo:
+            raise RuntimeError("database connection lost")
+        result = await real(*args)
+        if len(seen) == 1:
+            raise RuntimeError("database connection lost")
+        return result
+
+    setattr(stub, operation, broken)
+    return seen
+
+
+async def test_an_unexpected_error_gives_back_every_unsent_row_with_the_attempt_refunded(stub):
+    """Two events: the first one's lookup raises, the second is never reached. Neither row
+    was sent, so both go back queued with no attempt spent, no lease kept, and the next run
+    syncs both."""
     owner = await _owner()
     _, first = await _queued(owner, stub.fingerprint, "first@example.com")
     _, second = await _queued(owner, stub.fingerprint, "second@example.com")
-    real = stub.lookup
-    calls = 0
-
-    async def broken_once(emails):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise RuntimeError("database connection lost")  # not a MarketoError
-        return await real(emails)
-
-    stub.lookup = broken_once
+    seen = _break_once(stub, "lookup")
     with pytest.raises(RuntimeError):
         await _run(stub)
-    assert calls == 1  # the second event was never tried
-    rows = [await _row(first), await _row(second)]
-    untouched = [r for r in rows if r.state == "running"]
-    assert len(untouched) <= 1, "the event the run never reached is still claimed"
+    assert seen == ["lookup"]  # the second event was never tried
+    for lead_id in (first, second):
+        row = await _row(lead_id)
+        assert (row.state, row.claim_token, row.attempts, row.phase) == ("queued", None, 0, None)
+    assert await _leased() == 0
+    assert stub.people == {}
+    await _run(stub)
+    for lead_id in (first, second):
+        _assert_synced(await _row(lead_id))
+    assert len(stub.people) == 2
 
 
-async def test_proposed_contract_the_smallest_accepted_lease_survives_a_slow_last_check(
+async def test_an_unexpected_error_after_marketo_took_the_upsert_resends_without_a_duplicate(
+    stub,
+):
+    """The upsert reached Marketo but the run broke before its checkpoint: the row is not
+    marked sent, so it goes back; the next run finds the person by email and updates it."""
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+    _break_once(stub, "upsert_by_email", after_marketo=True)
+    with pytest.raises(RuntimeError):
+        await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.claim_token, row.attempts) == ("queued", None, 0)
+    assert await _leased() == 0
+    assert len(stub.people) == 1  # Marketo has it
+    await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.phase, row.membership_outcome) == ("synced", "complete", "applied")
+    assert len(stub.people) == 1
+    assert (await _person_of(lead_id)).marketo_lead_id == next(iter(stub.people))
+
+
+async def test_an_unexpected_error_after_the_upsert_keeps_the_claim_for_a_membership_resume(
+    stub,
+):
+    """A row Marketo already took stays claimed; the stale reclaim resumes it at membership,
+    and the upsert is never sent twice."""
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+    _break_once(stub, "set_program_status")
+    with pytest.raises(RuntimeError):
+        await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.phase, row.upsert_outcome) == ("running", "upserted", "created")
+    assert (await _run(stub)).claimed == 0  # the claim is still fresh
+    await _sql(
+        "UPDATE marketo_sync SET started_at = now() - interval '1 hour' WHERE lead_id = :id",
+        id=lead_id,
+    )
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == ["lookup", "set_program_status"]
+    _assert_synced(await _row(lead_id))
+    assert len(stub.people) == 1
+
+
+async def test_a_give_back_that_fails_logs_the_class_only_and_raises_the_runs_own_error(
+    stub, monkeypatch, caplog
+):
+    # The test session's alembic upgrade (fileConfig) disables loggers that already exist,
+    # this one included; without this line caplog sees nothing and the test proves nothing.
+    monkeypatch.setattr(marketo_sync.logger, "disabled", False)
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint, "zq.sentinel@sentinel-qz.example")
+    real = stub.lookup
+
+    async def broken(emails):
+        async def refuse(*args, **kwargs):
+            raise ValueError("duplicate key: zq.sentinel@sentinel-qz.example")
+
+        monkeypatch.setattr(marketo_sync, "release_claim", refuse)
+        await real(emails)
+        raise RuntimeError("the run's own fault")
+
+    stub.lookup = broken
+    with caplog.at_level("ERROR"), pytest.raises(RuntimeError, match="the run's own fault"):
+        await _run(stub)
+    assert "rows not given back (ValueError)" in caplog.text
+    assert "sentinel" not in caplog.text.lower()
+    # Nothing was written for it: the row stays claimed until the stale reclaim.
+    assert (await _row(lead_id)).state == "running"
+
+
+async def test_a_failed_give_back_of_unreached_events_is_logged_and_the_runs_error_raised(
+    stub, monkeypatch, caplog
+):
+    monkeypatch.setattr(marketo_sync.logger, "disabled", False)  # see the test above
+    owner = await _owner()
+    _, first = await _queued(owner, stub.fingerprint, "first@example.com")
+    _, second = await _queued(owner, stub.fingerprint, "second@example.com")
+    _break_once(stub, "lookup")
+
+    async def refuse(self, claims, error):
+        raise ValueError("deadlock detected: second@example.com")
+
+    monkeypatch.setattr(marketo_sync._Run, "give_back", refuse)
+    with caplog.at_level("ERROR"), pytest.raises(RuntimeError, match="connection lost"):
+        await _run(stub)
+    assert "rows not given back (ValueError)" in caplog.text
+    assert "@example.com" not in caplog.text
+    states = sorted([(await _row(first)).state, (await _row(second)).state])
+    assert states == ["queued", "running"]  # the reached event went back; the other waits
+
+
+# --- failures and holds after the rework (spec §13 PR 9) -------------------------------------- #
+
+
+async def test_a_failed_lookup_is_sent_again_after_the_lead_changes(stub):
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+    stub.fail_next("lookup", MarketoError("603"))
+    await _run(stub)
+    assert (await _state(lead_id)) == ("failed", None)
+    await _edit(lead_id, company="Edited Co")
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("queued", None)
+    await _run(stub)
+    _assert_synced(await _row(lead_id))
+
+
+async def test_a_comma_email_failure_survives_a_hold_and_a_correction_sends_it(stub):
+    owner = await _owner()
+    event_id = await _event(owner, stub.fingerprint)
+    lead_id = await _lead(event_id, owner, email="last,first@example.com")
+    await sweep_marketo_eligibility({})
+    real = stub.lookup
+
+    async def like_the_live_client(emails):
+        if any("," in e for e in emails):
+            raise ValueError("an email with a comma cannot be looked up")
+        return await real(emails)
+
+    stub.lookup = like_the_live_client
+    await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.upsert_outcome) == ("failed", "failed")
+    await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("failed", None)
+    assert stub.calls == []
+    await _correct(owner, lead_id, "first.last@example.com")
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("queued", None)
+    await _run(stub)
+    _assert_synced(await _row(lead_id))
+    assert [p["email"] for p in stub.people.values()] == ["first.last@example.com"]
+
+
+async def test_a_transient_lookup_failure_that_spends_every_try_survives_a_hold(
     stub, monkeypatch
 ):
-    # 60 s, the smallest lease the settings accept: it leaves 30 s for the last check.
-    assert Settings(_env_file=None, marketo_lease_seconds=60).marketo_lease_seconds == 60
-    monkeypatch.setattr(settings, "marketo_lease_seconds", 60)
+    monkeypatch.setattr(settings, "marketo_max_tries", 1)
+    owner = await _owner()
+    event_id, lead_id = await _queued(owner, stub.fingerprint)
+    stub.fail_next("lookup", MarketoError("http_5xx"))
+    await _run(stub)
+    assert await _state(lead_id) == ("failed", None)
+    await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("failed", None)
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == []
+
+
+async def test_an_unconfirmed_binding_hold_lifts_on_a_gate_hold_and_resumes_by_id(stub):
+    """The owner ruling's way out of a worker hold: a gate hold (event off, then on) queues
+    the row again. While Marketo still does not return the id for the email it holds again
+    with no write; once it does, the row updates the same person by id."""
+    owner = await _owner()
+    event_id, lead_id = await _queued(owner, stub.fingerprint)
+    await _run(stub)
+    bound = (await _person_of(lead_id)).marketo_lead_id
+    stub.people[bound]["email"] = "changed.in.marketo@example.com"
+    await _edit(lead_id, company="Edited Co")
+    await sweep_marketo_eligibility({})
+    await _run(stub)
+    assert await _state(lead_id) == ("held", "marketo_ambiguous")
+
+    async def gate_hold():
+        await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
+        await sweep_marketo_eligibility({})
+        await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
+        await sweep_marketo_eligibility({})
+
+    await gate_hold()
+    assert await _state(lead_id) == ("queued", None)
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == ["lookup"]
+    assert await _state(lead_id) == ("held", "marketo_ambiguous")
+    stub.people[bound]["email"] = "pat.lane@example.com"  # fixed in Marketo
+    await gate_hold()
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == ["lookup", "update_by_id", "set_program_status"]
+    # Membership was applied by the first run, so Marketo reports it already there.
+    _assert_synced(await _row(lead_id), outcome="updated", membership="already_at_or_past")
+    assert (await _person_of(lead_id)).marketo_lead_id == bound
+    assert stub.people[bound]["company"] == "Edited Co"
+    assert len(stub.people) == 1
+
+
+# --- the lease bound (spec §13 PR 9) ---------------------------------------------------------- #
+
+
+def _smallest_accepted_lease() -> int:
+    """Searched, not hard-coded, so the test follows the validator if its bound moves."""
+    for seconds in range(1, 3600):
+        try:
+            Settings(_env_file=None, marketo_lease_seconds=seconds)
+        except ValueError:
+            continue
+        return seconds
+    raise AssertionError("no lease length is accepted")
+
+
+async def test_the_smallest_accepted_lease_survives_a_slow_last_check(stub, monkeypatch):
+    monkeypatch.setattr(settings, "marketo_lease_seconds", _smallest_accepted_lease())
     real = marketo_sync._identity_holds
 
     async def slow(*args, **kwargs):
@@ -462,3 +687,32 @@ async def test_proposed_contract_the_smallest_accepted_lease_survives_a_slow_las
     row = await _row(lead_id)
     assert stub.calls, "three runs made no Marketo call"
     assert row.state == "synced"
+
+
+
+async def test_a_move_to_an_email_only_marketo_knows_holds_a_collision_with_no_write(stub):
+    """A bound lead corrected to an email that another Marketo person owns (unknown to
+    scanme): the lookup shows the other id, so the row holds and nothing is written.
+    use_existing_person() then binds it to that person, and the next run writes that one."""
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint, "mover@example.com")
+    await _run(stub)
+    old = (await _person_of(lead_id)).marketo_lead_id
+    other_id = stub.add_person("taken@example.com").id
+    await _correct(owner, lead_id, "taken@example.com")
+    await sweep_marketo_eligibility({})
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == ["lookup"]
+    assert await _state(lead_id) == ("held", "marketo_person_collision")
+    assert stub.people[old]["email"] == "mover@example.com"  # never moved
+    async with SessionLocal() as db, db.begin():
+        assert await marketo_sync.use_existing_person(db, lead_id=lead_id) is True
+    stub.calls.clear()
+    await _run(stub)
+    # Recorded by email only, so it is written by email; it must land on that same person.
+    assert stub.calls[0] == "lookup" and stub.calls[-1] == "set_program_status"
+    assert (await _person_of(lead_id)).marketo_lead_id == other_id
+    assert (await _row(lead_id)).state == "synced"
+    assert stub.people[old]["email"] == "mover@example.com"
+    assert len(stub.people) == 2
