@@ -169,10 +169,11 @@ async def test_an_emailless_lead_is_never_held_by_someone_elses_decline(client):
 async def test_one_batch_across_events_keeps_each_events_mode_and_groups(client):
     tok, owner, ev = await _setup(client)
     other = uuid.UUID((await create_event(client, tok, name="Attendee Booth"))["id"])
+    notice = await _create(owner)  # an attendee consent event needs an active notice
     async with SessionLocal() as db, db.begin():
         await consent.set_event_consent(
             db, actor=owner, request_id="t", event_id=other, mode="attendee_opt_in",
-            notice_ids=[],
+            notice_ids=[notice.id],
         )
     here = await _row(await _lead(client, tok, ev, "same.person@example.com"))
     there = await _lead(client, tok, other, "same.person@example.com")
@@ -367,11 +368,10 @@ async def test_reordering_or_clearing_notices_is_a_change_and_bumps_the_revision
     _, owner, ev = await _setup(client)
     eu, uk = await _create(owner, region_key="eu"), await _create(owner, region_key="uk")
 
-    async def set_(ids):
+    async def set_(ids, mode="attendee_opt_in"):
         async with SessionLocal() as db, db.begin():
             event = await consent.set_event_consent(
-                db, actor=owner, request_id="t", event_id=ev, mode="attendee_opt_in",
-                notice_ids=ids,
+                db, actor=owner, request_id="t", event_id=ev, mode=mode, notice_ids=ids,
             )
             return event.configuration_revision, [
                 n.id for n in await consent.event_notices(db, ev)
@@ -381,7 +381,8 @@ async def test_reordering_or_clearing_notices_is_a_change_and_bumps_the_revision
     assert order == [eu.id, uk.id]
     revision, order = await set_([uk.id, eu.id])  # same set, new default region
     assert (revision, order) == (first_revision + 1, [uk.id, eu.id])
-    revision, order = await set_([])
+    # Clearing needs the event-default mode: an attendee event needs an active notice.
+    revision, order = await set_([], "event_default")
     assert (revision, order) == (first_revision + 2, [])
     async with SessionLocal() as db:
         rows = (
@@ -392,6 +393,7 @@ async def test_reordering_or_clearing_notices_is_a_change_and_bumps_the_revision
             )
         ).scalars().all()
     assert [row.changed_fields for row in rows] == [
-        ["consent_mode", "consent_notices"], ["consent_notices"], ["consent_notices"],
+        ["consent_mode", "consent_notices"], ["consent_notices"],
+        ["consent_mode", "consent_notices"],
     ]
     assert [row.counts for row in rows] == [{"notices": 2}, {"notices": 2}, {"notices": 0}]

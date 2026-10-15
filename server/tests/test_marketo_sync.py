@@ -30,6 +30,7 @@ from app.models import (
 )
 from app.worker import sweep_marketo_backstop, sweep_marketo_eligibility
 from tests.helpers import seed_declined_group
+from tests.test_consent import FICTIONAL
 
 PROGRAM, STATUS = 1001, "Visited Booth"
 
@@ -438,10 +439,17 @@ async def test_an_event_consent_mode_change_reevaluates_its_rows(marketo_on):
     lead_id = await _lead(event_id, owner)
     await sweep_marketo_eligibility({})
     assert await _state(lead_id) == ("queued", None)
+    actor = CurrentUser(id=owner, role="owner")
+    async with SessionLocal() as db, db.begin():
+        # An attendee consent event needs an active notice; this one's wording is fictional.
+        notice = await consent.create_notice(
+            db, actor=actor, request_id="t", region_key="eu", version="test-1",
+            **FICTIONAL,
+        )
     async with SessionLocal() as db, db.begin():
         await consent.set_event_consent(
-            db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id,
-            mode="attendee_opt_in", notice_ids=[],
+            db, actor=actor, request_id="t", event_id=event_id,
+            mode="attendee_opt_in", notice_ids=[notice.id],
         )
     await sweep_marketo_eligibility({})
     assert await _state(lead_id) == ("held", "consent_not_asked")

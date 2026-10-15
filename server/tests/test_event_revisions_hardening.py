@@ -556,6 +556,55 @@ async def test_duplicate_takes_consent_settings_from_the_server_not_the_source(c
     assert again["consent_basis"] == "consent" and again["notice_version"] == "v0-2019"
 
 
+async def test_duplicate_does_not_copy_attendee_consent_mode_or_notices(client):
+    """EVT-2 ruling: a copy takes the server consent defaults. An attendee-opt-in source with an
+    assigned notice duplicates to an event-default copy with no notices, and the source keeps
+    its own mode and notices."""
+    from app.core import consent
+    from app.deps import CurrentUser
+    from app.models import EventConsentNotice
+
+    o, source = await _owner_event(client)
+    me = (await client.get("/v1/me", headers=o)).json()["id"]
+    async with SessionLocal() as db, db.begin():
+        notice = await consent.create_notice(
+            db, actor=CurrentUser(id=uuid.UUID(me), role="owner"), request_id="t",
+            region_key="eu", title="Fictional booth notice",
+            body="Made-up wording for automated tests. Not legal text.", agree_label="Okay",
+            privacy_url="https://privacy.example.test/fictional", version="dup-1",
+            privacy_notice_version="pn-dup-1",
+        )
+    r = await client.patch(
+        f"/v1/events/{source['id']}",
+        json={"consent_mode": "attendee_opt_in", "consent_notice_ids": [str(notice.id)]},
+        headers=o,
+    )
+    assert r.status_code == 200, r.text
+    before = await _detail(client, o, source["id"])
+    dup = await client.post(
+        f"/v1/events/{source['id']}/duplicate",
+        json={"source_revision": before["configuration_revision"], "name": "Copy",
+              "starts_at": "2027-05-03"},
+        headers=o,
+    )
+    assert dup.status_code == 201, dup.text
+    copy = await _detail(client, o, dup.json()["id"])
+    assert copy["consent_mode"] == "event_default"
+    assert copy["consent_notices"] == []
+    async with SessionLocal() as db:
+        rows = (
+            await db.execute(
+                select(func.count()).select_from(EventConsentNotice)
+                .where(EventConsentNotice.event_id == uuid.UUID(copy["id"]))
+            )
+        ).scalar_one()
+    assert rows == 0
+    after = await _detail(client, o, source["id"])
+    assert after["consent_mode"] == "attendee_opt_in"
+    assert after["consent_notices"] == before["consent_notices"]
+    assert [n["id"] for n in after["consent_notices"]] == [str(notice.id)]
+
+
 async def test_duplicating_an_archived_source_is_allowed_and_the_copy_starts_active(client):
     """EVT-2 says an archived event is not sealed and that status is not copied. Duplicating
     last year's archived event is the workflow this feature exists for; pinned so that a future
