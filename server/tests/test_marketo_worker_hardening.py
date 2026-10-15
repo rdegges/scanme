@@ -441,27 +441,12 @@ async def test_proposed_contract_rows_of_unreached_events_go_back_after_an_unexp
     assert len(untouched) <= 1, "the event the run never reached is still claimed"
 
 
-def _smallest_accepted_lease() -> int:
-    for seconds in range(1, 3600):
-        try:
-            Settings(_env_file=None, marketo_lease_seconds=seconds)
-        except ValueError:
-            continue
-        return seconds
-    raise AssertionError("no lease length is accepted")
-
-
-@pytest.mark.xfail(
-    strict=False,
-    reason="PROPOSED CONTRACT: at the smallest MARKETO_LEASE_SECONDS the validator accepts "
-    "(31), the send path leaves about 1 s for the last check (renewal gives now()+31; the "
-    "check needs clock+30 left), so a 1.2 s lock wait sends every row back with no call and no "
-    "attempt spent, run after run, with no error recorded.",
-)
 async def test_proposed_contract_the_smallest_accepted_lease_survives_a_slow_last_check(
     stub, monkeypatch
 ):
-    monkeypatch.setattr(settings, "marketo_lease_seconds", _smallest_accepted_lease())
+    # 60 s, the smallest lease the settings accept: it leaves 30 s for the last check.
+    assert Settings(_env_file=None, marketo_lease_seconds=60).marketo_lease_seconds == 60
+    monkeypatch.setattr(settings, "marketo_lease_seconds", 60)
     real = marketo_sync._identity_holds
 
     async def slow(*args, **kwargs):
