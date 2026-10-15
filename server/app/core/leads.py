@@ -356,9 +356,9 @@ async def correct(
         await touch(db, lead)
         # An email change moves the lead between consent groups (spec CON-6): both re-check.
         if "email" in changes and (old_email or "").lower() != (lead.email or "").lower():
-            for email in (old_email, lead.email):
-                if email:
-                    await consent.mark_group_reevaluate(db, lead.event_id, email.lower())
+            await consent.mark_group_reevaluate(
+                db, lead.event_id, *(e.lower() for e in (old_email, lead.email) if e)
+            )
     except IntegrityError as exc:
         if "uq_lead_event_email" in str(exc.orig):
             raise EmailRace("Another lead in this event already uses that email.") from exc

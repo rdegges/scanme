@@ -276,8 +276,9 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
         ):
             from app.core import consent
 
-            for email in dict.fromkeys(e.lower() for e in (old_email, lead.email) if e):
-                await consent.mark_group_reevaluate(db, lead.event_id, email)
+            await consent.mark_group_reevaluate(
+                db, lead.event_id, *dict.fromkeys(e.lower() for e in (old_email, lead.email) if e)
+            )
         return lead.extraction_state
 
 

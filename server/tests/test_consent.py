@@ -578,8 +578,8 @@ async def test_changing_the_event_mode_changes_the_hold_not_the_lead(client):
 def reevaluations(monkeypatch):
     calls: list[tuple] = []
 
-    async def spy(db, event_id, email_lower):
-        calls.append((event_id, email_lower))
+    async def spy(db, event_id, *emails):
+        calls.append((event_id, *emails))
 
     monkeypatch.setattr(consent, "mark_group_reevaluate", spy)
     return calls
@@ -606,9 +606,9 @@ async def test_an_email_correction_marks_old_and_new_groups_after_touch(
         order.append("touch")
         await real_touch(db, lead)
 
-    async def spy(db, event_id, email_lower):
+    async def spy(db, event_id, *emails):
         order.append("reevaluate")
-        reevaluations.append((event_id, email_lower))
+        reevaluations.append((event_id, *emails))
 
     monkeypatch.setattr(lead_ops, "touch", touch)
     monkeypatch.setattr(consent, "mark_group_reevaluate", spy)
@@ -616,13 +616,14 @@ async def test_an_email_correction_marks_old_and_new_groups_after_touch(
         f"/v1/leads/{lead_id}", json={"email": "New.Address@example.com"}, headers=auth(tok)
     )
     assert r.status_code == 200, r.text
-    assert reevaluations == [(ev, "old.address@example.com"), (ev, "new.address@example.com")]
-    assert order == ["touch", "reevaluate", "reevaluate"]
+    # One call for both groups, so their rows are locked in one order (no deadlock).
+    assert reevaluations == [(ev, "old.address@example.com", "new.address@example.com")]
+    assert order == ["touch", "reevaluate"]
     # Other corrections, and an email that does not change, leave the groups alone.
     for change in ({"notes": "booth chat"}, {"email": "new.address@example.com"}):
         r = await client.patch(f"/v1/leads/{lead_id}", json=change, headers=auth(tok))
         assert r.status_code == 200, r.text
-    assert len(reevaluations) == 2
+    assert len(reevaluations) == 1
 
 
 async def test_mark_group_reevaluate_never_touches_lead_evidence(client):

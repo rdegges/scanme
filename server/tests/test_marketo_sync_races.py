@@ -153,9 +153,9 @@ async def test_remove_locks_lead_image_sync_person_in_order_and_marks_the_group(
     marks: list[tuple] = []
     real_mark = consent.mark_group_reevaluate
 
-    async def spy(db, event_id, email_lower):
-        marks.append((event_id, email_lower))
-        await real_mark(db, event_id, email_lower)
+    async def spy(db, event_id, *emails):
+        marks.append((event_id, *emails))
+        await real_mark(db, event_id, *emails)
 
     monkeypatch.setattr(consent, "mark_group_reevaluate", spy)
     locks: list[str] = []
@@ -274,6 +274,44 @@ async def test_an_email_change_race_in_correct_returns_409_not_500(client, marke
     assert flagged[loser] is None  # the refused change marked nothing
 
 
+async def test_an_email_correction_locks_both_groups_in_one_ordered_statement(
+    client, marketo_on
+):
+    """Two group marks would each be ordered but not ordered together, so a correction could
+    deadlock with another multi-row mark (a consent-mode change) that locks the same rows."""
+    tok, owner, (one, _) = await _setup(client, marketo_on)
+    corrected = await _lead(one, owner, "before@example.com")
+    old_group = await _lead(one, owner, "before@example.com", dedup_state="duplicate")
+    new_group = await _lead(one, owner, "after@example.com", dedup_state="duplicate")
+    await sweep_marketo_eligibility({})
+    for lead_id in (old_group, new_group):  # rows of leads that later became duplicates
+        await _sql(
+            "INSERT INTO marketo_sync (lead_id, event_id, connection_id, state) "
+            "SELECT :id, event_id, connection_id, 'queued' FROM marketo_sync WHERE lead_id = :c",
+            id=lead_id, c=corrected,
+        )
+    locks: list[str] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if re.search(r"\bFOR UPDATE\b", statement) and "marketo_sync" in statement:
+            locks.append(statement)
+
+    sa_event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        r = await client.patch(
+            f"/v1/leads/{corrected}", json={"email": "after@example.com"}, headers=auth(tok)
+        )
+    finally:
+        sa_event.remove(engine.sync_engine, "before_cursor_execute", record)
+    assert r.status_code == 200, r.text
+    assert len(locks) == 1 and "ORDER BY marketo_sync.lead_id" in locks[0]
+    async with SessionLocal() as db:
+        flagged = dict(
+            (await db.execute(select(MarketoSync.lead_id, MarketoSync.reevaluate_at))).all()
+        )
+    assert all(flagged[i] is not None for i in (corrected, old_group, new_group))
+
+
 # --- the OCR writeback (CON-6 call site) ------------------------------------------------------ #
 
 
@@ -282,9 +320,9 @@ def reevaluations(monkeypatch):
     calls: list[tuple] = []
     real_mark = consent.mark_group_reevaluate
 
-    async def spy(db, event_id, email_lower):
-        calls.append((str(event_id), email_lower))
-        await real_mark(db, event_id, email_lower)
+    async def spy(db, event_id, *emails):
+        calls.append((str(event_id), *emails))
+        await real_mark(db, event_id, *emails)
 
     monkeypatch.setattr(consent, "mark_group_reevaluate", spy)
     return calls

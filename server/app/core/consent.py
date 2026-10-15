@@ -383,15 +383,19 @@ async def apply_duplicate_submission(
 
 
 async def mark_group_reevaluate(
-    db: AsyncSession, event_id: uuid.UUID, email_lower: str
+    db: AsyncSession, event_id: uuid.UUID, *emails_lower: str
 ) -> None:
-    """Ask the Marketo sweep to re-check every sync row of one same-event email group (all
-    dedup states). The caller holds the lead lock it changed; the rows are locked in lead id
-    order, the one order every multi-row sync lock uses, so two group marks cannot deadlock.
+    """Ask the Marketo sweep to re-check every sync row of the same-event email groups named
+    (all dedup states). The caller holds the lead lock it changed. All the rows are locked in
+    one statement in lead id order, the one order every multi-row sync lock uses, so pass both
+    groups of an email change in one call: two calls could deadlock with another mark.
     clock_timestamp(), not now(): the mark is as late as the statement, not the transaction."""
-    await _mark_reevaluate(
-        db, MarketoSync.event_id == event_id, func.lower(Lead.email) == email_lower
-    )
+    if emails_lower:
+        await _mark_reevaluate(
+            db,
+            MarketoSync.event_id == event_id,
+            func.lower(Lead.email).in_(sorted(set(emails_lower))),
+        )
 
 
 async def _mark_reevaluate(db: AsyncSession, *where) -> None:
