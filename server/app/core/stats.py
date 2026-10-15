@@ -11,19 +11,43 @@ deduped second capture of the same person is counted once (§13.4).
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Text, and_, cast, exists, func, or_, select
+from sqlalchemy import (
+    Text,
+    and_,
+    any_,
+    case,
+    cast,
+    exists,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    tuple_,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.security import now as _now
 from app.core.users import display_name
-from app.models import Event, Lead, LeadCustomValue, User
+from app.models import CONSENT_BASES, Event, EventCustomField, Lead, LeadCustomValue, User
 from app.schemas import (
+    DashboardBucket,
+    DashboardCompany,
+    DashboardConsent,
+    DashboardDay,
+    DashboardDays,
+    DashboardHotLead,
+    DashboardQuestion,
+    DashboardRep,
+    EventDashboard,
     EventStats,
     LeaderboardResponse,
     LeaderboardStanding,
@@ -65,19 +89,22 @@ def _custom_filled():
     nothing a typed client emits is an array/object of only-empty elements, so a non-empty
     container counts as filled.
     """
-    v = LeadCustomValue.value
+    return exists().where(LeadCustomValue.lead_id == Lead.id, _meaningful(LeadCustomValue.value))
+
+
+def _meaningful(v):
+    """The answered-or-not test shared by the score and the dashboard's `unanswered` bucket."""
     jtype = func.jsonb_typeof(v)
     # A string scalar's JSONB text form is quoted (`" "` -> `" "`), so a value that is only
     # quotes-around-whitespace — literal (" ") or escaped (\n \t \r \f) — is empty; anything
     # with real content is not. (A pathological all-empty array/object isn't producible once
     # custom-field ids are validated against the event, so a non-empty container counts.)
-    meaningful = or_(
+    return or_(
         jtype.in_(["number", "boolean"]),  # 0 / false are deliberate answers
         and_(jtype == "string", cast(v, Text).op("!~")(r'^"(\s|\\[ntrf])*"$')),
         and_(jtype == "array", func.jsonb_array_length(v) > 0),
         and_(jtype == "object", cast(v, Text) != "{}"),
     )
-    return exists().where(LeadCustomValue.lead_id == Lead.id, meaningful)
 
 
 def _score_expr(scorable_col, notes_col, hot_col, custom_col, w: Weights):
@@ -291,4 +318,245 @@ async def leaderboard(
         best_notes=best_notes,
         most_hot=most_hot,
         computed_at=_now(),
+    )
+
+
+# --- event dashboard (portal spec DASH-1) ------------------------------------------------------ #
+
+HOT_LEAD_LIMIT = 100
+TOP_COMPANY_LIMIT = 10
+# Question types with a distribution. Free text has no buckets worth counting, and its values
+# are attendee prose that a summary file should not repeat.
+DISTRIBUTED_TYPES = ("boolean", "single_select", "multi_select", "number")
+_TRIM = " \t\n\r\f"
+SNAPSHOT = "REPEATABLE READ"
+
+
+async def begin_snapshot(db: AsyncSession) -> None:
+    """Run `db`'s whole transaction in one REPEATABLE READ snapshot. Phones sync while admins
+    read; under READ COMMITTED each dashboard statement would see a different set of leads, and
+    the sections would stop adding up to `total_leads`. Call it before the transaction's first
+    query: it fails closed when the transaction already started at another level."""
+    conn = await db.connection(execution_options={"isolation_level": SNAPSHOT})
+    if await conn.get_isolation_level() != SNAPSHOT:
+        raise RuntimeError("the event dashboard needs a REPEATABLE READ transaction")
+
+
+async def event_dashboard(db: AsyncSession, event: Event, w: Weights) -> EventDashboard:
+    """The admin overview of one event (DASH-1), in at most 9 statements whatever its size:
+    `event_stats` (3), then review counts, hot leads, companies, consent, question definitions,
+    and answer distributions (1 each). DASH-1's budget is 11; the other 2 are reserved for the
+    consent-decision and Marketo sections. Day buckets cost nothing: they are summed from the
+    event-local hourly buckets `event_stats` already returns. Every query keeps the
+    primary-lead predicate so the stats indexes stay usable. The caller starts the transaction
+    with `begin_snapshot`, so every section counts the same leads."""
+    options = (await db.connection()).sync_connection.get_execution_options()
+    if options.get("isolation_level") != SNAPSHOT:
+        raise RuntimeError("event_dashboard must run inside begin_snapshot")
+    base = (Lead.event_id == event.id, Lead.dedup_state == "primary")
+    s = await event_stats(db, event, w)
+
+    review = dict(
+        (
+            await db.execute(
+                select(Lead.captured_by, func.count())
+                .where(*base, Lead.needs_review.is_(True))
+                .group_by(Lead.captured_by)
+            )
+        ).all()
+    )
+
+    hot = (
+        await db.execute(
+            select(
+                Lead.id, Lead.first_name, Lead.last_name, Lead.email, Lead.company,
+                Lead.job_title, Lead.captured_by, Lead.captured_at, User.full_name,
+                User.email.label("rep_email"),
+            )
+            .join(User, User.id == Lead.captured_by)
+            .where(*base, Lead.hot_flag)
+            .order_by(Lead.captured_at.desc(), Lead.id.desc())
+            .limit(HOT_LEAD_LIMIT)
+        )
+    ).all()
+
+    # One company however its reps typed it: trimmed and case-folded. The label is the
+    # byte-wise smallest spelling so it does not depend on the database collation.
+    trimmed = func.btrim(Lead.company)
+    company_key = func.lower(trimmed)
+    companies = (
+        await db.execute(
+            select(func.min(trimmed.collate("C")), func.count())
+            .where(*base, trimmed != "")
+            .group_by(company_key)
+            .order_by(func.count().desc(), company_key.collate("C"))
+            .limit(TOP_COMPANY_LIMIT)
+        )
+    ).all()
+
+    consent = dict(
+        (
+            await db.execute(
+                select(Lead.consent_basis, func.count()).where(*base).group_by(Lead.consent_basis)
+            )
+        ).all()
+    )
+    consent_order = [*CONSENT_BASES, *sorted(set(consent) - set(CONSENT_BASES))]
+
+    fields = list(
+        (
+            await db.execute(
+                select(EventCustomField)
+                .where(
+                    EventCustomField.event_id == event.id,
+                    EventCustomField.scope == "lead",
+                    EventCustomField.deleted_at.is_(None),
+                    EventCustomField.field_type.in_(DISTRIBUTED_TYPES),
+                )
+                .order_by(EventCustomField.sort_order.asc(), EventCustomField.key.asc())
+            )
+        ).scalars()
+    )
+    counts, answered = (
+        await _answer_counts(db, event, [f.id for f in fields]) if fields else ({}, {})
+    )
+
+    return EventDashboard(
+        event_id=event.id,
+        total_leads=s.total_leads,
+        unique_reps=s.unique_reps,
+        hot_leads=s.hot_leads,
+        leads_with_notes=s.leads_with_notes,
+        note_rate=s.note_rate,
+        reps=[
+            DashboardRep(**t.model_dump(), review_open=review.get(t.user_id, 0))
+            for t in s.by_teammate
+        ],
+        days=_days(event, s),
+        recent_hot_leads=[
+            DashboardHotLead(
+                lead_id=r.id, first_name=r.first_name, last_name=r.last_name, email=r.email,
+                company=r.company, job_title=r.job_title, captured_by=r.captured_by,
+                captured_by_name=display_name(r.full_name, r.rep_email),
+                captured_at=r.captured_at,
+            )
+            for r in hot
+        ],
+        top_companies=[DashboardCompany(company=c, leads=n) for c, n in companies],
+        consent=[DashboardConsent(consent_basis=b, leads=consent.get(b, 0)) for b in consent_order],
+        questions=[
+            _question(f, counts.get(f.id, {}), answered.get(f.id, 0), s.total_leads)
+            for f in fields
+        ],
+        computed_at=_now(),
+    )
+
+
+def _days(event: Event, s: EventStats) -> DashboardDays:
+    """Event-local calendar days from the event-local hourly buckets. A local hour always falls
+    on one local date, so DST changes need no special case. An event without an end date runs
+    through the last captured day."""
+    per_day = Counter()
+    for b in s.leads_over_time:
+        per_day[b.hour.date()] += b.count
+    start = event.starts_at
+    end = event.ends_at or max([start, *per_day])
+    return DashboardDays(
+        before_event=sum(n for d, n in per_day.items() if d < start),
+        days=[
+            DashboardDay(date=day, count=per_day.get(day, 0))
+            for day in (start + timedelta(days=i) for i in range((end - start).days + 1))
+        ],
+        after_event=sum(n for d, n in per_day.items() if d > end),
+    )
+
+
+async def _answer_counts(
+    db: AsyncSession, event: Event, field_ids: list[uuid.UUID]
+) -> tuple[dict[uuid.UUID, dict[str | None, int]], dict[uuid.UUID, int]]:
+    """Per question: leads per bucket (None = `other`), and leads with a meaningful answer.
+
+    Both wire forms normalize to the same bucket: a JSON `true` and the string "TRUE" are Yes,
+    `0` and "0" are the value "0". A multi-select is a JSON array or a comma-split string, and
+    each option counts once per lead. A meaningful answer that names no current option (or has
+    the wrong shape) is `other`, so `unanswered` = denominator - answered leads."""
+    v = LeadCustomValue.value
+    jtype = func.jsonb_typeof(v)
+    multi = EventCustomField.field_type == "multi_select"
+    root_text = v.op("#>>", return_type=Text)(literal_column("'{}'::text[]"))
+    elements = case(
+        (and_(multi, jtype == "array"), v),
+        (and_(multi, jtype == "string"), func.to_jsonb(func.string_to_array(root_text, ","))),
+        (and_(~multi, jtype.in_(["string", "number", "boolean"])), func.jsonb_build_array(v)),
+        else_=cast(literal("[]"), JSONB),
+    )
+    elem = func.jsonb_array_elements_text(elements).table_valued("t").render_derived().lateral()
+    t = func.btrim(elem.c.t, _TRIM)
+    bucket = case(
+        (
+            EventCustomField.field_type == "boolean",
+            case((func.lower(t) == "true", "Yes"), (func.lower(t) == "false", "No")),
+        ),
+        (EventCustomField.field_type == "number", case((jtype != "boolean", t))),
+        else_=case((EventCustomField.options.has_key(t), t)),
+    )
+    # LEFT JOIN: a meaningful answer whose elements are all blank (",,") still yields one row,
+    # with a NULL bucket, so it counts as answered and lands in `other`.
+    answers = (
+        select(
+            LeadCustomValue.event_custom_field_id.label("field_id"),
+            LeadCustomValue.lead_id.label("lead_id"),
+            bucket.label("bucket"),
+        )
+        .distinct()
+        .join(Lead, Lead.id == LeadCustomValue.lead_id)
+        .join(EventCustomField, EventCustomField.id == LeadCustomValue.event_custom_field_id)
+        .outerjoin(elem, t != "")
+        .where(
+            Lead.event_id == event.id,
+            Lead.dedup_state == "primary",
+            LeadCustomValue.event_custom_field_id
+            == any_(literal(field_ids, type_=ARRAY(UUID(as_uuid=True)))),
+            _meaningful(v),
+        )
+        .cte("answer")
+    )
+    a = answers.c
+    rows = (
+        await db.execute(
+            select(
+                a.field_id, a.bucket, func.grouping(a.bucket).label("is_total"),
+                func.count(a.lead_id.distinct()),
+            ).group_by(func.grouping_sets(tuple_(a.field_id, a.bucket), tuple_(a.field_id)))
+        )
+    ).all()
+    counts: dict[uuid.UUID, dict[str | None, int]] = {}
+    answered: dict[uuid.UUID, int] = {}
+    for field_id, label, is_total, n in rows:
+        if is_total:
+            answered[field_id] = n
+        else:
+            counts.setdefault(field_id, {})[label] = n
+    return counts, answered
+
+
+def _question(
+    field: EventCustomField, counts: dict[str | None, int], answered: int, denominator: int
+) -> DashboardQuestion:
+    if field.field_type == "number":
+        observed = sorted(
+            ((label, n) for label, n in counts.items() if label is not None),
+            key=lambda item: (-item[1], item[0]),
+        )
+        buckets = [DashboardBucket(label=label, kind="value", leads=n) for label, n in observed]
+    else:
+        options = ["Yes", "No"] if field.field_type == "boolean" else list(field.options or [])
+        buckets = [DashboardBucket(label=o, kind="option", leads=counts.get(o, 0)) for o in options]
+    buckets.append(DashboardBucket(label="other", kind="other", leads=counts.get(None, 0)))
+    buckets.append(
+        DashboardBucket(label="unanswered", kind="unanswered", leads=denominator - answered)
+    )
+    return DashboardQuestion(
+        field_id=field.id, key=field.key, label=field.label, field_type=field.field_type,
+        denominator=denominator, buckets=buckets,
     )

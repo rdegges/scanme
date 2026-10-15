@@ -8,13 +8,17 @@ one lead may pick several). No fixture writes the legacy `explicit_toggle` conse
 
 import csv
 import io
+import os
 import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import asyncpg
 import pytest
 from sqlalchemy import event as sa_event
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import SAWarning
+from sqlalchemy.util import await_only
 
 from app.core import stats
 from app.database import SessionLocal, engine
@@ -214,7 +218,7 @@ async def test_dashboard_matches_the_hand_computed_fixture(client, db_session):
     assert hot[1] | {"lead_id": None, "captured_at": None} == {
         "lead_id": None, "first_name": "Ada", "last_name": "Lovelace", "email": "a1@ex.com",
         "company": "Acme", "job_title": "CTO", "captured_by": ids["alice"],
-        "captured_by_name": "alice@example.com", "captured_at": None,
+        "captured_by_name": "alice", "captured_at": None,
     }
 
     # Companies merge on trimmed, case-folded text; blank companies are left out.
@@ -232,10 +236,10 @@ async def test_dashboard_matches_the_hand_computed_fixture(client, db_session):
     ]
     assert sum(c["leads"] for c in d["consent"]) == d["total_leads"]
 
-    # Only active lead-scope questions with a distribution: text, retired, and event-scope
-    # questions are left out.
+    # Only active lead-scope questions with a distribution, in form order (sort_order, key):
+    # text, retired, and event-scope questions are left out.
     qs = {q["key"]: q for q in d["questions"]}
-    assert list(qs) == ["follow_up", "role", "interests", "team_size"]
+    assert list(qs) == ["follow_up", "interests", "role", "team_size"]
     assert all(q["denominator"] == 7 for q in qs.values())
     assert qs["follow_up"]["field_id"] == fq["follow_up"]["id"]
     assert _buckets(qs["follow_up"]) == [
@@ -353,6 +357,7 @@ async def test_distributions_accept_both_wire_forms_and_keep_false_and_zero(clie
         ("false", "  ", "  ", "   "),         # whitespace-only answers are unanswered
         (" FALSE ", None, [], None),
         (1, {"n": 1}, [""], ["A"]),           # wrong shapes are other, not dropped
+        (None, True, None, None),             # a boolean is not a number
     ]
     for b, n, m, s in rows:
         await _post_lead(client, tok, eid, captured_at="2026-05-04T10:00:00-07:00",
@@ -361,20 +366,20 @@ async def test_distributions_accept_both_wire_forms_and_keep_false_and_zero(clie
     qs = {q["key"]: q for q in (await _dashboard(client, tok, eid))["questions"]}
     assert _buckets(qs["yes_no"]) == [
         ("option", "Yes", 3), ("option", "No", 3), ("other", "other", 1),
-        ("unanswered", "unanswered", 0),
+        ("unanswered", "unanswered", 1),
     ]
     assert _buckets(qs["count"]) == [
-        ("value", "0", 2), ("value", "-3", 1), ("value", "0.5", 1), ("other", "other", 1),
+        ("value", "0", 2), ("value", "-3", 1), ("value", "0.5", 1), ("other", "other", 2),
         ("unanswered", "unanswered", 2),
     ]
     # [""] is a non-empty array: answered, but it names no option.
     assert _buckets(qs["picks"]) == [
         ("option", "A", 3), ("option", "B", 2), ("other", "other", 1),
-        ("unanswered", "unanswered", 2),
+        ("unanswered", "unanswered", 3),
     ]
     assert _buckets(qs["one"]) == [
         ("option", "A", 2), ("option", "B", 1), ("other", "other", 2),
-        ("unanswered", "unanswered", 2),
+        ("unanswered", "unanswered", 3),
     ]
 
 
@@ -401,12 +406,12 @@ async def test_dashboard_csv_is_one_flat_file_with_every_section(client, db_sess
         ["summary", "unique_reps", "3", ""],
         ["summary", "hot_leads", "3", ""],
         ["summary", "leads_with_notes", "1", ""],
-        ["rep", "alice@example.com", "3", "total_leads"],
-        ["rep", "alice@example.com", "1", "review_open"],
+        ["rep", "alice", "3", "total_leads"],
+        ["rep", "alice", "1", "review_open"],
         ["day", "before_event", "1", ""],
         ["day", "2026-05-06", "0", ""],
         ["day", "after_event", "1", ""],
-        ["hot_lead", "Ada Lovelace", "Acme", "alice@example.com"],
+        ["hot_lead", "Ada Lovelace", "Acme", "alice"],
         ["company", "ACME", "3", ""],
         ["consent", "none", "1", ""],
         ["question", "Yes", "2", "Follow Up"],
@@ -458,7 +463,7 @@ async def test_dashboard_csv_neutralizes_hostile_cells(client):
     assert ["question", "'-5", "1", "Num"] in body
     # The JSON keeps the values as stored; only the spreadsheet file is neutralized.
     d = await _dashboard(client, owner, eid)
-    assert d["top_companies"][0]["company"] in ("+cmd|' /C calc'!A0", "=1+2")
+    assert {c["company"] for c in d["top_companies"]} == {"+cmd|' /C calc'!A0", "\t=1+2"}
 
 
 async def test_dashboard_csv_rejects_other_formats(client):
@@ -508,6 +513,7 @@ async def _count_statements(eid: str) -> int:
         statements.append(statement)
 
     async with SessionLocal() as db:
+        await stats.begin_snapshot(db)
         event = await db.get(Event, uuid.UUID(eid))
         sa_event.listen(engine.sync_engine, "before_cursor_execute", record)
         try:
@@ -532,3 +538,81 @@ async def test_event_dashboard_stays_within_its_statement_budget(client, db_sess
                              email=f"e{i}{j}@ex.com", company=f"Co {j}", hot_flag=True,
                              custom_values=[_cv(q, "x")])
     assert await _count_statements(eid) == first
+
+
+@pytest.mark.parametrize("path", ["dashboard", "dashboard/export?format=csv"])
+async def test_a_capture_committed_mid_read_does_not_split_the_populations(
+    client, db_session, path
+):
+    """Phones sync while an admin reads the dashboard. The request runs in one snapshot, so a
+    lead committed between two of its statements is in no section rather than in some."""
+    tokens, ids, eid, fq = await _fixture(client, db_session)
+    dsn = os.environ["DATABASE_URL"].replace("+asyncpg", "")
+    inserted: list[int] = []
+
+    async def commit_a_lead() -> None:
+        conn = await asyncpg.connect(dsn)
+        try:
+            async with conn.transaction():
+                lead_id = uuid.uuid4()
+                await conn.execute(
+                    "INSERT INTO lead (id, event_id, captured_by, client_uuid, email, company,"
+                    " hot_flag, scorable, source_type, needs_review, edited_fields, consent_basis,"
+                    " consent_method, dedup_state, captured_at) VALUES ($1, $2, $3, $4,"
+                    " 'mid@ex.com', 'Midway', true, true, 'manual', true, '[]', 'consent',"
+                    " 'event_default', 'primary', '2026-05-06T10:00:00-07:00')",
+                    lead_id, uuid.UUID(eid), uuid.UUID(ids["bob"]), uuid.uuid4(),
+                )
+                await conn.execute(
+                    "INSERT INTO lead_custom_value (id, lead_id, event_custom_field_id, key, value)"
+                    " VALUES ($1, $2, $3, 'follow_up', 'true')",
+                    uuid.uuid4(), lead_id, uuid.UUID(fq["follow_up"]["id"]),
+                )
+        finally:
+            await conn.close()
+
+    def after_first_lead_query(conn, cursor, statement, parameters, context, executemany):
+        if not inserted and "FROM lead" in statement:
+            inserted.append(1)
+            await_only(commit_a_lead())
+
+    sa_event.listen(engine.sync_engine, "after_cursor_execute", after_first_lead_query)
+    try:
+        r = await client.get(f"/v1/events/{eid}/{path}", headers=auth(tokens["owner"]))
+    finally:
+        sa_event.remove(engine.sync_engine, "after_cursor_execute", after_first_lead_query)
+    assert r.status_code == 200, r.text
+    assert inserted
+
+    if path == "dashboard":
+        d = r.json()
+        assert d["total_leads"] == 7
+        assert _day_sum(d["days"]) == 7
+        assert sum(c["leads"] for c in d["consent"]) == 7
+        assert sum(rep["review_open"] for rep in d["reps"]) == 1
+        assert len(d["recent_hot_leads"]) == d["hot_leads"] == 3
+        follow_up = next(q for q in d["questions"] if q["key"] == "follow_up")
+        assert sum(b["leads"] for b in follow_up["buckets"]) == follow_up["denominator"] == 7
+    else:
+        body = _csv(r.text)[1:]
+        assert ["summary", "total_leads", "7", ""] in body
+        assert sum(int(v) for s, _, v, _ in body if s == "day") == 7
+        assert sum(int(v) for s, _, v, _ in body if s == "consent") == 7
+        assert "Midway" not in r.text
+    # The next read sees the new lead in every section.
+    after = await _dashboard(client, tokens["owner"], eid)
+    assert after["total_leads"] == sum(c["leads"] for c in after["consent"]) == 8
+    assert _day_sum(after["days"]) == 8
+
+
+async def test_the_snapshot_fails_closed():
+    """The guarantee holds only if the snapshot starts the transaction, so both halves refuse
+    to run without it rather than return numbers that may not reconcile."""
+    async with SessionLocal() as db:
+        await db.execute(text("SELECT 1"))  # the transaction began at READ COMMITTED
+        with pytest.warns(SAWarning, match="execution_options ignored"):
+            with pytest.raises(RuntimeError):
+                await stats.begin_snapshot(db)
+    async with SessionLocal() as db:
+        with pytest.raises(RuntimeError):
+            await stats.event_dashboard(db, None, stats.weights_from_settings())
