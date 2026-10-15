@@ -27,7 +27,9 @@ from app.config import settings
 from app.core import storage, storage_usage
 from app.core.capture_images import claim_images, finish_delete
 from app.core.extraction import get_extraction_provider, review_reasons, valid_email
+from app.core.guardrails import check_worker_runtime
 from app.core.leads import touch
+from app.core.marketo import get_marketo_client, install_log_redaction
 from app.core.qualifiers import missing_required
 from app.core.security import now
 from app.database import SessionLocal
@@ -38,6 +40,7 @@ from app.models import CaptureImage, ExtractionJob, Lead
 # dropped. Mirror the API's format; keep arq's lines from printing twice.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("arq").propagate = False
+install_log_redaction()
 
 logger = logging.getLogger(__name__)
 
@@ -502,8 +505,26 @@ async def sweep_admin_activity(ctx: dict) -> int:
     return total
 
 
+async def startup(ctx: dict) -> None:
+    """Refuse to run with Marketo settings this process cannot honor (spec MKT-1), then hold one
+    client for the worker's lifetime. The arq CLI configures its own logger after importing
+    this module, so its handler gets the redaction filter here: arq's job-failure lines (the
+    exception text and traceback) never reach the root handler."""
+    install_log_redaction(logging.getLogger("arq"))
+    check_worker_runtime(settings)
+    ctx["marketo"] = get_marketo_client()
+
+
+async def shutdown(ctx: dict) -> None:
+    client = ctx.pop("marketo", None)
+    if client is not None:
+        await client.aclose()
+
+
 class WorkerSettings:
     functions = [ping, extract_vision]
+    on_startup = startup
+    on_shutdown = shutdown
     cron_jobs = [
         cron(sweep_stuck_jobs, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}),
         cron(sweep_capture_images, minute=set(range(60)), second=30),
