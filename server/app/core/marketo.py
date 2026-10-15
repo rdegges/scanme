@@ -57,8 +57,10 @@ class MarketoError(Exception):
     """A Marketo failure as scanme records it: a code, its kind, and whether a retry can help.
 
     Unknown numeric codes are kept (non-retryable); anything else in the code slot becomes
-    `unknown`, so no free text reaches the message. The context is suppressed so a traceback
-    never prints the transport exception this one replaced (its URL and body)."""
+    `unknown`, so no free text reaches the message. Only the implicit context is suppressed:
+    `raise MarketoError(...) from exc` still prints the cause, so code that raises one inside
+    an `except` block must use `from None`. The live client's __cause__/__context__ walk test
+    (A1b) enforces that."""
 
     def __init__(self, code: str | int):
         code = str(code)
@@ -68,6 +70,11 @@ class MarketoError(Exception):
         self.code = code
         super().__init__(f"Marketo {code}: {message}")
         self.__suppress_context__ = True
+
+    def __reduce__(self):
+        # Rebuild from the code, not the formatted message, so a pickled copy (arq stores a
+        # failed job's exception) keeps the same code, kind, and message.
+        return (type(self), (self.code,))
 
 
 @dataclass(frozen=True)
@@ -344,7 +351,11 @@ _SECRET_PARAM = re.compile(
 )
 _BEARER = re.compile(r"(?i)\bbearer\s+[^\s\"',;]+")
 # Any token holding an @ (or its URL encoding): emails, and credentials in URLs.
-_AT_TOKEN = re.compile(r"(?i)[^\s\"'<>()\[\]{},;&=?/]*(?:@|%40)[^\s\"'<>()\[\]{},;&?/]*")
+# The lookbehind starts a match only at a token boundary, so each token is scanned once.
+_AT_TOKEN = re.compile(
+    r"(?i)(?<![^\s\"'<>()\[\]{},;&=?/])"
+    r"[^\s\"'<>()\[\]{},;&=?/]*(?:@|%40)[^\s\"'<>()\[\]{},;&?/]*"
+)
 # Loggers that see Marketo traffic. arq is here because its job-failure line repeats the
 # exception text, and arq's logger does not propagate to the root handler.
 _SCOPE = ("httpx", "httpcore", "arq")

@@ -140,19 +140,12 @@ def test_an_error_survives_pickling(code):
     )
 
 
-@pytest.mark.xfail(
-    reason="PROPOSED CONTRACT: `raise MarketoError(...) from exc` (the form ruff B904 asks for "
-    "inside an except block) sets __cause__, and tracebacks print the cause regardless of "
-    "__suppress_context__. Either the class hides __cause__ or the live client must always "
-    "use `from None`; the docs currently promise the cause is never printed.",
-    strict=False,
-)
-def test_proposed_contract_an_explicit_cause_is_not_printed():
+def test_raising_from_none_prints_no_cause():
     try:
         try:
             raise RuntimeError('body {"notes": "PRIVATE-NOTE-VALUE"}')
-        except RuntimeError as exc:
-            raise MarketoError("606") from exc
+        except RuntimeError:
+            raise MarketoError("606") from None
     except MarketoError as err:
         text = "".join(traceback.format_exception(err))
     assert "PRIVATE-NOTE-VALUE" not in text
