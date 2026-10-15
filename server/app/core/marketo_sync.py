@@ -460,7 +460,7 @@ async def forget_lead(db: AsyncSession, lead: Lead) -> None:
     order. The email group is marked first, because this lead's decline may be what holds the
     others."""
     if lead.email:
-        await consent.mark_group_reevaluate(db, lead.event_id, lead.email.lower())
+        await consent.mark_group_reevaluate(db, lead.event_id, lead.email)
     row = (
         await db.execute(
             select(MarketoSync.person_id).where(MarketoSync.lead_id == lead.id).with_for_update()

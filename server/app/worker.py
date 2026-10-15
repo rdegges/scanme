@@ -271,13 +271,11 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
         await touch(db, lead)
         # A new email or a new duplicate moves the lead between consent groups (spec CON-6).
         # Imported here: the consent module pulls in the API's dependencies.
-        if (old_email or "").lower() != (lead.email or "").lower() or (
-            lead.dedup_state != old_dedup
-        ):
+        if old_email != lead.email or lead.dedup_state != old_dedup:
             from app.core import consent
 
             await consent.mark_group_reevaluate(
-                db, lead.event_id, *dict.fromkeys(e.lower() for e in (old_email, lead.email) if e)
+                db, lead.event_id, *(e for e in (old_email, lead.email) if e)
             )
         return lead.extraction_state
 

@@ -170,7 +170,7 @@ async def test_remove_locks_lead_image_sync_person_in_order_and_marks_the_group(
     finally:
         sa_event.remove(engine.sync_engine, "before_cursor_execute", record)
     assert r.status_code == 204, r.text
-    assert marks == [(one, "locked.order@example.com")]
+    assert marks == [(one, "Locked.Order@example.com")]  # Postgres folds the case
     order = [t for i, t in enumerate(locks) if t not in locks[:i]]
     assert order == ["lead", "capture_image", "marketo_sync", "marketo_person"]
 

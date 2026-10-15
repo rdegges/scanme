@@ -720,6 +720,18 @@ async def test_mark_group_reevaluate_flags_every_row_of_the_same_event_email_gro
     assert flagged == {member: True, turned_duplicate: True, stranger: False, elsewhere: False}
 
 
+async def test_mark_group_reevaluate_folds_case_in_postgres_on_both_sides(marketo_on):
+    owner = await _owner()
+    event_id = await _event(owner, marketo_on)
+    member = await _lead(event_id, owner, email="Sam.Group@Example.com")
+    stranger = await _lead(event_id, owner, email="lee.solo@example.com")
+    await sweep_marketo_eligibility({})
+    async with SessionLocal() as db, db.begin():
+        await consent.mark_group_reevaluate(db, event_id, "SAM.group@EXAMPLE.com")
+    assert (await _row(member)).reevaluate_at is not None
+    assert (await _row(stranger)).reevaluate_at is None
+
+
 # --- the payload (MKT-2) ---------------------------------------------------------------------- #
 
 

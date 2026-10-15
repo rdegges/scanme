@@ -342,7 +342,7 @@ async def record_decision(
     lead.consent_basis = "consent" if decision == "granted" else "none"
     await lead_ops.touch(db, lead)
     if lead.email:
-        await mark_group_reevaluate(db, lead.event_id, lead.email.lower())
+        await mark_group_reevaluate(db, lead.event_id, lead.email)
     if decision == "declined" and actor.role in ADMINS:
         await activity.record(
             db,
@@ -382,19 +382,20 @@ async def apply_duplicate_submission(
     )
 
 
-async def mark_group_reevaluate(
-    db: AsyncSession, event_id: uuid.UUID, *emails_lower: str
-) -> None:
+async def mark_group_reevaluate(db: AsyncSession, event_id: uuid.UUID, *emails: str) -> None:
     """Ask the Marketo sweep to re-check every sync row of the same-event email groups named
-    (all dedup states). The caller holds the lead lock it changed. All the rows are locked in
-    one statement in lead id order, the one order every multi-row sync lock uses, so pass both
-    groups of an email change in one call: two calls could deadlock with another mark.
-    clock_timestamp(), not now(): the mark is as late as the statement, not the transaction."""
-    if emails_lower:
+    (all dedup states). Postgres folds the case of both the column and the emails, as the hold
+    query does, so pass emails as stored. The caller holds the lead lock it changed. All the
+    rows are locked in one statement in lead id order, the one order every multi-row sync lock
+    uses, so pass both groups of an email change in one call: two calls could deadlock with
+    another mark. clock_timestamp(), not now(): the mark is as late as the statement."""
+    if emails:
         await _mark_reevaluate(
             db,
             MarketoSync.event_id == event_id,
-            func.lower(Lead.email).in_(sorted(set(emails_lower))),
+            func.lower(Lead.email).in_(
+                [func.lower(literal(e, type_=Lead.email.type)) for e in sorted(set(emails))]
+            ),
         )
 
 
