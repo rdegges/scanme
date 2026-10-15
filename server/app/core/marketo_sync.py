@@ -1036,6 +1036,10 @@ async def claim_rows(
                 state="failed", claim_token=None, last_error=STALE_CLAIM_ERROR, updated_at=now()
             )
         )
+    # The candidates are locked as they are picked, skipping rows that another claimer holds,
+    # so a concurrent claimer takes the next due rows instead of none. This takes sync rows
+    # before leads, the reverse of the total order, but every lock here is SKIP LOCKED: the
+    # claim never waits, so it cannot be part of a deadlock.
     ids = list(
         (
             await db.execute(
@@ -1043,6 +1047,7 @@ async def claim_rows(
                 .where(_claimable(stale_after))
                 .order_by(s.next_attempt_at, s.lead_id)
                 .limit(limit)
+                .with_for_update(skip_locked=True)
             )
         ).scalars()
     )

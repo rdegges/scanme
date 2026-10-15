@@ -225,3 +225,29 @@ async def test_a_lifted_worker_hold_is_decided_again_by_lookup_before_any_upsert
     assert await _state(lead_id) == ("held", "marketo_ambiguous")
     async with SessionLocal() as db:
         assert (await db.execute(select(MarketoSync.attempts))).scalar_one() == 0
+
+
+async def test_a_second_claimer_gets_the_next_due_rows_not_nothing(stub):
+    owner = await _owner()
+    event_id, first = await _queued(owner, stub.fingerprint, "first.due@example.com")
+    second = await _lead(event_id, owner, email="second.due@example.com")
+    await sweep_marketo_eligibility({})
+    await _sql(
+        "UPDATE marketo_sync SET next_attempt_at = now() - interval '1 minute' "
+        "WHERE lead_id = :id", id=first,
+    )
+    holding = SessionLocal()
+    try:
+        await holding.begin()
+        [mine] = await marketo_sync.claim_rows(holding, limit=1)  # uncommitted
+        assert mine.lead_id == first
+
+        async def claim_other():
+            async with SessionLocal() as db, db.begin():
+                return await marketo_sync.claim_rows(db, limit=1)
+
+        [theirs] = await asyncio.wait_for(claim_other(), timeout=10)  # never waits
+        assert theirs.lead_id == second
+        await holding.commit()
+    finally:
+        await holding.close()
