@@ -22,11 +22,12 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import activity, consent
+from app.core import activity, consent, stats
 from app.core.lead_views import custom_values_by_lead
 from app.core.security import now
 from app.deps import CurrentUser
 from app.models import ConsentNotice, Event, Lead
+from app.schemas import DashboardHotLead, EventDashboard
 
 # The live-event Marketo template column order (§20). Order is contractual.
 MARKETO_COLUMNS = [
@@ -360,3 +361,71 @@ def export_headers(result: Export) -> dict[str, str]:
         "X-Export-Leads": str(result.leads),
         "X-Export-Generated-At": result.generated_at.isoformat(),
     }
+
+
+# --- dashboard CSV (spec DASH-1) ------------------------------------------------------------ #
+
+DASHBOARD_COLUMNS = ["section", "label", "value", "detail"]
+_REP_METRICS = ("total_leads", "hot_leads", "leads_with_notes", "review_open", "score")
+
+
+def _lead_name(lead: DashboardHotLead) -> str:
+    name = " ".join(p.strip() for p in (lead.first_name, lead.last_name) if p and p.strip())
+    return name or (lead.email or "")
+
+
+def dashboard_rows(d: EventDashboard) -> list[tuple[str, str, str, str]]:
+    """The dashboard as `section,label,value,detail` rows, one fact per row (docs/api.md)."""
+    rows = [
+        ("summary", "total_leads", str(d.total_leads), ""),
+        ("summary", "unique_reps", str(d.unique_reps), ""),
+        ("summary", "hot_leads", str(d.hot_leads), ""),
+        ("summary", "leads_with_notes", str(d.leads_with_notes), ""),
+        ("summary", "computed_at", d.computed_at.isoformat(), ""),
+    ]
+    for rep in d.reps:
+        rows += [("rep", rep.display_name, str(getattr(rep, m)), m) for m in _REP_METRICS]
+    rows.append(("day", "before_event", str(d.days.before_event), ""))
+    rows += [("day", day.date.isoformat(), str(day.count), "") for day in d.days.days]
+    rows.append(("day", "after_event", str(d.days.after_event), ""))
+    rows += [
+        ("hot_lead", _lead_name(h), h.company or "", h.captured_by_name)
+        for h in d.recent_hot_leads
+    ]
+    rows += [("company", c.company, str(c.leads), "") for c in d.top_companies]
+    rows += [("consent", c.consent_basis, str(c.leads), "") for c in d.consent]
+    rows += [
+        ("question", b.label, str(b.leads), q.label) for q in d.questions for b in q.buckets
+    ]
+    return rows
+
+
+async def generate_dashboard_csv(
+    db: AsyncSession, event: Event, *, actor: CurrentUser, request_id: str
+) -> Export:
+    """One flat file of the event dashboard, read in the caller's `stats.begin_snapshot`
+    transaction. Every cell goes through `_csv_safe`: attendee, rep, and question text all reach
+    it, and it is meant to be opened in a spreadsheet."""
+    d = await stats.event_dashboard(db, event, stats.weights_from_settings())
+    rows = dashboard_rows(d)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(DASHBOARD_COLUMNS)
+    writer.writerows([_csv_safe(cell) for cell in row] for row in rows)
+    await activity.record(
+        db,
+        actor_id=actor.id,
+        action="export.dashboard_csv_generated",
+        target_type="event",
+        target_id=event.id,
+        request_id=request_id,
+        counts={"leads": d.total_leads, "rows": len(rows)},
+    )
+    return Export(
+        body=buf.getvalue().encode(),
+        media_type="text/csv",
+        filename=f"scanme-{event.id}-dashboard.csv",
+        rows=len(rows),
+        leads=d.total_leads,
+        generated_at=d.computed_at,
+    )

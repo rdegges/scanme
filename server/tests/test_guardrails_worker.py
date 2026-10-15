@@ -49,6 +49,15 @@ print("worker started; marketo client:", ctx.get("marketo"))
 asyncio.run(WorkerSettings.on_shutdown(ctx))
 """
 
+LIVE_CREDENTIALS = {
+    "MARKETO_BASE_URL": "https://123-ABC-456.mktorest.com",
+    "MARKETO_CLIENT_ID": "client",
+    "MARKETO_CLIENT_SECRET": "secret",
+}
+NEEDS_CREDENTIALS = (
+    "MARKETO_PROVIDER=live needs MARKETO_BASE_URL, MARKETO_CLIENT_ID, MARKETO_CLIENT_SECRET"
+)
+
 _START_API_CHECK = """
 from app.config import settings
 from app.core.guardrails import check_production_runtime
@@ -94,13 +103,22 @@ def test_the_api_check_would_refuse_the_same_env(tmp_path):
 
 @pytest.mark.parametrize(
     ("provider", "needle"),
-    [("stub", "MARKETO_PROVIDER=stub"), ("live", "live client not yet available")],
+    [("stub", "MARKETO_PROVIDER=stub"), ("live", NEEDS_CREDENTIALS)],
 )
-def test_the_worker_refuses_marketo_stub_and_live_on_render(tmp_path, provider, needle):
+def test_the_worker_refuses_marketo_stub_and_live_without_credentials_on_render(
+    tmp_path, provider, needle
+):
     result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER=provider)
     assert result.returncode != 0
     assert needle in result.stderr
     assert "worker started" not in result.stdout
+
+
+def test_the_worker_starts_live_with_credentials_on_render(tmp_path):
+    """Startup builds the live client and sends nothing: the token is fetched on first use."""
+    result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER="live", **LIVE_CREDENTIALS)
+    assert result.returncode == 0, result.stderr
+    assert "worker started; marketo client: <app.core.marketo.LiveMarketoClient" in result.stdout
 
 
 def test_arq_is_given_the_startup_and_shutdown_hooks():
@@ -170,18 +188,40 @@ def test_stub_is_allowed_locally(monkeypatch, environment, render):
     check_worker_runtime(s)
 
 
+def _live(s: Settings, **over: str) -> Settings:
+    values = {k.lower(): v for k, v in LIVE_CREDENTIALS.items()}
+    return s.model_copy(update={**values, **over})
+
+
 @pytest.mark.parametrize(("environment", "render"), HOSTED + LOCAL)
-def test_live_is_refused_everywhere_until_the_client_exists(monkeypatch, environment, render):
-    s = _settings(monkeypatch, environment, "live", render)
-    s = s.model_copy(
-        update={
-            "marketo_base_url": "https://123-ABC-456.mktorest.com",
-            "marketo_client_id": "client",
-            "marketo_client_secret": "secret",
-        }
-    )
-    with pytest.raises(RuntimeError, match="live client not yet available"):
+def test_live_with_credentials_passes_everywhere(monkeypatch, environment, render):
+    s = _live(_settings(monkeypatch, environment, "live", render))
+    assert integration_violations(s) == []
+    check_worker_runtime(s)
+
+
+@pytest.mark.parametrize(("environment", "render"), HOSTED + LOCAL)
+@pytest.mark.parametrize(
+    "missing", ["marketo_base_url", "marketo_client_id", "marketo_client_secret"]
+)
+def test_live_without_each_credential_is_refused_everywhere(
+    monkeypatch, environment, render, missing
+):
+    s = _live(_settings(monkeypatch, environment, "live", render), **{missing: "  "})
+    (problem,) = integration_violations(s)
+    assert problem == f"MARKETO_PROVIDER=live needs {missing.upper()}"
+    with pytest.raises(RuntimeError, match=missing.upper()):
         check_worker_runtime(s)
+    with pytest.raises(RuntimeError, match=missing.upper()):
+        check_production_runtime(s)
+
+
+def test_live_needs_an_https_base_url(monkeypatch):
+    s = _live(_settings(monkeypatch, "development", "live"), marketo_base_url="http://x.example")
+    assert integration_violations(s) == [
+        "MARKETO_BASE_URL must be an https:// URL with a host and no credentials, query or "
+        "fragment"
+    ]
 
 
 def _prod(**over) -> Settings:
@@ -201,13 +241,14 @@ def test_the_api_check_includes_the_integration_checks():
     check_production_runtime(_prod())  # the control: a sound production config starts
     with pytest.raises(RuntimeError, match="MARKETO_PROVIDER=stub"):
         check_production_runtime(_prod(marketo_provider="stub"))
-    with pytest.raises(RuntimeError, match="live client not yet available"):
+    with pytest.raises(RuntimeError, match="MARKETO_PROVIDER=live needs"):
         check_production_runtime(_prod(marketo_provider="live"))
+    check_production_runtime(_live(_prod(marketo_provider="live")))
 
 
-def test_the_api_refuses_live_in_development_too():
+def test_the_api_refuses_live_without_credentials_in_development_too():
     s = Settings(_env_file=None, environment="development", marketo_provider="live")
-    with pytest.raises(RuntimeError, match="live client not yet available"):
+    with pytest.raises(RuntimeError, match="MARKETO_PROVIDER=live needs"):
         check_production_runtime(s)
 
 

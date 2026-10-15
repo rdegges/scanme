@@ -53,6 +53,7 @@ ACTIONS = frozenset(
         "consent_notice.retired",
         "export.csv_generated",
         "export.json_generated",
+        "export.dashboard_csv_generated",
         "photo_cleanup.previewed",
         "photo_cleanup.confirmed",
         "photo_cleanup.completed",
