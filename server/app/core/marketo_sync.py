@@ -1785,7 +1785,14 @@ class _Run:
         for push in pushes:
             matches = [person for person in found if keys[person.email] == push.key]
             if push.marketo_lead_id is not None:
-                mine = [person for person in found if person.id == push.marketo_lead_id]
+                # Only a result for this row's own emails confirms its id: another row's
+                # result with the same id is somebody else's person.
+                own = {push.key, push.person_key}
+                mine = [
+                    person
+                    for person in found
+                    if person.id == push.marketo_lead_id and keys[person.email] in own
+                ]
                 if not mine:
                     unconfirmed.append(push)
                 elif any(m.unsubscribed or m.marketing_suspended for m in mine):
@@ -1823,11 +1830,6 @@ class _Run:
     async def _upsert(self, pushes: list[_Push]) -> list[_Push]:
         full = [x for x in pushes if x.kind == "full"]
         resumed = [x for x in pushes if x.kind == "membership"]
-        if not full:
-            return resumed
-        async with self.sessions() as db, db.begin():
-            checked = await self._check(db, full, same_payload=True)
-        full = await self._renew([x for x in full if x.claim.lead_id in checked])
         upserted: list[_Push] = []
         for operation, group in (
             ("upsert_by_email", [x for x in full if x.marketo_lead_id is None]),
@@ -1854,9 +1856,23 @@ class _Run:
                 self._drop(big)
             sendable = [(x, r) for x, r in zip(group, records, strict=True) if x not in big]
             offset = 0
-            for chunk in chunk_records([r for _, r in sendable]):
-                chunk_pushes = [x for x, _ in sendable[offset : offset + len(chunk)]]
-                offset += len(chunk)
+            for planned in chunk_records([r for _, r in sendable]):
+                chunk_pushes = [x for x, _ in sendable[offset : offset + len(planned)]]
+                offset += len(planned)
+                # Re-validate and renew right before this call: an earlier call of the run
+                # gave the lead time to lose its basis. Dropping rows only shrinks the chunk.
+                async with self.sessions() as db, db.begin():
+                    checked = await self._check(db, chunk_pushes, same_payload=True)
+                chunk_pushes = await self._renew(
+                    [x for x in chunk_pushes if x.claim.lead_id in checked]
+                )
+                if not chunk_pushes:
+                    continue
+                chunk = [
+                    dict(x.payload) if x.marketo_lead_id is None
+                    else {**x.payload, "id": x.marketo_lead_id}
+                    for x in chunk_pushes
+                ]
                 try:
                     results = await self.call(operation, chunk)
                 except MarketoError as error:

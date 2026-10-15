@@ -815,6 +815,43 @@ async def test_two_stub_instances_with_different_people_under_one_id_never_cross
     _assert_synced(await _row(lead_id))
 
 
+async def test_another_rows_result_with_the_same_id_never_confirms_a_binding(marketo_on):
+    owner = await _owner()
+    first = StubMarketoClient()
+    event_id, bound = await _queued(owner, first.fingerprint, "ada@one.example")
+    await _run(first)
+    assert (await _person_of(bound)).marketo_lead_id == 1
+    # The other store's id 1 is the person of a second lead in the same batch.
+    other = StubMarketoClient()
+    other.add_person("bea@two.example")
+    await _edit(bound, company="Alpha Co")
+    newcomer = await _lead(event_id, owner, email="bea@two.example", company="Beta Co")
+    await sweep_marketo_eligibility({})
+    await _run(other)
+    assert "update_by_id" not in other.calls
+    assert other.people[1]["email"] == "bea@two.example"
+    assert other.people[1]["company"] == "Beta Co"  # the newcomer's own update by email
+    _assert_synced(await _row(newcomer), outcome="updated")
+    assert await _state(bound) == ("queued", None)  # its binding was not confirmed
+
+
+async def test_a_decline_during_one_partition_stops_the_next_partitions_send(stub):
+    owner = await _owner()
+    event_id, bound = await _queued(owner, stub.fingerprint, "bound.one@example.com")
+    await _run(stub)
+    await _edit(bound, company="Changed Co")
+    newcomer = await _lead(event_id, owner, email="new.one@example.com")
+    await sweep_marketo_eligibility({})
+    stub.calls.clear()
+    _wrap(stub, "upsert_by_email", after=lambda: _decline(bound, event_id))
+    await _run(stub)
+    assert stub.calls == ["lookup", "upsert_by_email", "set_program_status"]
+    row = await _row(bound)
+    assert (row.state, row.hold_reason, row.last_error) == ("held", "consent_declined", None)
+    assert stub.people[(await _person_of(bound)).marketo_lead_id]["company"] == "Fictional Co"
+    _assert_synced(await _row(newcomer))
+
+
 # --- the dry run through the worker ---------------------------------------------------------- #
 
 
