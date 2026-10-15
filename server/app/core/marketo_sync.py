@@ -1747,14 +1747,16 @@ class _Run:
                     taken.add(person.id)
                     push.marketo_lead_id = person.marketo_lead_id
                     ready.append(push)
-            # Leases (MKT-3), persons in a stable order. A first-time write inserts the person,
+            # Leases (MKT-3). A first-time write inserts the person,
             # then acquires. A write to a bound person takes the lease too, so two runs never
             # write one person at once (one could send the email the other just corrected).
             # An existing person is leased only if it is still as read above; else the row
             # waits and decides again on its next run. A membership-only run writes no person.
+            # Existing persons first, in person id order (the order of every other person
+            # lock), so two runs that lease the same persons cannot deadlock; new ones after.
             for push in sorted(
                 (x for x in ready if x.marketo_lead_id is None or x.kind == "full"),
-                key=lambda x: x.key,
+                key=lambda x: (x.person_id is None, x.person_id or uuid.UUID(int=0), x.key),
             ):
                 if push.marketo_lead_id is None:
                     push.kind = "full"  # no binding to resume membership on

@@ -10,13 +10,14 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import event as sa_event
 from sqlalchemy import select
 
 from app.config import settings
 from app.core import consent, marketo_sync
 from app.core import leads as lead_ops
 from app.core.marketo import StubMarketoClient
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app.deps import CurrentUser
 from app.models import Lead, MarketoPerson, MarketoSync
 from app.worker import sweep_marketo_eligibility
@@ -24,6 +25,7 @@ from tests.test_marketo_sync import _edit, _event, _lead, _owner, _row, _sql, _s
 from tests.test_marketo_sync_races import _lock_waiters
 from tests.test_marketo_worker import (
     _assert_synced,
+    _correct,
     _Gate,
     _person_of,
     _queued,
@@ -251,3 +253,31 @@ async def test_a_second_claimer_gets_the_next_due_rows_not_nothing(stub):
         await holding.commit()
     finally:
         await holding.close()
+
+
+async def test_leases_on_existing_persons_are_taken_in_person_id_order(stub):
+    """Two runs that lease the same persons must lock them in one order, or they deadlock.
+    The corrected emails are chosen to sort opposite to the person ids."""
+    owner = await _owner()
+    event_id, one = await _queued(owner, stub.fingerprint, "one.person@example.com")
+    two = await _lead(event_id, owner, email="two.person@example.com")
+    await sweep_marketo_eligibility({})
+    await _run(stub)
+    persons = sorted([(await _person_of(one)).id, (await _person_of(two)).id])
+    low = one if (await _person_of(one)).id == persons[0] else two
+    high = two if low == one else one
+    await _correct(owner, low, "zzz.moved@example.com")
+    await _correct(owner, high, "aaa.moved@example.com")
+    await sweep_marketo_eligibility({})
+    leased: list[uuid.UUID] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("UPDATE marketo_person SET lease_token"):
+            leased.extend(p for p in parameters if isinstance(p, uuid.UUID) and p in persons)
+
+    sa_event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        assert (await _run(stub)).synced == 2
+    finally:
+        sa_event.remove(engine.sync_engine, "before_cursor_execute", record)
+    assert leased == persons
