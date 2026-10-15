@@ -1,7 +1,8 @@
-"""Build the API view of a lead: the row plus its custom values and the names of the reps
-who captured and last edited it. One batched query per relation, so a list of N leads costs
-three queries, not 2N+1. Id sets are bound as one Postgres array (`= ANY(...)`), not one
-parameter per id, so a large event cannot hit asyncpg's 32767-parameter limit."""
+"""Build the API view of a lead: the row plus its custom values, the names of the reps who
+captured and last edited it, and its consent warnings. One batched query per relation, so a
+list of N leads costs a fixed number of queries, not N+1. Id sets are bound as one Postgres
+array (`= ANY(...)`), not one parameter per id, so a large event cannot hit asyncpg's
+32767-parameter limit."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.users import display_name
 from app.models import Lead, LeadCustomValue, User
-from app.schemas import LeadCustomValueOut, LeadOut
+from app.schemas import LeadCustomValueOut, LeadOut, LeadWarning
 
 
 def _uuid_array(ids: Iterable[uuid.UUID]):
@@ -52,8 +53,12 @@ async def user_names(
 
 
 async def lead_outs(db: AsyncSession, leads: list[Lead]) -> list[LeadOut]:
+    # Imported here: app.core.consent imports app.core.leads, which imports this module.
+    from app.core import consent
+
     custom = await custom_values_by_lead(db, (lead.id for lead in leads))
     names = await user_names(db, [u for lead in leads for u in (lead.captured_by, lead.updated_by)])
+    warnings = await consent.lead_warnings(db, leads)
     return [
         LeadOut.model_validate(lead).model_copy(
             update={
@@ -64,6 +69,13 @@ async def lead_outs(db: AsyncSession, leads: list[Lead]) -> list[LeadOut]:
                         field_id=cv.event_custom_field_id, key=cv.key, value=cv.value
                     )
                     for cv in custom.get(lead.id, [])
+                ],
+                "consent_decision": consent.effective(
+                    lead.consent_method, lead.consent_decision
+                )[1],
+                "consent_decided_at": lead.consent_timestamp,
+                "warnings": [
+                    LeadWarning(code=code, as_of=as_of) for code, as_of in warnings[lead.id]
                 ],
             }
         )

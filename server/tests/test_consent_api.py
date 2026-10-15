@@ -137,7 +137,9 @@ async def test_ingest_records_a_screen_grant_with_full_evidence(client, origin, 
     tok, owner, ev = await _owner(client)
     member_tok, member = await _member(client)
     notice = await _notice(owner)
-    out = await _post(client, member_tok, ev, consent=_decision("granted", notice.id, origin=origin))
+    out = await _post(
+        client, member_tok, ev, consent=_decision("granted", notice.id, origin=origin)
+    )
     assert (out["consent_decision"], out["consent_method"], out["consent_basis"]) == (
         "granted", method, "consent",
     )
