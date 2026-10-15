@@ -21,6 +21,8 @@ from app.deps import CurrentUser
 from app.models import AdminActivity, Event, Lead, MarketoSync
 from app.worker import sweep_marketo_eligibility
 from tests.test_marketo_sync import (
+    PROGRAM,
+    STATUS,
     _digest,
     _edit,
     _event,
@@ -464,3 +466,22 @@ async def test_a_finished_dry_run_does_not_bring_an_old_live_failure_back(market
     assert (row.upsert_outcome, row.upsert_code) == (None, None)  # no current failure
     await _hold_and_lift(event_id)
     assert await _state(lead_id) == ("dry_run", None)
+
+
+async def test_a_dry_run_releases_a_row_still_on_an_earlier_connection(marketo_on, monkeypatch):
+    owner = await _owner()
+    event_id, lead_id = await _queued(owner, marketo_on, dry_run=True)
+    [claim] = await _claim()
+    monkeypatch.setattr(settings, "marketo_base_url", "https://new-mkto.example")
+    await _connection()  # the registry disables the event (MKT-5)
+    # Re-checked and re-enabled without adoption, so only the row's connection is stale.
+    await _sql(
+        "UPDATE event SET marketo_enabled = true, marketo_checked_at = now(), "
+        "marketo_check_digest = :d WHERE id = :id",
+        id=event_id,
+        d=marketo_sync.check_digest(connection_fingerprint(settings), PROGRAM, STATUS),
+    )
+    outcome = await _dry(claim)
+    assert not outcome.recorded
+    assert (outcome.state, outcome.hold_reason) == ("held", "connection_changed")
+    assert (await _row(lead_id)).sent_payload_digest is None

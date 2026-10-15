@@ -488,7 +488,7 @@ async def test_a_duplicate_decline_lands_on_the_primary_and_a_grant_never_upgrad
 async def test_hold_values_are_exactly_the_documented_set(client, db_session):
     tok, owner, ev = await _setup(client)
     attendee = (await create_event(client, tok, name="Attendee Booth"))["id"]
-    await _set_mode(owner, uuid.UUID(attendee), "attendee_opt_in")
+    await _set_mode(owner, uuid.UUID(attendee), "attendee_opt_in", [(await _notice(owner)).id])
     leads = {
         "li": await _lead(client, tok, ev),
         "none": await _lead(client, tok, ev, consent_basis="none"),
@@ -564,7 +564,7 @@ async def test_changing_the_event_mode_changes_the_hold_not_the_lead(client):
     lead_id = await _lead(client, tok, ev)
     before = _evidence(await _row(lead_id))
     assert await _holds([lead_id]) == {lead_id: None}
-    await _set_mode(owner, ev, "attendee_opt_in")
+    await _set_mode(owner, ev, "attendee_opt_in", [(await _notice(owner)).id])
     assert await _holds([lead_id]) == {lead_id: "consent_not_asked"}
     await _set_mode(owner, ev, "event_default")
     assert await _holds([lead_id]) == {lead_id: None}

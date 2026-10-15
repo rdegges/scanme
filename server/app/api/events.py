@@ -6,14 +6,15 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import consent, idempotency
 from app.core import events as configuration
-from app.core import idempotency
 from app.core.request_id import get_request_id
 from app.database import get_db
 from app.deps import CurrentUser, get_current_user, require_role
 from app.models import Event, EventCustomField
 from app.schemas import (
     ConfigurationChanged,
+    ConsentNoticeOut,
     CustomFieldCreate,
     CustomFieldOrder,
     CustomFieldOut,
@@ -108,6 +109,12 @@ async def get_event(
     )
     detail = EventDetail.model_validate(event)
     detail.custom_fields = [CustomFieldOut.model_validate(f) for f in fields]
+    # A retired notice stays assigned until an admin changes the list, but no phone shows it.
+    detail.consent_notices = [
+        ConsentNoticeOut.model_validate(n)
+        for n in await consent.event_notices(db, event_id)
+        if n.retired_at is None
+    ]
     return detail
 
 
@@ -121,7 +128,24 @@ async def patch_event(
 ):
     data = body.model_dump(exclude_unset=True)
     expected = data.pop("expected_revision", None)
+    mode = data.pop("consent_mode", None)
+    notice_ids = data.pop("consent_notice_ids", None)
     try:
+        if mode is not None or notice_ids is not None:
+            # Consent settings first (spec CON-2): they lock the chosen notices before the
+            # event, the order notice retirement uses. The precondition is checked there,
+            # before any write, because a returned 409 commits. They never rewrite a lead's
+            # evidence, and a refusal below is raised, so it rolls them back too.
+            await consent.set_event_consent(
+                db,
+                actor=user,
+                request_id=request_id,
+                event_id=event_id,
+                mode=mode,
+                notice_ids=notice_ids,
+                expected_revision=expected,
+            )
+            expected = None
         event = await configuration.update(
             db,
             actor=user,
@@ -134,7 +158,7 @@ async def patch_event(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found") from exc
     except configuration.EventChanged as exc:
         return _configuration_changed(exc)
-    except configuration.EventInvalid as exc:
+    except (configuration.EventInvalid, consent.ConsentInvalid) as exc:
         raise HTTPException(422, str(exc)) from exc
     return EventOut.model_validate(event)
 

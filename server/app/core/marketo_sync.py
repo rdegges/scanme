@@ -321,7 +321,12 @@ class Connection:
 async def register_connection(db: AsyncSession) -> Connection | None:
     """Record the configured connection as current and every other one as retired; None,
     with no write, when Marketo is disabled. Switching back to an earlier connection makes it
-    current again: the same instance, so its bindings are still true."""
+    current again: the same instance, so its bindings are still true.
+
+    A change of the current connection (another one was current until now) disables every
+    event and clears its Check (MKT-5): a new instance is a new destination for attendee
+    data, and a Check only tests credentials, so an admin must Check and then enable again.
+    The first registration ever, and a repeat of the same one, change nothing."""
     fp = connection_fingerprint(settings)
     if fp is None:
         return None
@@ -335,17 +340,62 @@ async def register_connection(db: AsyncSession) -> Connection | None:
         .where(MarketoConnection.connection_fp == fp, MarketoConnection.retired_at.is_not(None))
         .values(retired_at=None)
     )
-    await db.execute(
+    retired = await db.execute(
         update(MarketoConnection)
         .where(MarketoConnection.connection_fp != fp, MarketoConnection.retired_at.is_(None))
         .values(retired_at=func.now())
     )
+    if retired.rowcount > 0:
+        await _disable_for_new_connection(db)
     connection_id = (
         await db.execute(
             select(MarketoConnection.id).where(MarketoConnection.connection_fp == fp)
         )
     ).scalar_one()
     return Connection(id=connection_id, fp=fp)
+
+
+async def _disable_for_new_connection(db: AsyncSession) -> None:
+    events = (
+        await db.execute(
+            select(Event)
+            .where(
+                or_(
+                    Event.marketo_enabled.is_(True),
+                    Event.marketo_checked_at.is_not(None),
+                    Event.marketo_check_digest.is_not(None),
+                )
+            )
+            .order_by(Event.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalars()
+    for event in events:
+        changed = [
+            name
+            for name, was_set in (
+                ("marketo_enabled", event.marketo_enabled),
+                ("marketo_checked_at", event.marketo_checked_at is not None),
+                ("marketo_check_digest", event.marketo_check_digest is not None),
+            )
+            if was_set
+        ]
+        event.marketo_enabled = False
+        event.marketo_checked_at = event.marketo_check_digest = None
+        event.marketo_config_generation += 1
+        event_ops.bump(event)
+        await db.flush()
+        await _mark_event(db, event.id)
+        await activity.record(
+            db,
+            actor_id=None,
+            action="event.marketo_settings_changed",
+            target_type="event",
+            target_id=event.id,
+            request_id=None,
+            changed_fields=changed,
+        )
 
 
 # --- the sweep (MKT-4) ---------------------------------------------------------------------- #
@@ -894,6 +944,7 @@ async def retry_failed(
             state="queued",
             attempts=0,
             claim_at=None,
+            last_error=None,
             next_attempt_at=func.now(),
             updated_at=func.now(),
             reevaluate_at=func.clock_timestamp(),

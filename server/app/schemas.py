@@ -1,8 +1,9 @@
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     BeforeValidator,
@@ -166,13 +167,20 @@ class EventPatch(BaseModel):
     campaign_name: str | None = Field(default=None, max_length=200)
     status: Literal["active", "archived"] | None = None
     leaderboard_enabled: bool | None = None
+    # Consent settings (spec CON-2): the mode, and the complete ordered notice list (the first
+    # is the default region). Changing them never rewrites a lead's evidence.
+    consent_mode: Literal["event_default", "attendee_opt_in"] | None = None
+    consent_notice_ids: list[uuid.UUID] | None = None
     # Optional precondition (spec EVT-3): the configuration revision this edit was built from.
     expected_revision: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _required_columns_cannot_be_cleared(self) -> "EventPatch":
         # Omitted means "leave it"; null clears optional fields, including the end date.
-        for name in ("name", "timezone", "starts_at", "status", "leaderboard_enabled"):
+        for name in (
+            "name", "timezone", "starts_at", "status", "leaderboard_enabled", "consent_mode",
+            "consent_notice_ids",
+        ):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null")
         return self
@@ -227,13 +235,30 @@ class EventOut(ORMModel):
     status: str
     consent_basis: str
     notice_version: str
+    consent_mode: str = "event_default"
     leaderboard_enabled: bool
     created_by: uuid.UUID
     created_at: datetime
 
 
+class ConsentNoticeOut(ORMModel):
+    """A notice version as the attendee sees it (spec CON-1). Immutable, so a phone may cache
+    it by id forever."""
+
+    id: uuid.UUID
+    region_key: str
+    title: str
+    body: str
+    agree_label: str
+    privacy_url: str
+    version: str
+    privacy_notice_version: str
+
+
 class EventDetail(EventOut):
     custom_fields: list[CustomFieldOut] = []
+    # The event's unretired notices in display order; the first is the default region.
+    consent_notices: list[ConsentNoticeOut] = []
 
 
 # --- uploads ---
@@ -272,6 +297,24 @@ class LeadCustomValueOut(BaseModel):
     value: Any = None
 
 
+def _naive_is_utc(value: datetime | None) -> datetime | None:
+    # Never reject a capture over its evidence (spec CON-3): read a zoneless time as UTC.
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+class ConsentIn(BaseModel):
+    """An attendee decision as the phone recorded it (spec CON-3). `origin` is data, not
+    transport: a decision taken after capture stays `later_screen` even when it reaches the
+    server in the first POST. Missing or unknown evidence never rejects the request."""
+
+    decision: Literal["pending", "granted", "declined"]
+    notice_id: uuid.UUID | None = None
+    decided_at: Annotated[datetime | None, AfterValidator(_naive_is_utc)] = None
+    origin: Literal["capture_screen", "later_screen"]
+
+
 class LeadCreate(BaseModel):
     client_uuid: uuid.UUID
     captured_at: datetime
@@ -293,6 +336,8 @@ class LeadCreate(BaseModel):
     consent_basis: str | None = None
     opted_in: bool = False
     custom_values: list[LeadCustomValueIn] = []
+    # When present it decides the lead's consent and `opted_in` is ignored.
+    consent: ConsentIn | None = None
 
     @model_validator(mode="after")
     def _photo_requires_original(self) -> "LeadCreate":
@@ -318,21 +363,25 @@ class LeadPatch(BaseModel):
     # The portal sends the `updated_at` it last read; a mismatch is `409 lead_changed` instead of
     # a silent overwrite (spec LEAD-1). Phones omit it and keep last-writer behavior.
     expected_updated_at: datetime | None = None
+    # A later decision (spec CON-4). A decision after a decline is `409 consent_declined`.
+    consent: ConsentIn | None = None
 
     @model_validator(mode="after")
     def _booleans_cannot_be_cleared(self) -> "LeadPatch":
         # Omitting a field means "leave it"; sending null means "clear it". The two flags are
-        # NOT NULL columns, so an explicit null is a client error, not a 500.
-        for name in ("hot_flag", "needs_review"):
+        # NOT NULL columns, so an explicit null is a client error, not a 500. A decision cannot
+        # be cleared either.
+        for name in ("hot_flag", "needs_review", "consent"):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null")
         return self
 
 
 class LeadWarning(BaseModel):
-    """Something a teammate should know before following up, observed `as_of`."""
+    """Something a teammate should know before following up (spec CON-6, MKT-5), observed
+    `as_of`."""
 
-    code: str  # marketo_suppressed
+    code: str  # prior_decline | consent_evidence_incomplete | marketo_suppressed
     as_of: datetime
 
 
@@ -368,6 +417,13 @@ class LeadOut(ORMModel):
     captured_by_name: str | None = None
     updated_by_name: str | None = None
     custom_values: list[LeadCustomValueOut] = []
+    # Consent evidence (spec CON-3), filled by app.core.lead_views. The decision is the one the
+    # consent rules act on; `consent_method` stays the stored value.
+    consent_decision: str = "not_asked"
+    consent_notice_id: uuid.UUID | None = None
+    consent_decided_at: datetime | None = None  # the device's decision time
+    consent_recorded_at: datetime | None = None  # the server's
+    consent_decided_by: uuid.UUID | None = None
     # Marketo pipeline status (spec MKT-5), filled by app.core.lead_views from the lead's sync
     # row; all null when the lead has none. `pipeline_updated_at` is the sync row's own clock:
     # merge these fields by it, not by `updated_at`.
