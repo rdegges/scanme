@@ -230,6 +230,7 @@ async def set_event_consent(
         raise ConsentInvalid("Choose a consent mode.")
     ordered = list(dict.fromkeys(notice_ids))
     event = await event_ops.lock_event(db, event_id, expected_revision=expected_revision)
+    current = [n.id for n in await event_notices(db, event.id)]
     if ordered:
         found = dict(
             (
@@ -242,9 +243,9 @@ async def set_event_consent(
         )
         if set(ordered) - set(found):
             raise ConsentInvalid("A selected notice does not exist.")
-        if any(found[nid] is not None for nid in ordered):
+        # Keeping a notice that was retired while assigned is not assigning it.
+        if any(found[nid] is not None for nid in ordered if nid not in current):
             raise ConsentInvalid("A retired notice cannot be assigned to an event.")
-    current = [n.id for n in await event_notices(db, event.id)]
     changed = []
     if event.consent_mode != mode:
         changed.append("consent_mode")

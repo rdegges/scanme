@@ -473,9 +473,14 @@ async def test_admins_set_the_event_consent_mode_and_notices_without_touching_le
         await consent.retire_notice(db, actor=owner, request_id="t", notice_id=eu.id)
     detail = (await client.get(f"/v1/events/{ev}", headers=auth(tok))).json()
     assert detail["consent_notices"] == []
+    # A mode change keeps the retired assignment instead of refusing it.
+    r = await client.patch(f"/v1/events/{ev}", json={"consent_mode": "event_default"},
+                           headers=auth(tok))
+    assert r.status_code == 200 and r.json()["consent_mode"] == "event_default", r.text
     async with SessionLocal() as db:
+        assert [n.id for n in await consent.event_notices(db, uuid.UUID(ev))] == [eu.id]
         actions = (await db.execute(select(AdminActivity.action))).scalars().all()
-    assert actions.count("event.consent_changed") == 2
+    assert actions.count("event.consent_changed") == 3
 
 
 async def test_event_consent_settings_are_admin_only(client):
