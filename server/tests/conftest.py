@@ -15,6 +15,19 @@ os.environ["EMAIL_PROVIDER"] = "memory"
 os.environ["AUTH_DEV_BYPASS"] = "false"
 os.environ["JWT_SECRET"] = "test-secret-test-secret-test-secret-0123"
 os.environ["ADMIN_PORTAL_ENABLED"] = "false"
+# No test reaches Marketo: a developer's .env or shell must not select a client or lend it
+# credentials. Tests that want the stub build it themselves.
+os.environ["MARKETO_PROVIDER"] = "disabled"
+for _name in (
+    "MARKETO_BASE_URL",
+    "MARKETO_CLIENT_ID",
+    "MARKETO_CLIENT_SECRET",
+    "MARKETO_FIELD_CONFERENCE_NOTES",
+    "MARKETO_FIELD_LIST_UPLOAD_OPT_IN",
+):
+    os.environ[_name] = ""
+for _name in ("MARKETO_MAX_TRIES", "MARKETO_LEASE_SECONDS"):
+    os.environ.pop(_name, None)
 
 # Override to run two suites side by side against one Postgres (each recreates its database).
 _TEST_DB = os.environ.get("SCANME_TEST_DB", "scanme_test")
@@ -79,7 +92,7 @@ def setup_database():
 
 
 _TABLES = (
-    "lead_custom_value, lead, event_custom_field, event, "
+    "lead_custom_value, lead, event_consent_notice, consent_notice, event_custom_field, event, "
     "idempotency_key, extraction_job, capture_image, refresh_token, auth_request, "
     "web_session, web_auth_transaction, admin_activity, company_settings, app_user"
 )

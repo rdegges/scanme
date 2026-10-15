@@ -31,6 +31,7 @@ ACTIONS = frozenset(
         "event.created",
         "event.updated",
         "event.duplicated",
+        "event.consent_changed",
         "custom_field.created",
         "custom_field.restored",
         "custom_field.updated",
@@ -44,6 +45,9 @@ ACTIONS = frozenset(
         "user.reactivated",
         "lead.corrected",
         "lead.deleted",
+        "lead.consent_declined",
+        "consent_notice.created",
+        "consent_notice.retired",
         "export.csv_generated",
         "export.json_generated",
         "export.dashboard_csv_generated",
@@ -52,7 +56,7 @@ ACTIONS = frozenset(
         "photo_cleanup.completed",
     }
 )
-TARGET_TYPES = frozenset({"company", "event", "custom_field", "user", "lead"})
+TARGET_TYPES = frozenset({"company", "event", "custom_field", "user", "lead", "consent_notice"})
 # `failed`/`rejected` are reserved for durable multi-step operations (photo cleanup) whose
 # failure is itself committed state; a rejected request rolls its row back with the request.
 OUTCOMES = frozenset({"succeeded", "failed", "rejected"})

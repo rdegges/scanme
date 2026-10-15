@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EMAIL_PROVIDERS = frozenset({"console", "smtp", "memory", "disabled"})
 ENVIRONMENTS = frozenset({"development", "test", "staging", "production"})
+MARKETO_PROVIDERS = frozenset({"disabled", "stub", "live"})
 
 
 class Settings(BaseSettings):
@@ -116,6 +117,19 @@ class Settings(BaseSettings):
     # configured, once one is. Bounded per run so a backlog drains steadily.
     extraction_sweep_batch_size: int = 50
 
+    # Marketo (lead pipeline spec MKT-1). "disabled" sends nothing. "stub" is an in-memory
+    # client for tests and local development; hosted environments refuse it at boot. "live"
+    # refuses to boot until the live client exists. Empty field names are not sent.
+    marketo_provider: str = "disabled"  # disabled | stub | live
+    marketo_base_url: str = ""
+    marketo_client_id: str = ""
+    marketo_client_secret: str = ""
+    marketo_field_conference_notes: str = ""
+    marketo_field_list_upload_opt_in: str = ""
+    marketo_max_tries: int = 5
+    # Bounds three 30-second calls plus slack (MKT-3 creation lease).
+    marketo_lease_seconds: int = 120
+
     # Leaderboard scoring (§13). The quality-weighted score is the four-term expression
     #   score = w_scorable*scorable + w_notes*notes + w_hot*hot + w_custom*custom_fields
     # surfaced identically by /stats by_teammate and /leaderboard. Tunable per deploy so a
@@ -156,6 +170,23 @@ class Settings(BaseSettings):
         v = v.strip().lower()
         if v not in EMAIL_PROVIDERS:
             raise ValueError(f"EMAIL_PROVIDER must be one of {sorted(EMAIL_PROVIDERS)}, got {v!r}")
+        return v
+
+    @field_validator("marketo_provider")
+    @classmethod
+    def _known_marketo_provider(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in MARKETO_PROVIDERS:
+            raise ValueError(
+                f"MARKETO_PROVIDER must be one of {sorted(MARKETO_PROVIDERS)}, got {v!r}"
+            )
+        return v
+
+    @field_validator("marketo_max_tries", "marketo_lease_seconds")
+    @classmethod
+    def _positive_marketo_bound(cls, v: int, info) -> int:
+        if v < 1:
+            raise ValueError(f"{info.field_name.upper()} must be at least 1")
         return v
 
     @property

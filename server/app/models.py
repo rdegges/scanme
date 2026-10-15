@@ -35,7 +35,18 @@ SOURCE_TYPES = ("qr", "photo", "manual")
 EXTRACTION_STATES = ("pending", "done", "needs_review", "failed")
 JOB_STATES = ("queued", "running", "done", "failed", "refused")
 CONSENT_BASES = ("legitimate_interest", "consent", "none")
-CONSENT_METHODS = ("event_default", "explicit_toggle")
+# What this code writes. The CHECK (migration 0019) also still accepts the pre-0019
+# `explicit_toggle` until a later revision drops it; core.consent reads it as legacy_toggle.
+CONSENT_METHODS = (
+    "event_default",
+    "legacy_toggle",
+    "attendee_screen",
+    "attendee_screen_later",
+    "duplicate_capture_declined",
+    "admin_declined",
+)
+CONSENT_DECISIONS = ("not_asked", "pending", "granted", "declined")
+CONSENT_MODES = ("event_default", "attendee_opt_in")
 DEDUP_STATES = ("primary", "duplicate")
 
 NAMING_CONVENTION = {
@@ -200,6 +211,11 @@ class Event(Base):
         String(24), default="legitimate_interest", nullable=False
     )
     notice_version: Mapped[str] = mapped_column(String(40), default="v1", nullable=False)
+    # attendee_opt_in: the attendee decides on a regional notice and consent_basis is ignored
+    # (spec CON-2). Changing it never rewrites leads.
+    consent_mode: Mapped[str] = mapped_column(
+        String(20), default="event_default", server_default="event_default", nullable=False
+    )
     # The competitive view is per-event toggleable (§13.6); stats are always on.
     leaderboard_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # Bumped by every metadata or question change (spec EVT-3); portal saves send the value
@@ -279,9 +295,16 @@ class Lead(Base):
     consent_basis: Mapped[str] = mapped_column(
         String(24), default="legitimate_interest", nullable=False
     )
-    consent_method: Mapped[str] = mapped_column(String(20), default="event_default", nullable=False)
+    consent_method: Mapped[str] = mapped_column(String(32), default="event_default", nullable=False)
     notice_version: Mapped[str | None] = mapped_column(String(40))
+    # Device decision time; consent_recorded_at is the server's (spec CON-3).
     consent_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consent_decision: Mapped[str] = mapped_column(
+        String(12), default="not_asked", server_default="not_asked", nullable=False
+    )
+    consent_notice_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("consent_notice.id"))
+    consent_decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id"))
+    consent_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     dedup_state: Mapped[str] = mapped_column(String(12), default="primary", nullable=False)
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -290,6 +313,45 @@ class Lead(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class ConsentNotice(Base):
+    """One version of a regional attendee notice (spec CON-1). Immutable except retired_at; a
+    database trigger refuses any other update and every delete, because leads and exports
+    resolve the notice they name forever."""
+
+    __tablename__ = "consent_notice"
+    __table_args__ = (
+        UniqueConstraint("region_key", "version", name="consent_notice_region_version"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    region_key: Mapped[str] = mapped_column(String(24), nullable=False)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    body: Mapped[str] = mapped_column(String(4000), nullable=False)
+    agree_label: Mapped[str] = mapped_column(String(200), nullable=False)
+    # The resolved URL, stored so a later company-settings edit cannot change what was shown.
+    privacy_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    version: Mapped[str] = mapped_column(String(40), nullable=False)
+    privacy_notice_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = _created()
+    created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"), nullable=False)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EventConsentNotice(Base):
+    __tablename__ = "event_consent_notice"
+    __table_args__ = (
+        UniqueConstraint("event_id", "sort_order", name="event_consent_notice_order"),
+    )
+
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("event.id", ondelete="CASCADE"), primary_key=True
+    )
+    notice_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("consent_notice.id"), primary_key=True
+    )
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class LeadCustomValue(Base):

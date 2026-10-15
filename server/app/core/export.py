@@ -3,8 +3,10 @@
 Pure functions over Lead rows + a `{key: value}` custom-value map per lead; the API layer owns
 the DB query and the HTTP response. The CSV column order is a hard contract: the downstream
 `normalize-marketo-list` tool consumes it with zero connector code, so a reorder must fail tests.
-scanme exports clean-but-raw values and never invents Campaign Member Status — canonicalization,
-dedup, and consent HOLD are downstream concerns.
+scanme exports clean-but-raw values and never invents Campaign Member Status — canonicalization
+and dedup are downstream concerns. List Upload Opt-In follows `core.consent.processing_holds`:
+blank for any held lead, so the existing downstream HOLD on a blank cell covers the new consent
+states too, while leads in the states from before attendee consent keep their exact bytes.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -19,11 +22,11 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import activity, stats
+from app.core import activity, consent, stats
 from app.core.lead_views import custom_values_by_lead
 from app.core.security import now
 from app.deps import CurrentUser
-from app.models import Event, Lead
+from app.models import ConsentNotice, Event, Lead
 from app.schemas import DashboardHotLead, EventDashboard
 
 # The live-event Marketo template column order (§20). Order is contractual.
@@ -45,9 +48,10 @@ def _csv_safe(value: str) -> str:
     return "'" + value if value and value[0] in _FORMULA_PREFIXES else value
 
 
-def _opt_in(consent_basis: str | None) -> str:
-    # consent / legitimate_interest -> opted in; none -> blank so downstream HOLDs the row (§20).
-    return "Yes" if consent_basis in ("consent", "legitimate_interest") else ""
+def _opt_in(hold: str | None) -> str:
+    # Processable -> opted in; any consent hold -> blank so downstream HOLDs the row (§20). For
+    # an event-default lead with no decision this is the old basis rule (none -> blank).
+    return "Yes" if hold is None else ""
 
 
 def _render_value(value: Any) -> str:
@@ -79,7 +83,7 @@ def conference_notes(lead: Lead, custom: dict[str, Any]) -> str:
     return "; ".join(segments)
 
 
-def csv_row(lead: Lead, custom: dict[str, Any]) -> dict[str, str]:
+def csv_row(lead: Lead, custom: dict[str, Any], hold: str | None) -> dict[str, str]:
     row = {
         "First Name": lead.first_name or "",
         "Last Name": lead.last_name or "",
@@ -91,7 +95,7 @@ def csv_row(lead: Lead, custom: dict[str, Any]) -> dict[str, str]:
         "Country": lead.country or "",
         "State": lead.state or "",
         "Campaign Member Status": "",  # scanme never invents it (§20)
-        "List Upload Opt-In": _opt_in(lead.consent_basis),
+        "List Upload Opt-In": _opt_in(hold),
         "Conference Notes": conference_notes(lead, custom),
     }
     return {k: _csv_safe(v) for k, v in row.items()}
@@ -102,14 +106,20 @@ def exportable(lead: Lead) -> bool:
     return bool(lead.email and lead.email.strip())
 
 
-def to_csv(leads: list[Lead], custom_by_lead: dict, *, only_with_email: bool = True) -> str:
+def to_csv(
+    leads: list[Lead],
+    custom_by_lead: dict,
+    holds: dict[uuid.UUID, str | None],
+    *,
+    only_with_email: bool = True,
+) -> str:
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=MARKETO_COLUMNS, extrasaction="ignore")
     writer.writeheader()
     for lead in leads:
         if only_with_email and not exportable(lead):
             continue
-        writer.writerow(csv_row(lead, custom_by_lead.get(lead.id, {})))
+        writer.writerow(csv_row(lead, custom_by_lead.get(lead.id, {}), holds[lead.id]))
     return buf.getvalue()
 
 
@@ -117,7 +127,34 @@ def _iso(value) -> str | None:
     return value.isoformat() if value else None
 
 
-def lead_to_json(lead: Lead, custom: dict[str, Any]) -> dict:
+def consent_block(lead: Lead, notice: ConsentNotice | None, hold: str | None) -> dict:
+    """The JSON consent record (spec CON-6). The first four keys keep their stored values;
+    `decision`/`method` are the effective pair (a pre-0019 `explicit_toggle` row reads as
+    legacy_toggle/granted). `notice_version` is the attendee notice's version when the lead
+    names one, otherwise the event notice label stored at capture, as before."""
+    method, decision = consent.effective(lead.consent_method, lead.consent_decision)
+    return {
+        "consent_basis": lead.consent_basis,
+        "consent_method": lead.consent_method,
+        "notice_version": notice.version if notice is not None else lead.notice_version,
+        "consent_timestamp": _iso(lead.consent_timestamp),  # audit completeness
+        "decision": decision,
+        "method": method,
+        "notice_id": str(notice.id) if notice is not None else None,
+        "notice_region": notice.region_key if notice is not None else None,
+        "privacy_notice_version": notice.privacy_notice_version if notice is not None else None,
+        "privacy_url": notice.privacy_url if notice is not None else None,
+        "decided_at": _iso(lead.consent_timestamp),
+        "recorded_at": _iso(lead.consent_recorded_at),
+        "decided_by": str(lead.consent_decided_by) if lead.consent_decided_by else None,
+        "effective_processable": hold is None,
+        "hold_reason": hold,
+    }
+
+
+def lead_to_json(
+    lead: Lead, custom: dict[str, Any], notice: ConsentNotice | None, hold: str | None
+) -> dict:
     """The lossless record (§20 canonical JSON), faithful to what's stored. Normalization scanme
     does NOT do (phone E.164, ISO country) is left to normalize-marketo-list, so those reflect
     raw capture here rather than inventing values."""
@@ -158,12 +195,7 @@ def lead_to_json(lead: Lead, custom: dict[str, Any]) -> dict:
             "per_field_confidence": lead.per_field_confidence,
             "needs_review": lead.needs_review,
         },
-        "consent": {
-            "consent_basis": lead.consent_basis,
-            "consent_method": lead.consent_method,
-            "notice_version": lead.notice_version,
-            "consent_timestamp": _iso(lead.consent_timestamp),  # audit completeness
-        },
+        "consent": consent_block(lead, notice, hold),
         "dedup_state": lead.dedup_state,
         "captured_at": _iso(lead.captured_at),
         "synced_at": _iso(lead.synced_at),
@@ -250,15 +282,36 @@ async def generate_export(
         lead_id: {cv.key: cv.value for cv in cvs}
         for lead_id, cvs in (await custom_values_by_lead(db, (lead.id for lead in leads))).items()
     }
+    holds = await consent.processing_holds(db, leads)
     generated_at = now()
     if fmt == "json":
+        # Retired notices resolve too: a lead names the version it was shown, forever.
+        notice_ids = {lead.consent_notice_id for lead in leads if lead.consent_notice_id}
+        notices = (
+            {
+                n.id: n
+                for n in (
+                    await db.execute(select(ConsentNotice).where(ConsentNotice.id.in_(notice_ids)))
+                ).scalars()
+            }
+            if notice_ids
+            else {}
+        )
         envelope = {
             "event_id": str(event.id),
             "event_name": event.name,
             "campaign_name": event.campaign_name,
             "event_description": event.description,
             "count": len(leads),
-            "leads": [lead_to_json(lead, custom.get(lead.id, {})) for lead in leads],
+            "leads": [
+                lead_to_json(
+                    lead,
+                    custom.get(lead.id, {}),
+                    notices.get(lead.consent_notice_id),
+                    holds[lead.id],
+                )
+                for lead in leads
+            ],
         }
         # Exactly what Starlette's JSONResponse emits, so both transports return one byte stream.
         body = json.dumps(
@@ -269,7 +322,7 @@ async def generate_export(
         media, ext = "application/json", "json"
     else:
         rows = sum(1 for lead in leads if exportable(lead))
-        body = to_csv(leads, custom, only_with_email=True).encode()
+        body = to_csv(leads, custom, holds, only_with_email=True).encode()
         counts = {"leads": len(leads), "rows": rows}
         media, ext = "text/csv", "csv"
         envelope = None
