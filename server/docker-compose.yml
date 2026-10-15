@@ -90,6 +90,16 @@ services:
       EXTRACTION_PROVIDER: ${EXTRACTION_PROVIDER:-claude}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       EXTRACTION_MODEL_ID: ${EXTRACTION_MODEL_ID:-claude-sonnet-4-6}
+      # Marketo push (docs/self-hosting.md). Off unless server/.env sets MARKETO_PROVIDER;
+      # an empty value is off too.
+      MARKETO_PROVIDER: ${MARKETO_PROVIDER:-disabled}
+      MARKETO_BASE_URL: ${MARKETO_BASE_URL:-}
+      MARKETO_CLIENT_ID: ${MARKETO_CLIENT_ID:-}
+      MARKETO_CLIENT_SECRET: ${MARKETO_CLIENT_SECRET:-}
+      MARKETO_FIELD_CONFERENCE_NOTES: ${MARKETO_FIELD_CONFERENCE_NOTES:-}
+      MARKETO_FIELD_LIST_UPLOAD_OPT_IN: ${MARKETO_FIELD_LIST_UPLOAD_OPT_IN:-}
+      MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
+      MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
     ports:
       - "8000:8000"
     # `make dev` uses `up --wait`; without this the api counts as ready while migrations
@@ -131,6 +141,16 @@ services:
       EXTRACTION_PROVIDER: ${EXTRACTION_PROVIDER:-claude}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       EXTRACTION_MODEL_ID: ${EXTRACTION_MODEL_ID:-claude-sonnet-4-6}
+      # Marketo push (docs/self-hosting.md). Off unless server/.env sets MARKETO_PROVIDER;
+      # an empty value is off too.
+      MARKETO_PROVIDER: ${MARKETO_PROVIDER:-disabled}
+      MARKETO_BASE_URL: ${MARKETO_BASE_URL:-}
+      MARKETO_CLIENT_ID: ${MARKETO_CLIENT_ID:-}
+      MARKETO_CLIENT_SECRET: ${MARKETO_CLIENT_SECRET:-}
+      MARKETO_FIELD_CONFERENCE_NOTES: ${MARKETO_FIELD_CONFERENCE_NOTES:-}
+      MARKETO_FIELD_LIST_UPLOAD_OPT_IN: ${MARKETO_FIELD_LIST_UPLOAD_OPT_IN:-}
+      MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
+      MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
     volumes:
       - .:/app
     depends_on:

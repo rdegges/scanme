@@ -175,7 +175,8 @@ class Settings(BaseSettings):
     @field_validator("marketo_provider")
     @classmethod
     def _known_marketo_provider(cls, v: str) -> str:
-        v = v.strip().lower()
+        # Empty is disabled: a blueprint or compose file passes an unset variable through as "".
+        v = v.strip().lower() or "disabled"
         if v not in MARKETO_PROVIDERS:
             raise ValueError(
                 f"MARKETO_PROVIDER must be one of {sorted(MARKETO_PROVIDERS)}, got {v!r}"
