@@ -1725,6 +1725,7 @@ class _Run:
                         db,
                         push.claim,
                         state="failed",
+                        upsert_outcome="failed",  # survives a hold, like a failed lookup
                         last_error=EMAIL_NOT_LOOKUP_SAFE,
                         last_attempt_at=func.now(),
                     )
@@ -1930,8 +1931,10 @@ class _Run:
         with the code and its fixed message only."""
         if error.kind in _THROTTLES:
             raise _Stop(error)
+        # A failed lookup ends the row before its upsert, so it is recorded as a failed upsert:
+        # the sweep then keeps the failure through a hold (spec §13 PR 8 part a).
         outcome = {
-            "lookup": {},
+            "lookup": {"upsert_outcome": "failed", "upsert_code": _code(error.code)},
             "upsert": {"upsert_outcome": "failed", "upsert_code": _code(error.code)},
             "membership": {"membership_outcome": "failed", "membership_code": _code(error.code)},
         }[stage]

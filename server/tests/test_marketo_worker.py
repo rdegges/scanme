@@ -579,6 +579,35 @@ async def test_an_email_the_lookup_cannot_carry_fails_its_row_only(stub):
     _assert_synced(await _row(good))
 
 
+async def test_a_failed_lookup_survives_a_hold_until_retry(stub):
+    owner = await _owner()
+    event_id, lead_id = await _queued(owner, stub.fingerprint)
+    stub.fail_next("lookup", MarketoError("603"))
+    await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.upsert_outcome, row.upsert_code) == ("failed", "failed", 603)
+    assert row.last_error == str(MarketoError("603"))
+    # A hold that comes and goes (the event off, then on) does not send it again.
+    await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("held", "disabled")
+    await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("failed", None)
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == []
+    # Retry sends it again.
+    async with SessionLocal() as db, db.begin():
+        await marketo_sync.retry_failed(
+            db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id
+        )
+    await sweep_marketo_eligibility({})
+    await _run(stub)
+    assert stub.calls == ["lookup", "upsert_by_email", "set_program_status"]
+    _assert_synced(await _row(lead_id))
+
+
 async def test_a_rate_limit_backs_off_through_next_attempt_at_without_sleeping(stub):
     owner = await _owner()
     _, first = await _queued(owner, stub.fingerprint)

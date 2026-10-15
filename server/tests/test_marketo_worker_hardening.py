@@ -210,7 +210,8 @@ async def test_a_non_retryable_lookup_error_fails_the_batch_with_no_write(stub):
     assert stub.calls == ["lookup"]
     for lead_id in (first, second):
         row = await _row(lead_id)
-        assert (row.state, row.claim_token, row.upsert_outcome) == ("failed", None, None)
+        # A failed lookup is recorded as a failed upsert, so it survives a hold (§13 PR 9).
+        assert (row.state, row.claim_token, row.upsert_outcome) == ("failed", None, "failed")
         assert row.last_error == "Marketo 603: access denied: check the API role's permissions"
     assert await _count(MarketoPerson) == 0 and stub.people == {}
 
