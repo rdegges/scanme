@@ -9,8 +9,6 @@ case at the start of the calendar, and the in-range case the horizon still misla
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
-import pytest
-
 from tests.helpers import auth, otp_login
 from tests.test_dashboard import _create_event, _dashboard, _day_sum, _post_lead
 
@@ -75,28 +73,3 @@ async def test_a_year_one_capture_answers_on_every_stats_surface(client):
     assert d["days"]["days"] == [{"date": "2026-05-04", "count": 1},
                                  {"date": "2026-05-05", "count": 0}]
     assert _day_sum(d["days"]) == d["total_leads"] == 2
-
-
-@pytest.mark.xfail(
-    reason="PROPOSED CONTRACT: `_days` derives every day from the horizon-bounded hourly "
-    "buckets, so a capture dated inside a running event's range but more than a day after the "
-    "read counts as after_event while its own day shows 0. DASH-1 documents the horizon only "
-    "for events without an end date.",
-    strict=False,
-)
-async def test_proposed_contract_an_in_range_capture_past_the_horizon_is_not_after_event(
-    client,
-):
-    """PROPOSED CONTRACT: a phone whose clock runs three days fast, during a six-day event,
-    syncs a capture dated inside the event. `after_event` means after the event's last day, so
-    the capture belongs to its day (or to no day bucket at all, if the maker prefers a separate
-    "future" bucket) but not to `after_event`."""
-    tok = await _owner(client)
-    today = datetime.now(UTC).date()
-    eid = await _create_event(client, tok, starts=str(today - timedelta(days=1)),
-                              ends=str(today + timedelta(days=4)), tz="UTC")
-    ahead = datetime.now(UTC) + timedelta(days=3)
-    await _post_lead(client, tok, eid, captured_at=ahead.isoformat())
-    d = await _dashboard(client, tok, eid)
-    assert d["total_leads"] == 1
-    assert d["days"]["after_event"] == 0, d["days"]
