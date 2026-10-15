@@ -10,7 +10,7 @@ import csv
 import io
 import os
 import uuid
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -289,23 +289,24 @@ async def test_day_buckets_reconcile_across_spring_forward_and_device_zones(clie
 
 async def test_day_buckets_reconcile_across_fall_back(client):
     tok = (await otp_login(client, "owner@example.com"))["access_token"]
-    eid = await _create_event(client, tok, starts="2026-10-31", ends="2026-11-01",
+    # 2025, not 2026: hourly buckets stop a day after the read, and the 2026 change is ahead.
+    eid = await _create_event(client, tok, starts="2025-11-01", ends="2025-11-02",
                               tz="America/Los_Angeles")
     for ts in (
-        "2026-10-30T23:59:59-07:00",  # before_event
-        "2026-10-31T00:00:00-07:00",  # 10-31
-        "2026-11-01T01:30:00-07:00",  # first 01:30 (PDT) -> 11-01
-        "2026-11-01T01:30:00-08:00",  # repeated 01:30 (PST) -> 11-01
-        "2026-11-01T08:30:00+00:00",  # UTC device = 01:30 PDT -> 11-01
-        "2026-11-02T05:00:00+05:30",  # India device says 11-02; local 11-01 15:30 PST
-        "2026-11-01T23:59:59-08:00",  # 11-01
-        "2026-11-02T00:00:00-08:00",  # after_event
+        "2025-10-31T23:59:59-07:00",  # before_event
+        "2025-11-01T00:00:00-07:00",  # 11-01
+        "2025-11-02T01:30:00-07:00",  # first 01:30 (PDT) -> 11-02
+        "2025-11-02T01:30:00-08:00",  # repeated 01:30 (PST) -> 11-02
+        "2025-11-02T08:30:00+00:00",  # UTC device = 01:30 PDT -> 11-02
+        "2025-11-03T05:00:00+05:30",  # India device says 11-03; local 11-02 15:30 PST
+        "2025-11-02T23:59:59-08:00",  # 11-02
+        "2025-11-03T00:00:00-08:00",  # after_event
     ):
         await _post_lead(client, tok, eid, captured_at=ts)
     d = await _dashboard(client, tok, eid)
     assert d["days"] == {
         "before_event": 1,
-        "days": [{"date": "2026-10-31", "count": 1}, {"date": "2026-11-01", "count": 5}],
+        "days": [{"date": "2025-11-01", "count": 1}, {"date": "2025-11-02", "count": 5}],
         "after_event": 1,
     }
     assert _day_sum(d["days"]) == d["total_leads"] == 8
@@ -323,6 +324,40 @@ async def test_open_ended_event_lists_days_through_the_last_capture(client):
                  {"date": "2026-05-06", "count": 1}],
         "after_event": 0,
     }
+
+
+async def test_far_future_captures_count_as_after_event_and_never_stretch_the_day_list(client):
+    """A phone with a wrong clock can sync any `captured_at`. The day list of an open-ended
+    event ends no later than tomorrow, event-local; later captures count as `after_event`."""
+    tok = (await otp_login(client, "owner@example.com"))["access_token"]
+    tz = "America/Los_Angeles"
+    eid = await _create_event(client, tok, starts="2026-05-04", ends=None, tz=tz)
+    await _post_lead(client, tok, eid, captured_at="2026-05-05T10:00:00-07:00")
+    await _post_lead(client, tok, eid, captured_at="2999-05-04T10:00:00Z")
+    d = await _dashboard(client, tok, eid)
+    tomorrow = datetime.now(ZoneInfo(tz)).date() + timedelta(days=1)
+    assert date.fromisoformat(d["days"]["days"][-1]["date"]) <= tomorrow
+    assert d["days"]["days"] == [{"date": "2026-05-04", "count": 0},
+                                 {"date": "2026-05-05", "count": 1}]
+    assert (d["days"]["before_event"], d["days"]["after_event"]) == (0, 1)
+    assert _day_sum(d["days"]) == d["total_leads"] == 2
+
+
+async def test_a_year_10000_local_capture_answers_on_every_stats_surface(client):
+    """9999-12-31 23:00 UTC is year 10000 in Tokyo, which Python cannot decode. The hourly
+    buckets stop a day after the read, so the capture is counted but never decoded."""
+    tok = (await otp_login(client, "owner@example.com"))["access_token"]
+    eid = await _create_event(client, tok, starts="2026-05-04", ends="2026-05-05",
+                              tz="Asia/Tokyo")
+    await _post_lead(client, tok, eid, captured_at="2026-05-04T10:00:00+09:00")
+    await _post_lead(client, tok, eid, captured_at="9999-12-31T23:00:00Z")
+    for path in ("stats", "dashboard", "dashboard/export?format=csv"):
+        r = await client.get(f"/v1/events/{eid}/{path}", headers=auth(tok))
+        assert r.status_code == 200, (path, r.text)
+    s = (await client.get(f"/v1/events/{eid}/stats", headers=auth(tok))).json()
+    assert s["total_leads"] == 2 and sum(b["count"] for b in s["leads_over_time"]) == 1
+    d = await _dashboard(client, tok, eid)
+    assert d["days"]["after_event"] == 1 and _day_sum(d["days"]) == d["total_leads"] == 2
 
 
 async def test_empty_event_has_zero_buckets_and_unanswered_questions(client):
@@ -380,6 +415,21 @@ async def test_distributions_accept_both_wire_forms_and_keep_false_and_zero(clie
     assert _buckets(qs["one"]) == [
         ("option", "A", 2), ("option", "B", 1), ("other", "other", 2),
         ("unanswered", "unanswered", 3),
+    ]
+
+
+async def test_number_buckets_take_numbers_and_numeric_strings_only(client):
+    tok = (await otp_login(client, "owner@example.com"))["access_token"]
+    eid = (await create_event(client, tok))["id"]
+    size = await _add_field(client, tok, eid, "size", "number")
+    for value in (1, "1", " 1 ", "abc", "1.0", "-2e3", ".5", "1.2.3", "", False, [1]):
+        await _post_lead(client, tok, eid, captured_at="2026-05-04T10:00:00-07:00",
+                         custom_values=[_cv(size, value)])
+    q = (await _dashboard(client, tok, eid))["questions"][0]
+    # Grouped by text form: 1 and 1.0 stay separate values.
+    assert _buckets(q) == [
+        ("value", "1", 3), ("value", "-2e3", 1), ("value", ".5", 1), ("value", "1.0", 1),
+        ("other", "other", 4), ("unanswered", "unanswered", 1),
     ]
 
 

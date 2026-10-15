@@ -193,11 +193,15 @@ async def event_stats(db: AsyncSession, event: Event, w: Weights) -> EventStats:
 
     # Hourly buckets in the event's timezone (captured_at AT TIME ZONE event.tz), so an
     # offline batch lands in the local hour it was captured, not the reconnect spike.
+    # A phone with a wrong clock can sync any captured_at. Captures more than a day ahead are
+    # never bucketed, so a local hour in year 10000 is never decoded; the totals still count
+    # them.
     bucket = func.date_trunc("hour", func.timezone(event.timezone, Lead.captured_at))
+    horizon = _now() + timedelta(days=1)
     rows = (
         await db.execute(
             select(bucket.label("hour"), func.count().label("count"))
-            .where(*base)
+            .where(*base, Lead.captured_at < horizon)
             .group_by(bucket)
             .order_by(bucket)
         )
@@ -330,6 +334,8 @@ TOP_COMPANY_LIMIT = 10
 DISTRIBUTED_TYPES = ("boolean", "single_select", "multi_select", "number")
 _TRIM = " \t\n\r\f"
 SNAPSHOT = "REPEATABLE READ"
+# A numeric string: what a number question's text answer must look like to be a value.
+_NUMBER = r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$"
 
 
 async def begin_snapshot(db: AsyncSession) -> None:
@@ -380,7 +386,7 @@ async def event_dashboard(db: AsyncSession, event: Event, w: Weights) -> EventDa
         )
     ).all()
 
-    # One company however its reps typed it: trimmed and case-folded. The label is the
+    # One company however its reps typed it: trimmed and lower-cased. The label is the
     # byte-wise smallest spelling so it does not depend on the database collation.
     trimmed = func.btrim(Lead.company)
     company_key = func.lower(trimmed)
@@ -455,19 +461,22 @@ async def event_dashboard(db: AsyncSession, event: Event, w: Weights) -> EventDa
 def _days(event: Event, s: EventStats) -> DashboardDays:
     """Event-local calendar days from the event-local hourly buckets. A local hour always falls
     on one local date, so DST changes need no special case. An event without an end date runs
-    through the last captured day."""
+    through the last bucketed day, which is no later than tomorrow. `after_event` is the
+    remainder of `total_leads`, so it also holds captures past the hourly horizon."""
     per_day = Counter()
     for b in s.leads_over_time:
         per_day[b.hour.date()] += b.count
     start = event.starts_at
     end = event.ends_at or max([start, *per_day])
+    before = sum(n for d, n in per_day.items() if d < start)
+    days = [
+        DashboardDay(date=day, count=per_day.get(day, 0))
+        for day in (start + timedelta(days=i) for i in range((end - start).days + 1))
+    ]
     return DashboardDays(
-        before_event=sum(n for d, n in per_day.items() if d < start),
-        days=[
-            DashboardDay(date=day, count=per_day.get(day, 0))
-            for day in (start + timedelta(days=i) for i in range((end - start).days + 1))
-        ],
-        after_event=sum(n for d, n in per_day.items() if d > end),
+        before_event=before,
+        days=days,
+        after_event=s.total_leads - before - sum(d.count for d in days),
     )
 
 
@@ -497,7 +506,10 @@ async def _answer_counts(
             EventCustomField.field_type == "boolean",
             case((func.lower(t) == "true", "Yes"), (func.lower(t) == "false", "No")),
         ),
-        (EventCustomField.field_type == "number", case((jtype != "boolean", t))),
+        (
+            EventCustomField.field_type == "number",
+            case((or_(jtype == "number", and_(jtype == "string", t.op("~")(_NUMBER))), t)),
+        ),
         else_=case((EventCustomField.options.has_key(t), t)),
     )
     # LEFT JOIN: a meaningful answer whose elements are all blank (",,") still yields one row,
