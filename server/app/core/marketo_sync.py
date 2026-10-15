@@ -1388,6 +1388,37 @@ async def _release_leases(db: AsyncSession, pushes) -> None:
         await _release_lease(db, push)
 
 
+# A lookup sends at most two emails per row (the lead's and its person's), 300 per request.
+_LOOKUP_ROWS = MAX_BATCH_RECORDS // 2
+
+
+def _lookup_request(pushes, event):
+    return (
+        sorted(
+            {x.email for x in pushes}
+            | {x.person_key for x in pushes if x.marketo_lead_id is not None and x.person_key}
+        ),
+    )
+
+
+def _upsert_request(pushes, event):
+    return (
+        [
+            dict(x.payload) if x.marketo_lead_id is None
+            else {**x.payload, "id": x.marketo_lead_id}
+            for x in pushes
+        ],
+    )
+
+
+def _membership_request(pushes, event):
+    return (
+        event.marketo_program_id,
+        event.marketo_member_status,
+        [x.marketo_lead_id for x in pushes],
+    )
+
+
 class _Run:
     """One worker run over the claimed rows, event by event (MKT-4 steps 1-4). No transaction
     is open while Marketo answers. Every row write is fenced by the claim token and every
@@ -1403,7 +1434,23 @@ class _Run:
     def spent(self) -> int:
         return len(self.client.calls) - self.start
 
-    async def call(self, operation: str, *args):
+    async def _send(self, operation: str, pushes, request, *, same_payload: bool):
+        """The only way a run reaches Marketo. MKT-4 re-validates before every call, so this
+        re-validates the rows the call carries and renews their leases, and then builds the
+        request (`request(rows, event)`) from the rows still eligible. Returns the rows sent,
+        and the result or the MarketoError. Sends nothing when no row is left."""
+        async with self.sessions() as db, db.begin():
+            checked = await self._check(db, pushes, same_payload=same_payload)
+        pushes = await self._renew([x for x in pushes if x.claim.lead_id in checked])
+        if not pushes:
+            return [], None, None
+        event = checked[pushes[0].claim.lead_id].event
+        try:
+            return pushes, await self._call(operation, *request(pushes, event)), None
+        except MarketoError as error:
+            return pushes, None, error
+
+    async def _call(self, operation: str, *args):
         if self.spent() >= MAX_CALLS_PER_RUN:
             raise _Stop()
         error: MarketoError | None = None
@@ -1781,20 +1828,19 @@ class _Run:
         person's or the lead's email; an id that does not is not trusted (another instance
         behind the same settings, or a person merged away) and the row re-resolves by
         email, like a 1004."""
-        pushes = await self._renew(pushes)
+        found, sent = [], []
+        for start in range(0, len(pushes), _LOOKUP_ROWS):
+            rows, result, error = await self._send(
+                "lookup", pushes[start : start + _LOOKUP_ROWS], _lookup_request, same_payload=True
+            )
+            if error is not None:
+                await self._failed(rows, error, stage="lookup")
+                continue
+            found += result or []
+            sent += rows
+        pushes = sent
         if not pushes:
             return []
-        emails = sorted(
-            {x.email for x in pushes}
-            | {x.person_key for x in pushes if x.marketo_lead_id is not None and x.person_key}
-        )
-        found = []
-        for start in range(0, len(emails), MAX_BATCH_RECORDS):
-            try:
-                found += await self.call("lookup", emails[start : start + MAX_BATCH_RECORDS])
-            except MarketoError as error:
-                await self._failed(pushes, error, stage="lookup")
-                return []
         async with self.sessions() as db:
             keys = await _folded(db, (person.email for person in found))
         holds: dict[uuid.UUID, str] = {}
@@ -1882,57 +1928,34 @@ class _Run:
             sendable = [(x, r) for x, r in zip(group, records, strict=True) if x not in big]
             offset = 0
             for planned in chunk_records([r for _, r in sendable]):
-                chunk_pushes = [x for x, _ in sendable[offset : offset + len(planned)]]
+                chunk = [x for x, _ in sendable[offset : offset + len(planned)]]
                 offset += len(planned)
-                # Re-validate and renew right before this call: an earlier call of the run
-                # gave the lead time to lose its basis. Dropping rows only shrinks the chunk.
-                async with self.sessions() as db, db.begin():
-                    checked = await self._check(db, chunk_pushes, same_payload=True)
-                chunk_pushes = await self._renew(
-                    [x for x in chunk_pushes if x.claim.lead_id in checked]
+                # Rows dropped by the re-validation only shrink the planned chunk.
+                rows, results, error = await self._send(
+                    operation, chunk, _upsert_request, same_payload=True
                 )
-                if not chunk_pushes:
-                    continue
-                chunk = [
-                    dict(x.payload) if x.marketo_lead_id is None
-                    else {**x.payload, "id": x.marketo_lead_id}
-                    for x in chunk_pushes
-                ]
-                try:
-                    results = await self.call(operation, chunk)
-                except MarketoError as error:
-                    await self._failed(chunk_pushes, error, stage="upsert")
-                    continue
-                if len(results) != len(chunk):
-                    await self._failed(chunk_pushes, MarketoError("malformed"), stage="upsert")
-                    continue
-                upserted += await _checkpoint_upserts(self, chunk_pushes, results)
+                if error is not None:
+                    await self._failed(rows, error, stage="upsert")
+                elif rows and len(results) != len(rows):
+                    await self._failed(rows, MarketoError("malformed"), stage="upsert")
+                elif rows:
+                    upserted += await _checkpoint_upserts(self, rows, results)
         return upserted + resumed
 
     # (4) re-validate, membership, checkpoint ------------------------------------------------ #
 
     async def _membership(self, pushes: list[_Push]) -> None:
-        if not pushes:
-            return
-        async with self.sessions() as db, db.begin():
-            checked = await self._check(db, pushes, same_payload=False)
-        pushes = [x for x in pushes if x.claim.lead_id in checked]
-        if not pushes:
-            return
-        event = next(iter(checked.values())).event
         for start in range(0, len(pushes), MAX_BATCH_RECORDS):
-            chunk = pushes[start : start + MAX_BATCH_RECORDS]
-            try:
-                results = await self.call(
-                    "set_program_status",
-                    event.marketo_program_id,
-                    event.marketo_member_status,
-                    [x.marketo_lead_id for x in chunk],
-                )
-            except MarketoError as error:
-                await self._failed(chunk, error, stage="membership")
-                continue
-            await self._checkpoint_membership(chunk, results)
+            rows, results, error = await self._send(
+                "set_program_status",
+                pushes[start : start + MAX_BATCH_RECORDS],
+                _membership_request,
+                same_payload=False,
+            )
+            if error is not None:
+                await self._failed(rows, error, stage="membership")
+            elif rows:
+                await self._checkpoint_membership(rows, results)
 
     async def _checkpoint_membership(self, pushes: list[_Push], results) -> None:
         """`phase='complete'` and `synced` only for applied or already at or past (1037); any

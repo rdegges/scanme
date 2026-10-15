@@ -392,6 +392,26 @@ async def test_an_eligibility_change_after_the_upsert_checkpoint_skips_membershi
     assert row.last_error is None  # nothing was in flight when it changed
 
 
+async def test_a_decline_after_the_lease_and_before_the_lookup_discloses_nothing(
+    stub, monkeypatch
+):
+    owner = await _owner()
+    event_id, lead_id = await _queued(owner, stub.fingerprint)
+    real = marketo_sync._Run._resolve
+
+    async def resolve_then_decline(self, pushes):
+        ready = await real(self, pushes)
+        await _decline(lead_id, event_id)  # while the run holds the new person's lease
+        return ready
+
+    monkeypatch.setattr(marketo_sync._Run, "_resolve", resolve_then_decline)
+    await _run(stub)
+    assert stub.calls == []  # every call re-validates the rows it carries first
+    row = await _row(lead_id)
+    assert (row.state, row.hold_reason, row.attempts) == ("held", "consent_declined", 0)
+    assert await _count(MarketoPerson) == 0  # the lease and its new person went with it
+
+
 async def test_a_decline_during_the_send_is_recorded_truthfully(stub):
     owner = await _owner()
     event_id, lead_id = await _queued(owner, stub.fingerprint)
