@@ -393,7 +393,7 @@ async def test_the_arq_handler_is_filtered_before_the_refusal(monkeypatch):
     monkeypatch.setenv("RENDER", "true")
     monkeypatch.setattr(settings, "marketo_provider", "live")
     try:
-        with pytest.raises(RuntimeError, match="live client"):
+        with pytest.raises(RuntimeError, match="MARKETO_PROVIDER=live needs"):
             await WorkerSettings.on_startup({})
         assert any(isinstance(f, RedactingFilter) for f in handler.filters)
     finally:

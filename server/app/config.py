@@ -119,7 +119,7 @@ class Settings(BaseSettings):
 
     # Marketo (lead pipeline spec MKT-1). "disabled" sends nothing. "stub" is an in-memory
     # client for tests and local development; hosted environments refuse it at boot. "live"
-    # refuses to boot until the live client exists. Empty field names are not sent.
+    # needs the base URL (https), client id, and secret. Empty field names are not sent.
     marketo_provider: str = "disabled"  # disabled | stub | live
     marketo_base_url: str = ""
     marketo_client_id: str = ""
