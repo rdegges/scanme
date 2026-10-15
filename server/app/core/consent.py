@@ -1,0 +1,455 @@
+"""Attendee consent: notices, event settings, decisions, and processing holds (spec CON-1–CON-6).
+
+Notices are immutable versions; editing one means creating the next version and retiring the
+old. `record_decision` is the only writer of a lead's consent evidence besides ingest, and it
+applies the CON-4 transition table under the lead's row lock, so a decline wins over a grant in
+either commit order. `processing_holds` decides whether a lead may be processed downstream
+(the CSV opt-in today, Marketo later) from its own decision, its event's mode, and any decline
+in its same-event email group.
+
+Expand/contract: rows written by a build from before migration 0019 can still carry
+`explicit_toggle` with the default `not_asked`. Every read here treats that pair exactly like
+(`legacy_toggle`, `granted`), which is what the migration's backfill wrote for older rows, and
+nothing here writes `explicit_toggle`.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from urllib.parse import urlsplit
+
+from sqlalchemy import any_, delete, func, literal, select
+from sqlalchemy.dialects.postgresql import ARRAY, UUID, array_agg
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core import activity
+from app.core import events as event_ops
+from app.core import leads as lead_ops
+from app.core.security import now
+from app.deps import CurrentUser
+from app.models import CONSENT_MODES, ConsentNotice, Event, EventConsentNotice, Lead
+
+ADMINS = ("admin", "owner")
+SCREEN_METHODS = frozenset({"attendee_screen", "attendee_screen_later"})
+DECLINE_METHODS = frozenset({"admin_declined", "duplicate_capture_declined"})
+DECISIONS = ("pending", "granted", "declined")
+# Every value `processing_holds` can return besides None (None = processable).
+HOLDS = (
+    "consent",  # event default with no lawful basis
+    "consent_pending",
+    "consent_not_asked",  # attendee-opt-in event, no decision yet
+    "consent_declined",
+    "consent_declined_group",  # another lead with the same email in the event declined
+)
+EVIDENCE_INCOMPLETE = "consent_evidence_incomplete"
+
+NOTICE_LIMITS = {
+    "title": 120,
+    "body": 4000,
+    "agree_label": 200,
+    "privacy_url": 2048,
+    "version": 40,
+    "privacy_notice_version": 40,
+}
+_REGION = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+class ConsentInvalid(Exception):
+    """A refused notice or consent-setting change with a user-facing sentence (422)."""
+
+
+class NoticeNotFound(Exception):
+    pass
+
+
+class ConsentDeclined(Exception):
+    """A grant or pending after a decline (409 `consent_declined`). The decline is terminal:
+    the caller returns the current state so the client adopts it and drops its own. `lead` is
+    the locked row; read it before the transaction ends (a rollback expires it)."""
+
+    def __init__(self, lead: Lead):
+        super().__init__("consent_declined")
+        self.lead = lead
+
+
+def effective(method: str, decision: str) -> tuple[str, str]:
+    """(method, decision) as every read path sees them; see the module docstring."""
+    if method == "explicit_toggle" and decision == "not_asked":
+        return "legacy_toggle", "granted"
+    return method, decision
+
+
+# --- notices (CON-1) ------------------------------------------------------------------------ #
+
+
+def _clean(value, *, what: str, multiline: bool = False) -> str:
+    text = ("" if value is None else str(value)).strip()
+    allowed = {"\n"} if multiline else set()
+    if any(unicodedata.category(ch) in ("Cc", "Cf") and ch not in allowed for ch in text):
+        raise ConsentInvalid(f"The {what} contains unsupported control characters.")
+    if not text:
+        raise ConsentInvalid(f"Enter the {what}.")
+    return text
+
+
+async def create_notice(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    region_key: str,
+    title: str,
+    body: str,
+    agree_label: str,
+    privacy_url: str,
+    version: str,
+    privacy_notice_version: str,
+) -> ConsentNotice:
+    """Store one notice version. `privacy_url` is the resolved URL the attendee will see (the
+    portal pre-fills the company's), so a later company edit cannot change a stored notice."""
+    region = (region_key or "").strip()
+    if not (1 <= len(region) <= 24 and _REGION.fullmatch(region)):
+        raise ConsentInvalid(
+            "The region key must be 1-24 lowercase letters, digits, or single hyphens."
+        )
+    values = {
+        "title": _clean(title, what="title"),
+        "body": _clean((body or "").replace("\r\n", "\n"), what="notice text", multiline=True),
+        "agree_label": _clean(agree_label, what="agree button label"),
+        "privacy_url": _clean(privacy_url, what="privacy notice URL"),
+        "version": _clean(version, what="notice version"),
+        "privacy_notice_version": _clean(privacy_notice_version, what="privacy notice version"),
+    }
+    for name, limit in NOTICE_LIMITS.items():
+        if len(values[name]) > limit:
+            label = name.replace("_", " ")
+            raise ConsentInvalid(f"The {label} must be at most {limit} characters.")
+    url = values["privacy_url"]
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.netloc or any(c.isspace() for c in url):
+        raise ConsentInvalid("The privacy notice URL must be an https URL.")
+    taken = (
+        await db.execute(
+            select(ConsentNotice.id).where(
+                ConsentNotice.region_key == region, ConsentNotice.version == values["version"]
+            )
+        )
+    ).first()
+    if taken is not None:
+        raise ConsentInvalid("This region already has a notice with that version.")
+    notice = ConsentNotice(region_key=region, created_by=actor.id, **values)
+    db.add(notice)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if "consent_notice_region_version" in str(exc.orig):
+            raise ConsentInvalid("This region already has a notice with that version.") from exc
+        raise
+    await db.refresh(notice)
+    await activity.record(
+        db,
+        actor_id=actor.id,
+        action="consent_notice.created",
+        target_type="consent_notice",
+        target_id=notice.id,
+        request_id=request_id,
+        changed_fields=["region_key", *values],
+    )
+    return notice
+
+
+async def retire_notice(
+    db: AsyncSession, *, actor: CurrentUser, request_id: str, notice_id: uuid.UUID
+) -> ConsentNotice:
+    """Retire a notice; it still resolves for the leads and exports that name it. Retiring a
+    retired notice changes nothing."""
+    notice = (
+        await db.execute(
+            select(ConsentNotice)
+            .where(ConsentNotice.id == notice_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if notice is None:
+        raise NoticeNotFound()
+    if notice.retired_at is not None:
+        return notice
+    notice.retired_at = now()
+    await db.flush()
+    await activity.record(
+        db,
+        actor_id=actor.id,
+        action="consent_notice.retired",
+        target_type="consent_notice",
+        target_id=notice.id,
+        request_id=request_id,
+        changed_fields=["retired_at"],
+    )
+    return notice
+
+
+async def event_notices(db: AsyncSession, event_id: uuid.UUID) -> list[ConsentNotice]:
+    """The notices assigned to an event, in display order (the first is the default region)."""
+    rows = await db.execute(
+        select(ConsentNotice)
+        .join(EventConsentNotice, EventConsentNotice.notice_id == ConsentNotice.id)
+        .where(EventConsentNotice.event_id == event_id)
+        .order_by(EventConsentNotice.sort_order)
+    )
+    return list(rows.scalars().all())
+
+
+# --- event settings (CON-2) ----------------------------------------------------------------- #
+
+
+async def set_event_consent(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    event_id: uuid.UUID,
+    mode: str,
+    notice_ids: Sequence[uuid.UUID],
+    expected_revision: int | None = None,
+) -> Event:
+    """Set an event's consent mode and its ordered notices. Never touches a lead's evidence.
+
+    Raises events.EventNotFound / events.EventChanged like every event configuration write."""
+    if mode not in CONSENT_MODES:
+        raise ConsentInvalid("Choose a consent mode.")
+    ordered = list(dict.fromkeys(notice_ids))
+    event = await event_ops.lock_event(db, event_id, expected_revision=expected_revision)
+    if ordered:
+        found = dict(
+            (
+                await db.execute(
+                    select(ConsentNotice.id, ConsentNotice.retired_at).where(
+                        ConsentNotice.id.in_(ordered)
+                    )
+                )
+            ).all()
+        )
+        if set(ordered) - set(found):
+            raise ConsentInvalid("A selected notice does not exist.")
+        if any(found[nid] is not None for nid in ordered):
+            raise ConsentInvalid("A retired notice cannot be assigned to an event.")
+    current = [n.id for n in await event_notices(db, event.id)]
+    changed = []
+    if event.consent_mode != mode:
+        changed.append("consent_mode")
+    if current != ordered:
+        changed.append("consent_notices")
+    if not changed:
+        return event
+    event.consent_mode = mode
+    if "consent_notices" in changed:
+        await db.execute(delete(EventConsentNotice).where(EventConsentNotice.event_id == event.id))
+        db.add_all(
+            EventConsentNotice(event_id=event.id, notice_id=nid, sort_order=index)
+            for index, nid in enumerate(ordered)
+        )
+    event_ops.bump(event)
+    await db.flush()
+    await activity.record(
+        db,
+        actor_id=actor.id,
+        action="event.consent_changed",
+        target_type="event",
+        target_id=event.id,
+        request_id=request_id,
+        changed_fields=changed,
+        counts={"notices": len(ordered)},
+    )
+    return event
+
+
+# --- decisions (CON-3, CON-4) --------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class Decision:
+    lead: Lead
+    changed: bool  # False: a replay or a no-op transition; the lead is returned as stored
+    warnings: tuple[str, ...] = ()
+
+
+async def record_decision(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    lead_id: uuid.UUID,
+    decision: str,
+    method: str,
+    notice_id: uuid.UUID | None,
+    decided_at: datetime | None,
+) -> Decision:
+    """Apply one consent decision under the lead's row lock (spec CON-4).
+
+    not_asked -> pending | granted | declined; pending -> granted | declined (pending again is
+    a no-op); granted -> declined, and any other decision on a granted lead keeps the first
+    evidence; declined -> declined is a no-op and anything else raises ConsentDeclined.
+    A screen grant without an existing notice and a decision time is stored as pending with
+    `consent_evidence_incomplete`; a decline is always stored, with the same warning when its
+    evidence is incomplete. Raises leads.LeadNotFound."""
+    if decision not in DECISIONS:
+        raise ValueError(f"unknown consent decision {decision!r}")
+    if method not in SCREEN_METHODS | DECLINE_METHODS:
+        raise ValueError(f"record_decision does not write method {method!r}")
+    if method in DECLINE_METHODS and decision != "declined":
+        raise ValueError(f"{method} records declines only")
+    lead = await lead_ops.lock_lead(db, lead_id)
+    notice = await db.get(ConsentNotice, notice_id) if notice_id is not None else None
+    complete = notice is not None and decided_at is not None
+    warnings: tuple[str, ...] = ()
+    if method in SCREEN_METHODS and decision in ("granted", "declined") and not complete:
+        warnings = (EVIDENCE_INCOMPLETE,)
+        if decision == "granted":
+            decision = "pending"
+    _, current = effective(lead.consent_method, lead.consent_decision)
+    if current == "declined":
+        if decision == "declined":
+            return Decision(lead, False, warnings)
+        raise ConsentDeclined(lead)
+    if (current == "granted" and decision != "declined") or (
+        current == "pending" and decision == "pending"
+    ):
+        return Decision(lead, False, warnings)
+    lead.consent_decision = decision
+    lead.consent_method = method
+    lead.consent_notice_id = notice.id if notice is not None else None
+    lead.consent_timestamp = decided_at
+    lead.consent_decided_by = actor.id
+    lead.consent_recorded_at = now()
+    lead.consent_basis = "consent" if decision == "granted" else "none"
+    await lead_ops.touch(db, lead)
+    if lead.email:
+        await mark_group_reevaluate(db, lead.event_id, lead.email.lower())
+    if decision == "declined" and actor.role in ADMINS:
+        await activity.record(
+            db,
+            actor_id=actor.id,
+            action="lead.consent_declined",
+            target_type="lead",
+            target_id=lead.id,
+            request_id=request_id,
+        )
+    return Decision(lead, True, warnings)
+
+
+async def apply_duplicate_submission(
+    db: AsyncSession,
+    *,
+    actor: CurrentUser,
+    request_id: str,
+    primary_id: uuid.UUID,
+    decision: str | None,
+    notice_id: uuid.UUID | None = None,
+    decided_at: datetime | None = None,
+) -> Decision | None:
+    """A capture that business dedup folded into an existing primary (spec CON-4 Duplicates):
+    its decline lands on the primary as `duplicate_capture_declined` by the submitter; a grant
+    or pending never upgrades the primary. Returns None when nothing was recorded."""
+    if decision != "declined":
+        return None
+    return await record_decision(
+        db,
+        actor=actor,
+        request_id=request_id,
+        lead_id=primary_id,
+        decision="declined",
+        method="duplicate_capture_declined",
+        notice_id=notice_id,
+        decided_at=decided_at,
+    )
+
+
+async def mark_group_reevaluate(
+    db: AsyncSession, event_id: uuid.UUID, email_lower: str
+) -> None:
+    """Ask downstream processing to re-check every lead in one same-event email group.
+
+    A no-op until migration 0020 adds the Marketo sync rows; it will then set
+    `marketo_sync.reevaluate_at = now()` for the group. The call sites exist now (decisions here,
+    email corrections in `leads.correct`) so that change only fills in this body."""
+    return None
+
+
+# --- processing holds (CON-6) --------------------------------------------------------------- #
+
+
+def _uuid_array(ids: Iterable[uuid.UUID]):
+    return literal(list(ids), type_=ARRAY(UUID(as_uuid=True)))
+
+
+def _hold(lead: Lead, mode: str | None, declined_ids: set[uuid.UUID]) -> str | None:
+    _, decision = effective(lead.consent_method, lead.consent_decision)
+    # The grouped query can be newer than the loaded row: a decline it sees always wins.
+    if decision == "declined" or lead.id in declined_ids:
+        return "consent_declined"
+    if declined_ids - {lead.id}:
+        return "consent_declined_group"
+    if decision == "pending":
+        return "consent_pending"
+    if decision == "granted":
+        return None
+    if mode == "attendee_opt_in":
+        return "consent_not_asked"
+    # not_asked on an event-default event keeps the rule from before attendee consent.
+    return None if lead.consent_basis in ("consent", "legitimate_interest") else "consent"
+
+
+async def processing_holds(db: AsyncSession, leads: Sequence[Lead]) -> dict[uuid.UUID, str | None]:
+    """{lead id: hold or None} for a batch, from one grouped query: each event's current mode
+    plus the declined leads of every same-event email group in the batch. A declined lead
+    anywhere in the group (primary or duplicate) holds the others."""
+    if not leads:
+        return {}
+    event_ids = {lead.event_id for lead in leads}
+    emails = sorted({lead.email.lower() for lead in leads if lead.email})
+    email_lower = func.lower(Lead.email)
+    declined = (
+        select(
+            Lead.event_id.label("event_id"),
+            email_lower.label("email"),
+            array_agg(Lead.id).label("ids"),
+        )
+        .where(
+            Lead.consent_decision == "declined",
+            Lead.event_id == any_(_uuid_array(event_ids)),
+            email_lower == any_(literal(emails, type_=ARRAY(Lead.email.type))),
+        )
+        .group_by(Lead.event_id, email_lower)
+        .subquery()
+    )
+    rows = await db.execute(
+        select(Event.id, Event.consent_mode, declined.c.email, declined.c.ids)
+        .select_from(Event)
+        .outerjoin(declined, declined.c.event_id == Event.id)
+        .where(Event.id == any_(_uuid_array(event_ids)))
+    )
+    modes: dict[uuid.UUID, str] = {}
+    groups: dict[tuple[uuid.UUID, str], set[uuid.UUID]] = {}
+    for event_id, mode, email, ids in rows.all():
+        modes[event_id] = mode
+        if email is not None:
+            groups[(event_id, email)] = set(ids)
+    return {
+        lead.id: _hold(
+            lead,
+            modes.get(lead.event_id),
+            groups.get((lead.event_id, lead.email.lower()), set()) if lead.email else set(),
+        )
+        for lead in leads
+    }
+
+
+async def processing_hold(db: AsyncSession, lead: Lead) -> str | None:
+    return (await processing_holds(db, [lead]))[lead.id]
