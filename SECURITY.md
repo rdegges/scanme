@@ -44,8 +44,8 @@ immediate remote wipe; removal takes effect when the app receives the server's r
   sets their program status. Held leads (no
   consent, declined, under review, and the other hold reasons) are not sent. Check reads only
   the program and its status. scanme never deletes or unsubscribes anyone in Marketo, so a late
-  decline holds the lead and cannot recall what Marketo already received. The worker that sends
-  leads ships separately, and the live client has not yet been run against a real instance.
+  decline holds the lead and cannot recall what Marketo already received. The live client has
+  not yet been run against a real instance.
   `MARKETO_PROVIDER=stub` sends nothing and says so on every Marketo page.
 - scanme keeps a Marketo binding per pushed email (`marketo_person`: the Marketo id and the
   email last sent) and one sync row per lead with outcomes, codes, and fixed error messages,
