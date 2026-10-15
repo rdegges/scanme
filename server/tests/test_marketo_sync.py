@@ -372,9 +372,13 @@ async def test_a_connection_change_holds_old_rows(marketo_on, monkeypatch):
     await _synced(lead_id)
     monkeypatch.setattr(settings, "marketo_base_url", "https://new-mkto.example")
     new_fp = connection_fingerprint(settings)
-    # The admin re-checks the event against the new connection; adoption is not run yet.
+    # The registry notices the new connection and disables the event (MKT-5).
+    async with SessionLocal() as db, db.begin():
+        await marketo_sync.register_connection(db)
+    # The admin re-checks and re-enables the event; adoption is not run yet.
     await _sql(
-        "UPDATE event SET marketo_check_digest = :digest WHERE id = :id",
+        "UPDATE event SET marketo_enabled = true, marketo_checked_at = now(), "
+        "marketo_check_digest = :digest WHERE id = :id",
         id=event_id, digest=marketo_sync.check_digest(new_fp, PROGRAM, STATUS),
     )
     await sweep_marketo_eligibility({})

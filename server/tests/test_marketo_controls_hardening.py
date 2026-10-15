@@ -362,7 +362,9 @@ async def test_a_dry_run_releases_a_row_whose_connection_changed(marketo_on, mon
     monkeypatch.setattr(settings, "marketo_base_url", "https://new-mkto.example")
     outcome = await _dry(claim)
     assert not outcome.recorded
-    assert (outcome.state, outcome.hold_reason) == ("held", "connection_changed")
+    # MKT-5 ruling: registering the new connection disables the event, and the event gate
+    # comes first. test_marketo_claim covers the connection_changed release.
+    assert (outcome.state, outcome.hold_reason) == ("held", "disabled")
     assert (await _row(lead_id)).sent_payload_digest is None
 
 
