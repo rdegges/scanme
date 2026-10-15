@@ -188,6 +188,7 @@ def _next(
     kind: str | None,
     *,
     lead_changed: bool,
+    changed_since_attempt: bool,
     reevaluate: bool,
 ) -> tuple[str, str | None]:
     if hold is not None:
@@ -195,11 +196,13 @@ def _next(
     if row.state == "held" and row.hold_reason in WORKER_HOLDS and not (lead_changed or reevaluate):
         return "held", row.hold_reason  # only a new lookup can lift it
     # A failure survives a hold that comes and goes (an event switched off and on): only an
-    # admin Retry, or a changed lead, sends it again. The outcome columns remember it.
+    # admin Retry, or a lead changed since the failed attempt, sends it again. The outcome
+    # columns remember the failure and `claim_at` dates the attempt; the sweep writes neither,
+    # so an edit made during the hold still counts.
     failed = row.state == "failed" or (
         row.state == "held" and "failed" in (row.upsert_outcome, row.membership_outcome)
     )
-    if failed and not lead_changed:
+    if failed and not changed_since_attempt:
         return "failed", None
     if kind is None:
         return ("dry_run" if row.sent_mode == "dry_run" else "synced"), None  # (d) restored
@@ -429,7 +432,12 @@ async def sweep_marketo_eligibility(
             row.snapshot_lead_updated_at
         )
         state, reason = _next(
-            row, hold, kind, lead_changed=changed, reevaluate=row.reevaluate_at is not None
+            row,
+            hold,
+            kind,
+            lead_changed=changed,
+            changed_since_attempt=row.claim_at is None or lead.updated_at > row.claim_at,
+            reevaluate=row.reevaluate_at is not None,
         )
         if (state, reason) != (row.state, row.hold_reason):
             if state == "queued":

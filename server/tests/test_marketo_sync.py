@@ -587,7 +587,7 @@ async def test_a_failed_row_with_attempts_left_requeues_only_when_the_lead_chang
     await sweep_marketo_eligibility({})
     await _sql(
         "UPDATE marketo_sync s SET state = 'failed', attempts = 1, upsert_outcome = 'failed', "
-        "upsert_code = 1006, snapshot_lead_updated_at = l.updated_at, "
+        "upsert_code = 1006, snapshot_lead_updated_at = l.updated_at, claim_at = l.updated_at, "
         "last_error = 'Marketo 1006: field not found' "
         "FROM lead l WHERE l.id = s.lead_id AND s.lead_id = :id", id=lead_id,
     )
@@ -603,7 +603,14 @@ async def test_a_failed_row_with_attempts_left_requeues_only_when_the_lead_chang
     await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
     await sweep_marketo_eligibility({})
     assert await _state(lead_id) == ("failed", None)
+    # A correction made while the event is off still counts once the event is back on: the
+    # evidence is the lead's version against the failed claim, not the sweep's last look.
+    await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
     await _edit(lead_id, company="Fixed Co")
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("held", "disabled")
+    await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
     await sweep_marketo_eligibility({})
     assert await _state(lead_id) == ("queued", None)
 
