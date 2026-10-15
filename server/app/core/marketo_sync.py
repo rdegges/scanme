@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import random
 import uuid
 from collections.abc import Mapping, Sequence
@@ -76,6 +77,8 @@ from app.models import (
     MarketoPerson,
     MarketoSync,
 )
+
+logger = logging.getLogger(__name__)
 
 STATES = MARKETO_SYNC_STATES
 HOLD_REASONS = (
@@ -1370,6 +1373,7 @@ class _Push:
     lease: uuid.UUID | None = None
     moves: bool = False  # the push moves the person to the lead's new email
     agreed: bool = True  # every other lead bound to the person carries this email
+    sent: bool = False  # Marketo took this run's upsert for it
 
 
 @dataclass(frozen=True)
@@ -1606,6 +1610,25 @@ class _Run:
                 await _release_leases(db, pending)
             self._drop(pending)
             raise
+        except Exception:
+            # Not Marketo's answer, not the budget: a fault of this run. Every row not yet
+            # sent goes back with its attempt refunded; a row already upserted stays claimed,
+            # and the stale reclaim resumes it at membership.
+            await self._give_back_quietly([x for x in self.open.values() if not x.sent])
+            raise
+
+    async def _give_back_quietly(self, pushes) -> None:
+        try:
+            async with self.sessions() as db, db.begin():
+                for push in sorted(pushes, key=lambda p: p.claim.lead_id):
+                    await release_claim(db, push.claim)
+                await _release_leases(db, pushes)
+            self._drop(pushes)
+        except Exception as exc:  # noqa: BLE001 — the run's own error is the one to raise
+            # The class only: a database error's text can carry a lead's values.
+            logger.error(
+                "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
+            )
 
     async def _check(
         self, db: AsyncSession, pushes, *, same_payload: bool
@@ -2385,7 +2408,7 @@ async def _checkpoint_upsert(sync: _Run, db: AsyncSession, push: _Push, result) 
         )
         await _release_lease(db, push)
         return False
-    push.marketo_lead_id, push.person_key = result.lead_id, push.key
+    push.marketo_lead_id, push.person_key, push.sent = result.lead_id, push.key, True
     if push.moves:
         sync.moved.add(push.person_id)
     hold = _lead_hold(row, lead, event, sync.connection, await _lead_facts(db, [lead]))
@@ -2451,7 +2474,8 @@ async def sync_marketo_leads(
     for claim in claims:
         batches.setdefault(claim.event_id, []).append(claim)
     stop: _Stop | None = None
-    for batch in batches.values():
+    pending = list(batches.values())
+    for index, batch in enumerate(pending):
         if stop is not None:
             await run.give_back(batch, stop.error)
             continue
@@ -2459,6 +2483,16 @@ async def sync_marketo_leads(
             await run.event(batch)
         except _Stop as exc:
             stop = exc
+        except Exception:
+            # The events this run will not reach get their rows back, attempt refunded.
+            rest = [claim for later in pending[index + 1 :] for claim in later]
+            try:
+                await run.give_back(rest, None)
+            except Exception as exc:  # noqa: BLE001 — the run's own error is the one to raise
+                logger.error(
+                    "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
+                )
+            raise
     return SyncRun(claimed=len(claims), synced=run.synced, calls=run.spent())
 
 

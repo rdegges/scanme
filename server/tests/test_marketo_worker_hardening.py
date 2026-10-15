@@ -416,12 +416,6 @@ async def test_three_concurrent_runs_converge_to_one_person_per_email(stub):
 # --- proposed contract ----------------------------------------------------------------------- #
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="PROPOSED CONTRACT: an unexpected exception in one event's batch leaves the rows "
-    "of events the run never reached claimed ('running', attempt spent) for the 30-minute "
-    "stale-claim window; they were never sent, so they could go back like a throttle's.",
-)
 async def test_proposed_contract_rows_of_unreached_events_go_back_after_an_unexpected_error(
     stub,
 ):
