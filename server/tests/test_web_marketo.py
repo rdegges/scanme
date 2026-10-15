@@ -556,6 +556,32 @@ async def test_counts_holds_and_the_per_lead_table(browser, marketo_on, stub):
     assert (await browser.get(f"/admin/events/{event_id}/marketo?state=bogus")).status_code == 422
 
 
+async def test_a_binding_the_lookup_could_not_confirm_shows_both_causes(browser, marketo_on):
+    """The worker's step-4 hold reuses `marketo_ambiguous`: its copy names both causes."""
+    from tests.test_marketo_worker import _run
+
+    owner, event_id = await _signed_in(browser, marketo_on)
+    lead_id = await _lead(event_id, owner, email="moved.in.marketo@example.com")
+    await sweep_marketo_eligibility({})
+    client = StubMarketoClient()
+    await _run(client)
+    client.people[1]["email"] = "changed.there@example.com"  # edited in Marketo
+    await _sql(
+        "UPDATE lead SET company = 'Edited Co', updated_at = updated_at + interval '1 second' "
+        "WHERE id = :id", id=lead_id,
+    )
+    await sweep_marketo_eligibility({})
+    await _run(client)
+    assert await _state(lead_id) == ("held", "marketo_ambiguous")
+    page = await browser.get(f"/admin/events/{event_id}/marketo")
+    assert page.status_code == 200
+    assert "Marketo could not confirm one person for this email" in page.text
+    assert (
+        "Either more than one Marketo person has this email, or the bound person’s email "
+        "changed in Marketo. Fix it in Marketo; scanme looks again when the lead changes."
+    ) in page.text
+
+
 async def test_retry_resets_attempts_one_lead_or_every_failed_lead(browser, marketo_on, stub):
     owner, event_id = await _signed_in(browser, marketo_on)
     ids = await _three_leads(owner, event_id)

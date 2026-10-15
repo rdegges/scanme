@@ -1974,7 +1974,7 @@ _HOLD_LABELS = {
     "review": "Needs review",
     "extraction_pending": "Extraction not finished",
     "marketo_suppressed": "Unsubscribed or suspended in Marketo",
-    "marketo_ambiguous": "More than one Marketo person has this email",
+    "marketo_ambiguous": "Marketo could not confirm one person for this email",
     "marketo_person_collision": "Email belongs to another Marketo person",
     "marketo_email_conflict": "One Marketo person, different emails",
 }
@@ -1982,7 +1982,10 @@ _HOLD_LABELS = {
 _HOLD_HELP = {
     "connection_changed": "Run Check to move this lead to the current Marketo connection.",
     "marketo_suppressed": "scanme does not add this person to the program.",
-    "marketo_ambiguous": "Merge the people in Marketo; scanme looks again when the lead changes.",
+    "marketo_ambiguous": (
+        "Either more than one Marketo person has this email, or the bound person’s email "
+        "changed in Marketo. Fix it in Marketo; scanme looks again when the lead changes."
+    ),
     "marketo_person_collision": (
         "Another Marketo person already has this lead’s email, so scanme will not update the "
         "bound person with it. Correct this lead’s email to continue."
