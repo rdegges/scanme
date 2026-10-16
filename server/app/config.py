@@ -175,7 +175,8 @@ class Settings(BaseSettings):
     @field_validator("marketo_provider")
     @classmethod
     def _known_marketo_provider(cls, v: str) -> str:
-        v = v.strip().lower()
+        # Empty is disabled: a blueprint or compose file passes an unset variable through as "".
+        v = v.strip().lower() or "disabled"
         if v not in MARKETO_PROVIDERS:
             raise ValueError(
                 f"MARKETO_PROVIDER must be one of {sorted(MARKETO_PROVIDERS)}, got {v!r}"
@@ -187,6 +188,12 @@ class Settings(BaseSettings):
     def _positive_marketo_bound(cls, v: int, info) -> int:
         if v < 1:
             raise ValueError(f"{info.field_name.upper()} must be at least 1")
+        # The worker sends only while its lease outlives one 30 s call after the last check
+        # (MKT-1), so a lease of two calls leaves the check real time.
+        if info.field_name == "marketo_lease_seconds" and v < 60:
+            raise ValueError(
+                "MARKETO_LEASE_SECONDS must be at least 60 (two 30-second Marketo calls)"
+            )
         return v
 
     @property

@@ -67,9 +67,20 @@ def test_negative_bounds_are_rejected(field, value):
         Settings(_env_file=None, **{field: value})
 
 
-@pytest.mark.parametrize("field", ["marketo_max_tries", "marketo_lease_seconds"])
-def test_a_bound_of_one_is_allowed(field):
-    assert getattr(Settings(_env_file=None, **{field: 1}), field) == 1
+def test_a_bound_of_one_is_allowed():
+    assert Settings(_env_file=None, marketo_max_tries=1).marketo_max_tries == 1
+
+
+def test_a_lease_must_leave_time_for_the_check_and_the_call():
+    """The worker sends only while its lease outlives the call (30 s) after the last check, so
+    the lease must be at least two calls long; a shorter one could send every row back
+    forever without a word."""
+    from app.core.marketo_sync import CALL_TIMEOUT_SECONDS
+
+    assert 2 * CALL_TIMEOUT_SECONDS == 60
+    with pytest.raises(ValueError, match="MARKETO_LEASE_SECONDS must be at least 60"):
+        Settings(_env_file=None, marketo_lease_seconds=59)
+    assert Settings(_env_file=None, marketo_lease_seconds=60).marketo_lease_seconds == 60
 
 
 # --- fingerprints ---------------------------------------------------------------------------- #

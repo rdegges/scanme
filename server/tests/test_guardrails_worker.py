@@ -37,6 +37,14 @@ RENDER_WORKER_ENV = {
     "S3_BUCKET": "scanme-uploads",
     "S3_ACCESS_KEY_ID": "placeholder",
     "S3_SECRET_ACCESS_KEY": "placeholder",
+    "MARKETO_PROVIDER": "disabled",
+    "MARKETO_BASE_URL": "",
+    "MARKETO_CLIENT_ID": "",
+    "MARKETO_CLIENT_SECRET": "",
+    "MARKETO_FIELD_CONFERENCE_NOTES": "",
+    "MARKETO_FIELD_LIST_UPLOAD_OPT_IN": "",
+    "MARKETO_MAX_TRIES": "5",
+    "MARKETO_LEASE_SECONDS": "120",
 }
 
 _START_WORKER = """
@@ -93,6 +101,14 @@ def test_the_worker_starts_under_the_render_worker_env(tmp_path):
     assert "worker started; marketo client: None" in result.stdout
 
 
+def test_the_worker_starts_with_an_empty_marketo_provider(tmp_path):
+    """An empty value is disabled. The database in this env is unreachable, so the start also
+    proves that a disabled worker does not touch it (no connection registry write)."""
+    result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER="")
+    assert result.returncode == 0, result.stderr
+    assert "worker started; marketo client: None" in result.stdout
+
+
 def test_the_api_check_would_refuse_the_same_env(tmp_path):
     """The control for the test above: the env really lacks what the API needs, so a worker
     that ran the API's checks would crash-loop on Render."""
@@ -115,10 +131,35 @@ def test_the_worker_refuses_marketo_stub_and_live_without_credentials_on_render(
 
 
 def test_the_worker_starts_live_with_credentials_on_render(tmp_path):
-    """Startup builds the live client and sends nothing: the token is fetched on first use."""
-    result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER="live", **LIVE_CREDENTIALS)
+    """Startup builds the live client and sends nothing: the token is fetched on first use.
+    It records the connection (spec MKT-3), so this start gets the suite's database."""
+    result = _run(
+        _START_WORKER,
+        tmp_path,
+        MARKETO_PROVIDER="live",
+        DATABASE_URL=os.environ["DATABASE_URL"],
+        **LIVE_CREDENTIALS,
+    )
     assert result.returncode == 0, result.stderr
     assert "worker started; marketo client: <app.core.marketo.LiveMarketoClient" in result.stdout
+    count = subprocess.run(
+        [sys.executable, "-c", _COUNT_CONNECTIONS], env=os.environ, capture_output=True,
+        text=True, timeout=60,
+    )
+    assert count.stdout.strip() == "1", count.stderr
+
+
+_COUNT_CONNECTIONS = """
+import asyncio
+from sqlalchemy import text
+from app.database import SessionLocal
+
+async def main():
+    async with SessionLocal() as db:
+        print((await db.execute(text("SELECT count(*) FROM marketo_connection"))).scalar_one())
+
+asyncio.run(main())
+"""
 
 
 def test_arq_is_given_the_startup_and_shutdown_hooks():

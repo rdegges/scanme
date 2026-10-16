@@ -1,9 +1,10 @@
 """Marketo sync rows, the connection registry, the eligibility sweep, the admin controls, the
-claim, and the dry run (spec MKT-2–MKT-5).
+claim, the dry run, and the sync worker (spec MKT-1–MKT-5).
 
-Only `check_event` reaches Marketo, through the client it is given, and it holds no database
-transaction while it waits. The sweep decides, from scanme's own data, which primary leads of
-an enabled event may be pushed (`queued`) and which wait with a reason (`held`). The claim
+Only `check_event` and the sync worker (`sync_marketo_leads`) reach Marketo, through the client
+they are given, and neither holds a database transaction while it waits. The sweep decides,
+from scanme's own data, which primary leads of an enabled event may be pushed (`queued`) and
+which wait with a reason (`held`). The claim
 hands queued rows to a worker under a token, and every later write names that token, so a
 worker whose claim was taken over writes nothing. The dry run records what a push would have
 been, never its values. With `MARKETO_PROVIDER=disabled` the registry and the sweep write
@@ -21,12 +22,15 @@ person bindings it maintains) stay until the lead or its group changes: `WORKER_
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
+import random
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import (
@@ -41,9 +45,11 @@ from sqlalchemy import (
     not_,
     or_,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -51,7 +57,13 @@ from app.core import activity, consent, export
 from app.core import events as event_ops
 from app.core.extraction import valid_email
 from app.core.lead_views import custom_values_by_lead
-from app.core.marketo import MarketoClient, connection_fingerprint
+from app.core.marketo import (
+    MAX_BATCH_RECORDS,
+    MarketoClient,
+    MarketoError,
+    chunk_records,
+    connection_fingerprint,
+)
 from app.core.security import now
 from app.database import SessionLocal
 from app.deps import CurrentUser
@@ -65,6 +77,8 @@ from app.models import (
     MarketoPerson,
     MarketoSync,
 )
+
+logger = logging.getLogger(__name__)
 
 STATES = MARKETO_SYNC_STATES
 HOLD_REASONS = (
@@ -1017,7 +1031,10 @@ async def claim_rows(
     bound (the durable retry budget, never ARQ's). A claim takes a new token, stamps
     `claim_at`/`started_at`, spends an attempt, and snapshots the lead version and payload
     digest under the lead's share lock. A stale claim with no attempts left fails instead.
-    Never waits on a lock."""
+    Never waits on a lock.
+
+    Invariant: the claim never writes `next_attempt_at`. The row keeps the due time it had
+    before the claim, so a refund can be an exact undo, and the run orders its events by it."""
     s = MarketoSync
     spent = list(
         (
@@ -1041,6 +1058,10 @@ async def claim_rows(
                 state="failed", claim_token=None, last_error=STALE_CLAIM_ERROR, updated_at=now()
             )
         )
+    # The candidates are locked as they are picked, skipping rows that another claimer holds,
+    # so a concurrent claimer takes the next due rows instead of none. This takes sync rows
+    # before leads, the reverse of the total order, but every lock here is SKIP LOCKED: the
+    # claim never waits, so it cannot be part of a deadlock.
     ids = list(
         (
             await db.execute(
@@ -1048,6 +1069,7 @@ async def claim_rows(
                 .where(_claimable(stale_after))
                 .order_by(s.next_attempt_at, s.lead_id)
                 .limit(limit)
+                .with_for_update(skip_locked=True)
             )
         ).scalars()
     )
@@ -1134,11 +1156,23 @@ async def claim_rows(
     )
 
 
-async def release_claim(db: AsyncSession, claim: Claim, *, hold_reason: str | None = None) -> bool:
+async def release_claim(
+    db: AsyncSession,
+    claim: Claim,
+    *,
+    hold_reason: str | None = None,
+    not_before: Any = None,
+    error: str | None = None,
+    looked_up: bool = False,
+) -> bool:
     """Give a claimed row back before anything was disclosed: held with the reason a
     re-validation found, or queued again. The claim does not count as an attempt, because
     Marketo saw nothing: the attempt is refunded and `claim_at` cleared, so an earlier
-    failure cannot come back through a hold. False when the claim was taken over: then
+    failure cannot come back through a hold. A refund is an exact undo: the row keeps the due
+    time it had before the claim (the claim never writes it), unless `not_before` sets a
+    throttle's backoff or a lease's wait. `error` is a fixed
+    message for `last_error`; `looked_up` dates a hold that a Marketo lookup decided
+    (`last_attempt_at` is a suppression's as-of). False when the claim was taken over: then
     nothing is written."""
     if hold_reason is not None and hold_reason not in HOLD_REASONS:
         raise ValueError(f"unknown hold reason {hold_reason!r}")
@@ -1151,8 +1185,12 @@ async def release_claim(db: AsyncSession, claim: Claim, *, hold_reason: str | No
         "attempts": func.greatest(s.attempts - 1, 0),
         "updated_at": func.now(),
     }
-    if hold_reason is None:
-        values["next_attempt_at"] = func.now()
+    if hold_reason is None and not_before is not None:
+        values["next_attempt_at"] = not_before  # a throttle's backoff, or a lease's wait
+    if error is not None:
+        values["last_error"] = error
+    if looked_up:
+        values["last_attempt_at"] = func.now()
     released = await db.execute(
         update(s).where(_fenced(claim)).values(**values).returning(s.lead_id)
     )
@@ -1288,6 +1326,1303 @@ async def run_dry(db: AsyncSession, claim: Claim, connection: Connection) -> Dry
     if recorded.first() is None:
         return lost
     return DryRunOutcome(recorded=True, state="dry_run", hold_reason=None, preview=preview)
+
+
+# --- the sync worker (MKT-1, MKT-3, MKT-4) -------------------------------------------------- #
+
+# One run makes at most 40 Marketo calls, each bounded by 30 s (MKT-1). The cron's timeout and
+# the stale-claim age are both longer than 40 x 30 s, so a run that is still alive keeps its
+# claims.
+MAX_CALLS_PER_RUN = 40
+CALL_TIMEOUT_SECONDS = 30
+# A row that waits on another worker's creation lease looks again this soon, or when the lease
+# runs out, whichever comes first (MKT-3).
+LEASE_RECHECK = timedelta(seconds=15)
+CHANGED_DURING_SEND = "changed_during_send"
+RECORD_TOO_LARGE = "record_too_large: over the Marketo request size limit"
+EMAIL_NOT_LOOKUP_SAFE = "email_not_lookup_safe: an email with a comma cannot be looked up"
+# A fault of the run itself (a bug, a lost connection). Fixed text: an exception's message can
+# carry a lead's values, so it is never stored.
+UNEXPECTED_ERROR = "unexpected_error"
+# Marketo's own limits: they say nothing about the row, so they cost it no attempt.
+_THROTTLES = frozenset({"rate_limit", "concurrency", "quota"})
+
+
+def backoff(error: MarketoError, attempts: int) -> timedelta:
+    """How long a row waits after `error`: past Marketo's window for its throttles (606: 100
+    calls in 20 s; 615: 10 concurrent requests; 607: the daily quota), and exponential in the
+    attempts for a transient failure. Jittered, so a backlog does not come back in step. The
+    wait is a `next_attempt_at`; the worker never sleeps."""
+    base, spread = {"606": (20, 10), "615": (5, 10), "607": (3600, 600)}.get(
+        error.code, (min(30 * 2 ** max(attempts - 1, 0), 900), 15)
+    )
+    return timedelta(seconds=base + random.uniform(0, spread))
+
+
+@dataclass(frozen=True)
+class SyncRun:
+    claimed: int
+    synced: int
+    calls: int
+
+
+@dataclass
+class _Push:
+    """One claimed row on its way through a run."""
+
+    claim: Claim
+    kind: Literal["full", "membership"]
+    email: str  # as stored on the lead; the payload sends it
+    key: str  # Postgres lower(email)
+    payload: dict[str, str]
+    person_id: uuid.UUID | None = None
+    person_key: str | None = None  # the person's email_lower
+    marketo_lead_id: int | None = None  # set: update by id; None: create or update by email
+    lease: uuid.UUID | None = None
+    moves: bool = False  # the push moves the person to the lead's new email
+    agreed: bool = True  # every other lead bound to the person carries this email
+    sent: bool = False  # this run's upsert checkpoint for it committed
+
+
+@dataclass(frozen=True)
+class _Checked:
+    row: MarketoSync
+    lead: Lead
+    event: Event
+    payload: dict[str, str]
+
+
+class _Stop(Exception):
+    """End the run: Marketo throttled it (`error`), or the call budget is spent (None)."""
+
+    def __init__(self, error: MarketoError | None = None):
+        super().__init__()
+        self.error = error
+
+
+def _code(code: str | None) -> int | None:
+    return int(code) if code is not None and code.isdigit() else None
+
+
+def _too_large(record: Mapping[str, object]) -> bool:
+    try:
+        chunk_records([record])
+    except ValueError:
+        return True
+    return False
+
+
+async def _folded(db: AsyncSession, values) -> dict[str, str]:
+    """{value: Postgres lower(value)}: emails are grouped by one engine on both sides."""
+    values = sorted(set(values))
+    if not values:
+        return {}
+    rows = await db.execute(
+        text("SELECT v, lower(v) FROM unnest(CAST(:values AS text[])) AS t(v)"),
+        {"values": values},
+    )
+    return dict(rows.all())
+
+
+async def _finish(db: AsyncSession, claim: Claim, **values) -> bool:
+    """A fenced write that ends the claim; nothing is written when it was taken over."""
+    values.setdefault("claim_token", None)
+    values.setdefault("updated_at", func.now())
+    done = await db.execute(
+        update(MarketoSync).where(_fenced(claim)).values(**values).returning(MarketoSync.lead_id)
+    )
+    return done.first() is not None
+
+
+def _requeued(delay: timedelta, error: str | None) -> dict[str, Any]:
+    """Queued again after a disclosure: the attempt counts, so the attempts bound ends it."""
+    s = MarketoSync
+    return {
+        "state": case((s.attempts >= settings.marketo_max_tries, "failed"), else_="queued"),
+        "next_attempt_at": func.now() + delay,
+        "last_error": error,
+        "last_attempt_at": func.now(),
+    }
+
+
+async def _release_lease(db: AsyncSession, push: _Push) -> None:
+    """Give the lease back. A person that Marketo never bound and no row points at
+    is deleted: its email was never pushed (MKT-3 enumerates pushed emails only)."""
+    if push.lease is None:
+        return
+    p = MarketoPerson
+    await db.execute(
+        update(p)
+        .where(p.id == push.person_id, p.lease_token == push.lease)
+        .values(lease_token=None, lease_expires_at=None)
+    )
+    await db.execute(
+        delete(p).where(
+            p.id == push.person_id,
+            p.marketo_lead_id.is_(None),
+            p.lease_token.is_(None),
+            ~exists().where(MarketoSync.person_id == push.person_id),
+        )
+    )
+    push.lease = None
+
+
+async def _release_leases(db: AsyncSession, pushes) -> None:
+    """After the sync row writes: persons come last in the lock order, in id order."""
+    for push in sorted((p for p in pushes if p.lease), key=lambda p: p.person_id):
+        await _release_lease(db, push)
+
+
+# A lookup sends at most two emails per row (the lead's and its person's), 300 per request.
+_LOOKUP_ROWS = MAX_BATCH_RECORDS // 2
+
+
+def _lookup_request(pushes, event):
+    return (
+        sorted(
+            {x.email for x in pushes}
+            | {x.person_key for x in pushes if x.marketo_lead_id is not None and x.person_key}
+        ),
+    )
+
+
+def _upsert_request(pushes, event):
+    return (
+        [
+            dict(x.payload) if x.marketo_lead_id is None
+            else {**x.payload, "id": x.marketo_lead_id}
+            for x in pushes
+        ],
+    )
+
+
+def _membership_request(pushes, event):
+    return (
+        event.marketo_program_id,
+        event.marketo_member_status,
+        [x.marketo_lead_id for x in pushes],
+    )
+
+
+class _Run:
+    """One worker run over the claimed rows, event by event (MKT-4 steps 1-4). No transaction
+    is open while Marketo answers. Every row write is fenced by the claim token and every
+    person checkpoint by the lease token or the binding, so a worker that lost either one
+    writes nothing for it."""
+
+    def __init__(self, client: MarketoClient, connection: Connection, sessions):
+        self.client, self.connection, self.sessions = client, connection, sessions
+        self.start = len(client.calls)
+        self.synced = 0
+        self.open: dict[uuid.UUID, _Push] = {}
+        self.moved: set[uuid.UUID] = set()  # persons whose email this run moved
+
+    def spent(self) -> int:
+        return len(self.client.calls) - self.start
+
+    async def _send(self, operation: str, pushes, request, *, same_payload: bool):
+        """The only way a run reaches Marketo. MKT-4 re-validates before every call, so this
+        renews the leases of the rows the call carries (never waiting), then re-validates
+        them last, and then builds the request (`request(rows, event)`) from the rows still
+        eligible. Nothing waits between that check and the call. Returns the rows sent, and the
+        result or the MarketoError. Sends nothing when no row is left."""
+        pushes = await self._renew(pushes)
+        if not pushes:
+            return [], None, None
+        async with self.sessions() as db, db.begin():
+            checked = await self._check(db, pushes, same_payload=same_payload)
+            # The check can wait on a lock past a lease. A plain read (it cannot wait) makes
+            # sure each lease is still this run's; a row whose lease is gone goes back.
+            leased = [x for x in pushes if x.claim.lead_id in checked and x.lease]
+            held = set(
+                (
+                    await db.execute(
+                        select(MarketoPerson.lease_token).where(
+                            MarketoPerson.id == any_(_uuid_array(x.person_id for x in leased)),
+                            MarketoPerson.lease_token
+                            == any_(_uuid_array(x.lease for x in leased)),
+                            # The clock now, not the transaction's start; and the lease
+                            # must outlive the call it covers.
+                            MarketoPerson.lease_expires_at
+                            > func.clock_timestamp() + timedelta(seconds=CALL_TIMEOUT_SECONDS),
+                        )
+                    )
+                ).scalars()
+            ) if leased else set()
+            for push in sorted(
+                (x for x in leased if x.lease not in held), key=lambda x: x.claim.lead_id
+            ):
+                await release_claim(db, push.claim)
+                push.lease = None  # not this run's any more: never released by it
+                checked.pop(push.claim.lead_id)
+                self._drop([push])
+        pushes = [x for x in pushes if x.claim.lead_id in checked]
+        if not pushes:
+            return [], None, None
+        event = checked[pushes[0].claim.lead_id].event
+        try:
+            return pushes, await self._call(operation, *request(pushes, event)), None
+        except MarketoError as error:
+            return pushes, None, error
+
+    async def _call(self, operation: str, *args):
+        if self.spent() >= MAX_CALLS_PER_RUN:
+            raise _Stop()
+        error: MarketoError | None = None
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
+                return await getattr(self.client, operation)(*args)
+        except MarketoError as exc:
+            error = exc
+        except TimeoutError:
+            pass
+        # Built and raised outside the except block, so no chain carries a client's message.
+        raise error if error is not None else MarketoError("timeout")
+
+    def _drop(self, pushes) -> None:
+        for push in pushes:
+            self.open.pop(push.claim.lead_id, None)
+
+    async def give_back(self, claims, error: MarketoError | None) -> None:
+        """Rows this run will not reach, untouched by Marketo: queued again with the attempt
+        refunded, after a throttle's backoff when there was one."""
+        async with self.sessions() as db, db.begin():
+            for claim in sorted(claims, key=lambda c: c.lead_id):
+                await release_claim(
+                    db,
+                    claim,
+                    not_before=None if error is None else func.now() + backoff(error, 0),
+                    error=None if error is None else str(error),
+                )
+
+    async def event(self, claims: list[Claim]) -> None:
+        self.open = {}
+        try:
+            pushes = await self._prepare(claims)
+            pushes = await self._resolve(pushes)
+            pushes = await self._lookup(pushes)
+            pushes = await self._upsert(pushes)
+            await self._membership(pushes)
+        except _Stop as stop:
+            pending = list(self.open.values())
+            try:
+                async with self.sessions() as db, db.begin():
+                    for push in sorted(pending, key=lambda p: p.claim.lead_id):
+                        await release_claim(
+                            db,
+                            push.claim,
+                            not_before=None
+                            if stop.error is None
+                            else func.now() + backoff(stop.error, push.claim.attempts),
+                            error=None if stop.error is None else str(stop.error),
+                        )
+                    await _release_leases(db, pending)
+            except Exception as exc:  # noqa: BLE001 — logged; the stale reclaim takes them
+                logger.error(
+                    "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
+                )
+            self._drop(pending)
+            raise
+        except Exception:
+            # Not Marketo's answer, not the budget: a fault of this run while it worked on
+            # this event. Its rows not yet sent spend the attempt and back off, so a fault
+            # that repeats ends in `failed` after MARKETO_MAX_TRIES; a row already upserted
+            # stays claimed, and the stale reclaim resumes it at membership.
+            await self._requeue_quietly([x for x in self.open.values() if not x.sent])
+            raise
+
+    async def _requeue_quietly(self, pushes) -> None:
+        try:
+            async with self.sessions() as db, db.begin():
+                for push in sorted(pushes, key=lambda p: p.claim.lead_id):
+                    delay = backoff(MarketoError("timeout"), push.claim.attempts)
+                    await _finish(db, push.claim, **_requeued(delay, UNEXPECTED_ERROR))
+                await _release_leases(db, pushes)
+            self._drop(pushes)
+        except Exception as exc:  # noqa: BLE001 — the run's own error is the one to raise
+            # The class only: a database error's text can carry a lead's values.
+            logger.error(
+                "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
+            )
+
+    async def _check(
+        self, db: AsyncSession, pushes, *, same_payload: bool
+    ) -> dict[uuid.UUID, _Checked]:
+        """Re-validate (MKT-4) under the leads' share locks and the claimed rows' locks: the
+        claim is still this run's, the event is live, in live mode, at the claimed generation,
+        and the lead is eligible, group holds included. Before a send the payload must also
+        be the one claimed, so what is sent is what the snapshot says. A row that fails is
+        given back with its reason, and leaves the run with its lease."""
+        claims = [p.claim for p in pushes]
+        ids = [c.lead_id for c in claims]
+        leads = {
+            lead.id: lead
+            for lead in (
+                await db.execute(
+                    select(Lead)
+                    .where(Lead.id == any_(_uuid_array(ids)))
+                    .order_by(Lead.id)
+                    .with_for_update(read=True)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars()
+        }
+        rows = {
+            row.lead_id: row
+            for row in (
+                await db.execute(
+                    select(MarketoSync)
+                    .where(
+                        MarketoSync.lead_id == any_(_uuid_array(ids)),
+                        MarketoSync.claim_token == any_(_uuid_array(c.token for c in claims)),
+                    )
+                    .order_by(MarketoSync.lead_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars()
+        }
+        event = (
+            await db.execute(
+                select(Event)
+                .where(Event.id == claims[0].event_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        mine = [
+            c
+            for c in claims
+            if event is not None
+            and c.lead_id in leads
+            and c.lead_id in rows
+            and rows[c.lead_id].claim_token == c.token
+        ]
+        facts = await _lead_facts(db, [leads[c.lead_id] for c in mine])
+        by_lead = {x.claim.lead_id: x for x in pushes}
+        identity = await _identity_holds(db, [by_lead[c.lead_id] for c in mine], leads)
+        ok: dict[uuid.UUID, _Checked] = {}
+        for claim in mine:
+            row, lead = rows[claim.lead_id], leads[claim.lead_id]
+            hold = _lead_hold(row, lead, event, self.connection, facts)
+            payload = marketo_payload(lead, facts.custom.get(lead.id, {}))
+            moved = identity.get(claim.lead_id)
+            if hold is not None:
+                await release_claim(db, claim, hold_reason=hold)
+            elif moved is not None:
+                # The person changed under the run (another run moved it): never send on.
+                await release_claim(db, claim, hold_reason=moved or None)
+            elif event.marketo_dry_run or event.marketo_config_generation != claim.generation:
+                await release_claim(db, claim)  # the settings changed since the claim
+            elif same_payload and payload_digest(payload) != claim.payload_digest:
+                await release_claim(db, claim)  # edited since the claim: claim it afresh
+            else:
+                ok[claim.lead_id] = _Checked(row, lead, event, payload)
+        gone = [p for p in pushes if p.claim.lead_id not in ok]
+        await _release_leases(db, gone)
+        self._drop(gone)
+        return ok
+
+    # (1) re-validate what was claimed ------------------------------------------------------- #
+
+    async def _prepare(self, claims: list[Claim]) -> list[_Push]:
+        async with self.sessions() as db:
+            dry = (
+                await db.execute(
+                    select(Event.marketo_dry_run).where(Event.id == claims[0].event_id)
+                )
+            ).scalar_one_or_none()
+        if dry:
+            for claim in claims:  # MKT-4 dry run: step (1) and the payload, no client
+                async with self.sessions() as db, db.begin():
+                    await run_dry(db, claim, self.connection)
+            return []
+        pushes = []
+        candidates = [_Push(c, "full", "", "", {}) for c in claims]
+        self.open = {p.claim.lead_id: p for p in candidates}
+        async with self.sessions() as db, db.begin():
+            checked = await self._check(db, candidates, same_payload=True)
+            keys = await _folded(db, (c.lead.email for c in checked.values()))
+            for push in candidates:
+                c = checked.get(push.claim.lead_id)
+                if c is None:
+                    continue
+                kind = run_kind(c.row, c.event, push.claim.payload_digest)
+                if kind is None:  # its facts already cover this payload, generation, and mode
+                    await _finish(
+                        db,
+                        push.claim,
+                        state="dry_run" if c.row.sent_mode == "dry_run" else "synced",
+                        attempts=0,
+                    )
+                    self._drop([push])
+                    continue
+                if "," in c.lead.email:
+                    # A lookup sends its emails comma-separated, so this one would fail the
+                    # whole batch. It fails alone, before any call, until it is corrected.
+                    await _finish(
+                        db,
+                        push.claim,
+                        state="failed",
+                        upsert_outcome="failed",  # survives a hold, like a failed lookup
+                        last_error=EMAIL_NOT_LOOKUP_SAFE,
+                        last_attempt_at=func.now(),
+                    )
+                    self._drop([push])
+                    continue
+                push.kind, push.email, push.key = kind, c.lead.email, keys[c.lead.email]
+                push.payload, push.person_id = c.payload, c.row.person_id
+                pushes.append(push)
+        return pushes
+
+    # (2) resolve persons: bindings, conflicts, collisions, leases ---------------------------- #
+
+    async def _resolve(self, pushes: list[_Push]) -> list[_Push]:
+        if not pushes:
+            return []
+        p, s = MarketoPerson, MarketoSync
+        holds: dict[uuid.UUID, str] = {}
+        waits: dict[uuid.UUID, Any] = {}
+        ready: list[_Push] = []
+        async with self.sessions() as db, db.begin():
+            bound_ids = _uuid_array(x.person_id for x in pushes if x.person_id)
+            keys = literal([x.key for x in pushes], type_=ARRAY(String))
+            persons = {
+                person.id: person
+                for person in (
+                    await db.execute(
+                        select(p)
+                        .where(
+                            or_(
+                                p.id == any_(bound_ids),
+                                and_(
+                                    p.connection_id == self.connection.id,
+                                    p.email_lower == any_(keys),
+                                ),
+                            )
+                        )
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalars()
+            }
+            owners = {
+                x.email_lower: x for x in persons.values() if x.connection_id == self.connection.id
+            }
+            bound = (
+                await db.execute(
+                    select(s.person_id, s.lead_id, func.lower(Lead.email))
+                    .join(Lead, Lead.id == s.lead_id)
+                    .where(s.person_id == any_(_uuid_array(persons)))
+                )
+            ).all()
+            taken: set[uuid.UUID] = set()
+            for push in pushes:
+                lead_id = push.claim.lead_id
+                person = persons.get(push.person_id) if push.person_id else owners.get(push.key)
+                if person is None:
+                    ready.append(push)  # a first-time write: a new person, under a lease
+                    continue
+                push.person_id, push.person_key = person.id, person.email_lower
+                push.moves = person.email_lower != push.key
+                others = {key for pid, lid, key in bound if pid == person.id and lid != lead_id}
+                push.agreed = others <= {push.key}
+                moved = person.updated_at > person.created_at
+                if push.moves and push.key in owners:
+                    holds[lead_id] = "marketo_person_collision"  # never by id onto that email
+                elif not push.agreed and (not push.moves or moved):
+                    # Two leads bound to one person carry different emails. The first
+                    # correction of a person may move it; after that nobody moves it alone.
+                    holds[lead_id] = "marketo_email_conflict"
+                elif person.id in taken:
+                    waits[lead_id] = func.now() + LEASE_RECHECK  # one push per person per run
+                else:
+                    taken.add(person.id)
+                    push.marketo_lead_id = person.marketo_lead_id
+                    ready.append(push)
+            # Leases (MKT-3). A first-time write inserts the person,
+            # then acquires. A write to a bound person takes the lease too, so two runs never
+            # write one person at once (one could send the email the other just corrected).
+            # An existing person is leased only if it is still as read above; else the row
+            # waits and decides again on its next run. A membership-only run writes no person.
+            # Existing persons first, in person id order (the order of every other person
+            # lock), so two runs that lease the same persons cannot deadlock; new ones after.
+            for push in sorted(
+                (x for x in ready if x.marketo_lead_id is None or x.kind == "full"),
+                key=lambda x: (x.person_id is None, x.person_id or uuid.UUID(int=0), x.key),
+            ):
+                if push.marketo_lead_id is None:
+                    push.kind = "full"  # no binding to resume membership on
+                as_read = []
+                if push.person_id is not None:
+                    seen = persons[push.person_id]
+                    as_read = [
+                        p.email_lower == seen.email_lower,
+                        p.marketo_lead_id.is_not_distinct_from(seen.marketo_lead_id),
+                    ]
+                if push.person_id is None:
+                    person_id = (
+                        await db.execute(
+                            insert(p)
+                            .values(
+                                id=uuid.uuid4(),
+                                connection_id=self.connection.id,
+                                email_lower=func.lower(push.email),
+                            )
+                            .on_conflict_do_nothing(index_elements=["connection_id", "email_lower"])
+                            .returning(p.id)
+                        )
+                    ).scalar_one_or_none()
+                    if person_id is None:  # a concurrent worker recorded it first
+                        person_id = (
+                            await db.execute(
+                                select(p.id).where(
+                                    p.connection_id == self.connection.id,
+                                    p.email_lower == push.key,
+                                )
+                            )
+                        ).scalar_one_or_none()
+                        as_read = [p.marketo_lead_id.is_(None)]
+                    if person_id is None:
+                        waits[push.claim.lead_id] = func.now() + LEASE_RECHECK
+                        continue
+                    push.person_id, push.person_key = person_id, push.key
+                push.lease = (
+                    await db.execute(
+                        update(p)
+                        .where(
+                            p.id == push.person_id,
+                            or_(p.lease_token.is_(None), p.lease_expires_at < func.now()),
+                            *as_read,
+                        )
+                        .values(
+                            lease_token=func.gen_random_uuid(),
+                            lease_expires_at=func.now()
+                            + timedelta(seconds=settings.marketo_lease_seconds),
+                        )
+                        .returning(p.lease_token)
+                    )
+                ).scalar_one_or_none()
+                if push.lease is None:  # another worker holds it, or it changed meanwhile
+                    expires = (
+                        await db.execute(select(p.lease_expires_at).where(p.id == push.person_id))
+                    ).scalar_one_or_none()
+                    waits[push.claim.lead_id] = func.least(
+                        func.coalesce(expires, func.now() + LEASE_RECHECK),
+                        func.now() + LEASE_RECHECK,
+                    )
+        ready = [x for x in ready if x.claim.lead_id not in waits]
+        held = [x for x in pushes if x.claim.lead_id in holds or x.claim.lead_id in waits]
+        if held:
+            async with self.sessions() as db, db.begin():
+                for push in sorted(held, key=lambda x: x.claim.lead_id):
+                    lead_id = push.claim.lead_id
+                    await release_claim(
+                        db,
+                        push.claim,
+                        hold_reason=holds.get(lead_id),
+                        not_before=waits.get(lead_id),
+                    )
+            self._drop(held)
+        return ready
+
+    async def _renew(self, pushes: list[_Push]) -> list[_Push]:
+        """Renew every lease before a call (MKT-3); a lost lease ends that row's run before
+        the call, and it queues again. It never waits: a person locked by someone else (a
+        deletion, a rebind) counts as lost for this run, so nothing can wait between the last
+        eligibility check and the call."""
+        lost = []
+        leased = sorted((x for x in pushes if x.lease), key=lambda x: x.person_id)
+        if leased:
+            async with self.sessions() as db, db.begin():
+                for push in leased:
+                    free = (
+                        select(MarketoPerson.id)
+                        .where(MarketoPerson.id == push.person_id)
+                        .with_for_update(skip_locked=True)
+                    )
+                    renewed = (
+                        await db.execute(
+                            update(MarketoPerson)
+                            .where(
+                                MarketoPerson.id.in_(free),
+                                MarketoPerson.lease_token == push.lease,
+                            )
+                            .values(
+                                lease_expires_at=func.now()
+                                + timedelta(seconds=settings.marketo_lease_seconds)
+                            )
+                            .returning(MarketoPerson.id)
+                        )
+                    ).first()
+                    if renewed is None:
+                        push.lease = None
+                        lost.append(push)
+        if lost:
+            async with self.sessions() as db, db.begin():
+                for push in sorted(lost, key=lambda x: x.claim.lead_id):
+                    await release_claim(db, push.claim)
+            self._drop(lost)
+        return [x for x in pushes if x not in lost]
+
+    async def _failed(self, pushes, error: MarketoError, *, stage: str) -> None:
+        """A failed call. A throttle ends the run (every open row goes back with the backoff);
+        a transient failure spends the attempt and backs off; anything else fails the rows,
+        with the code and its fixed message only."""
+        if error.kind in _THROTTLES:
+            raise _Stop(error)
+        failed_upsert = {"upsert_outcome": "failed", "upsert_code": _code(error.code)}
+        failed_membership = {
+            "membership_outcome": "failed",
+            "membership_code": _code(error.code),
+        }
+        async with self.sessions() as db, db.begin():
+            for push in sorted(pushes, key=lambda x: x.claim.lead_id):
+                # A failed lookup ends the row before the step it was for, and is recorded as
+                # that step's failure, so the sweep keeps it through a hold (§13 PR 8 part a):
+                # the upsert of a full run, or the membership of a resume, whose upsert stands.
+                if stage == "membership" or (stage == "lookup" and push.kind == "membership"):
+                    outcome = failed_membership
+                else:
+                    outcome = failed_upsert
+                if error.retryable:
+                    values = _requeued(backoff(error, push.claim.attempts), str(error))
+                else:
+                    values = {
+                        "state": "failed",
+                        "last_error": str(error),
+                        "last_attempt_at": func.now(),
+                        **outcome,
+                    }
+                await _finish(db, push.claim, **values)
+            await _release_leases(db, pushes)
+        self._drop(pushes)
+
+    # (2) the Marketo lookup ----------------------------------------------------------------- #
+
+    async def _lookup(self, pushes: list[_Push]) -> list[_Push]:
+        """Confirm every binding and check suppression live (MKT-2/MKT-3). The client looks up
+        by email only, so a bound row is confirmed when its Marketo id comes back for the
+        person's or the lead's email. An id that does not come back (its email was changed
+        in Marketo, the person was merged, or another instance answers behind the same
+        settings) holds the row `marketo_ambiguous`: nothing is written to Marketo and the
+        binding is kept. A lookup by id (`filterType=id`) in the client interface is the
+        follow-up that replaces this hold (AI-4105). Only a 1004 from `update_by_id` forgets
+        an id."""
+        found, sent = [], []
+        for start in range(0, len(pushes), _LOOKUP_ROWS):
+            rows, result, error = await self._send(
+                "lookup", pushes[start : start + _LOOKUP_ROWS], _lookup_request, same_payload=True
+            )
+            if error is not None:
+                await self._failed(rows, error, stage="lookup")
+                continue
+            found += result or []
+            sent += rows
+        pushes = sent
+        if not pushes:
+            return []
+        async with self.sessions() as db:
+            keys = await _folded(db, (person.email for person in found))
+        holds: dict[uuid.UUID, str] = {}
+        for push in pushes:
+            matches = [person for person in found if keys[person.email] == push.key]
+            if push.marketo_lead_id is not None:
+                # Only a result for this row's own emails confirms its id: another row's
+                # result with the same id is somebody else's person.
+                own = {push.key, push.person_key}
+                mine = [
+                    person
+                    for person in found
+                    if person.id == push.marketo_lead_id and keys[person.email] in own
+                ]
+                if not mine:
+                    holds[push.claim.lead_id] = "marketo_ambiguous"  # never a guess by id
+                elif any(m.unsubscribed or m.marketing_suspended for m in mine):
+                    holds[push.claim.lead_id] = "marketo_suppressed"
+                elif push.moves and any(m.id != push.marketo_lead_id for m in matches):
+                    holds[push.claim.lead_id] = "marketo_person_collision"
+            elif len(matches) > 1:
+                holds[push.claim.lead_id] = "marketo_ambiguous"
+            elif matches and (matches[0].unsubscribed or matches[0].marketing_suspended):
+                holds[push.claim.lead_id] = "marketo_suppressed"
+        out = [x for x in pushes if x.claim.lead_id in holds]
+        if out:
+            async with self.sessions() as db, db.begin():
+                for push in sorted(out, key=lambda x: x.claim.lead_id):
+                    await release_claim(
+                        db, push.claim, hold_reason=holds[push.claim.lead_id], looked_up=True
+                    )
+                await _release_leases(db, out)
+            self._drop(out)
+        return [x for x in pushes if x not in out]
+
+    # (3) re-validate, renew, upsert, checkpoint --------------------------------------------- #
+
+    async def _upsert(self, pushes: list[_Push]) -> list[_Push]:
+        full = [x for x in pushes if x.kind == "full"]
+        resumed = [x for x in pushes if x.kind == "membership"]
+        upserted: list[_Push] = []
+        for operation, group in (
+            ("upsert_by_email", [x for x in full if x.marketo_lead_id is None]),
+            ("update_by_id", [x for x in full if x.marketo_lead_id is not None]),
+        ):
+            records = [
+                dict(x.payload) if x.marketo_lead_id is None
+                else {**x.payload, "id": x.marketo_lead_id}
+                for x in group
+            ]
+            big = [x for x, r in zip(group, records, strict=True) if _too_large(r)]
+            if big:
+                async with self.sessions() as db, db.begin():
+                    for push in sorted(big, key=lambda x: x.claim.lead_id):
+                        await _finish(
+                            db,
+                            push.claim,
+                            state="failed",
+                            upsert_outcome="failed",
+                            last_error=RECORD_TOO_LARGE,
+                            last_attempt_at=func.now(),
+                        )
+                    await _release_leases(db, big)
+                self._drop(big)
+            sendable = [(x, r) for x, r in zip(group, records, strict=True) if x not in big]
+            offset = 0
+            for planned in chunk_records([r for _, r in sendable]):
+                chunk = [x for x, _ in sendable[offset : offset + len(planned)]]
+                offset += len(planned)
+                # Rows dropped by the re-validation only shrink the planned chunk.
+                rows, results, error = await self._send(
+                    operation, chunk, _upsert_request, same_payload=True
+                )
+                if error is not None:
+                    await self._failed(rows, error, stage="upsert")
+                elif rows and len(results) != len(rows):
+                    await self._failed(rows, MarketoError("malformed"), stage="upsert")
+                elif rows:
+                    upserted += await _checkpoint_upserts(self, rows, results)
+        return upserted + resumed
+
+    # (4) re-validate, membership, checkpoint ------------------------------------------------ #
+
+    async def _membership(self, pushes: list[_Push]) -> None:
+        for start in range(0, len(pushes), MAX_BATCH_RECORDS):
+            rows, results, error = await self._send(
+                "set_program_status",
+                pushes[start : start + MAX_BATCH_RECORDS],
+                _membership_request,
+                same_payload=False,
+            )
+            if error is not None:
+                await self._failed(rows, error, stage="membership")
+            elif rows:
+                await self._checkpoint_membership(rows, results)
+
+    async def _checkpoint_membership(self, pushes: list[_Push], results) -> None:
+        """`phase='complete'` and `synced` only for applied or already at or past (1037); any
+        other result keeps `phase='upserted'` and fails the row, so Retry resumes membership
+        only. A finished run gives the attempts back, and marks made before the claim are
+        done; a mark made during the run asks the sweep for another look. One transaction
+        per row, each locking one lead and its own sync row."""
+        by_id = {}
+        for result in results:
+            by_id.setdefault(result.lead_id, result)
+        s = MarketoSync
+        for push in sorted(pushes, key=lambda x: x.claim.lead_id):
+            async with self.sessions() as db, db.begin():
+                # The person lock serializes this checkpoint with a move by another run, so
+                # either the move sees this row synced, or this sees the move.
+                locked = await _lock_for_checkpoint(db, push)
+                if locked is None:
+                    continue  # taken over: write nothing
+                row, lead, event = locked
+                result = by_id.get(push.marketo_lead_id)
+                if result is None or result.status == "failed":
+                    code = None if result is None else result.code
+                    await _finish(
+                        db,
+                        push.claim,
+                        state="failed",
+                        membership_outcome="failed",
+                        membership_code=_code(code),
+                        last_error=str(MarketoError(code or "malformed")),
+                        last_attempt_at=func.now(),
+                    )
+                    continue
+                facts = await _lead_facts(db, [lead])
+                moved = (await _identity_holds(db, [push], {lead.id: lead})).get(lead.id)
+                hold = _lead_hold(row, lead, event, self.connection, facts) or (
+                    "marketo_email_conflict" if moved is not None else None
+                )
+                await _finish(
+                    db,
+                    push.claim,
+                    state="held" if hold else "synced",
+                    hold_reason=hold,
+                    phase="complete",
+                    membership_outcome=result.status,
+                    membership_code=_code(result.code),
+                    target_generation=push.claim.generation,
+                    attempts=0,
+                    last_error=CHANGED_DURING_SEND if hold else None,
+                    last_attempt_at=func.now(),
+                    synced_at=func.now(),
+                    reevaluate_at=case(
+                        (s.reevaluate_at <= s.claim_at, None), else_=s.reevaluate_at
+                    ),
+                )
+                self.synced += hold is None
+        self._drop(pushes)
+
+
+async def _identity_holds(db: AsyncSession, pushes, leads) -> dict[uuid.UUID, str]:
+    """For rows sent by a person binding this run does not lease (a membership-only run, or
+    after the upsert checkpoint released the lease): {lead id: hold} when the person is no
+    longer as the run resolved it. "marketo_email_conflict" when another run moved it to an
+    email this lead does not carry; "" (give the row back, resolve again) when its Marketo
+    id changed or it is gone. A leased person cannot change: a move needs the lease."""
+    exposed = [x for x in pushes if x.person_id is not None and x.lease is None]
+    if not exposed:
+        return {}
+    persons = {
+        person.id: person
+        for person in (
+            await db.execute(
+                select(MarketoPerson)
+                .where(MarketoPerson.id == any_(_uuid_array(x.person_id for x in exposed)))
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+    }
+    keys = await _folded(db, (leads[x.claim.lead_id].email for x in exposed))
+    holds: dict[uuid.UUID, str] = {}
+    for push in exposed:
+        person = persons.get(push.person_id)
+        if person is None or person.marketo_lead_id != push.marketo_lead_id:
+            holds[push.claim.lead_id] = ""
+        elif person.email_lower != push.person_key:
+            lead_key = keys[leads[push.claim.lead_id].email]
+            holds[push.claim.lead_id] = (
+                "marketo_email_conflict" if lead_key != person.email_lower else ""
+            )
+    return holds
+
+
+async def _lock_for_checkpoint(
+    db: AsyncSession, push: _Push
+) -> tuple[MarketoSync, Lead, Event] | None:
+    """One lead (share), then its own sync row (fenced), then its person: the total lock
+    order, for one lead only, so a checkpoint never holds a lead while it waits for another
+    lead's group rows (mark_group_reevaluate locks a lead, then its group's sync rows). None
+    when the claim was taken over or the lead is gone."""
+    claim = push.claim
+    lead = (
+        await db.execute(
+            select(Lead)
+            .where(Lead.id == claim.lead_id)
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    row = (
+        await db.execute(
+            select(MarketoSync)
+            .where(_fenced(claim))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if lead is None or row is None:
+        return None
+    if push.person_id is not None:
+        await db.execute(
+            select(MarketoPerson.id).where(MarketoPerson.id == push.person_id).with_for_update()
+        )
+    event = (
+        await db.execute(
+            select(Event)
+            .where(Event.id == claim.event_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    return row, lead, event
+
+
+async def _bind_person(db: AsyncSession, push: _Push, marketo_lead_id: int) -> str | None:
+    """The person checkpoint (MKT-3): the Marketo id and the email as sent, conditioned on
+    the lease and on the binding the push was sent by. `updated_at` moves
+    only when the email moves. Returns "bound", None when the condition no longer holds, or
+    "collision" when another person recorded that email meanwhile."""
+    p = MarketoPerson
+    values: dict[str, Any] = {
+        "email_lower": func.lower(push.email),
+        "updated_at": case(
+            (p.email_lower != func.lower(push.email), func.now()), else_=p.updated_at
+        ),
+    }
+    condition = p.marketo_lead_id == push.marketo_lead_id
+    if push.lease is not None:
+        condition = p.lease_token == push.lease
+        if push.marketo_lead_id is not None:
+            condition = and_(condition, p.marketo_lead_id == push.marketo_lead_id)
+        values.update(marketo_lead_id=marketo_lead_id, lease_token=None, lease_expires_at=None)
+    try:
+        async with db.begin_nested():
+            done = (
+                await db.execute(
+                    update(p)
+                    .where(p.id == push.person_id, condition)
+                    .values(**values)
+                    .returning(p.id)
+                )
+            ).first()
+    except IntegrityError:
+        return "collision"
+    if done is None:
+        return None
+    push.lease = None
+    return "bound"
+
+
+async def _checkpoint_upserts(sync: _Run, pushes: list[_Push], results) -> list[_Push]:
+    """MKT-4 step (3)'s checkpoint, record by record, each in its own transaction under one
+    lead's share lock, then its sync row, then its person. A record Marketo took binds the
+    person (lease-conditioned), records `phase='upserted'`, the outcome, the snapshot as
+    `sent_*`, and the mode, and releases the lease. A hold that appeared while the call was in
+    flight is recorded as `changed_during_send` and the row holds: scanme cannot unsend.
+    Returns the rows that go on to membership."""
+    upserted: list[_Push] = []
+    agreed: set[uuid.UUID] = set()
+    for push, result in sorted(
+        zip(pushes, results, strict=True), key=lambda pair: pair[0].claim.lead_id
+    ):
+        # What the checkpoint changes in memory is true only once its transaction commits; a
+        # rollback puts it back, so the fault path still sees an unsent row holding its lease.
+        before = (push.lease, push.marketo_lead_id, push.person_key)
+        try:
+            async with sync.sessions() as db, db.begin():
+                go_on = await _checkpoint_upsert(sync, db, push, result)
+        except BaseException:
+            push.lease, push.marketo_lead_id, push.person_key = before
+            raise
+        if go_on:
+            push.sent = True  # committed: Marketo has this run's upsert on record
+            upserted.append(push)
+            if push.agreed:
+                agreed.add(push.person_id)
+    sync._drop([x for x in pushes if x not in upserted])
+    if sync.moved:
+        await _hold_left_behind(sync, sorted(sync.moved))
+        sync.moved.clear()
+    if agreed:
+        # The person and its leads agree again: lift the conflict holds of the others.
+        async with sync.sessions() as db, db.begin():
+            await consent._mark_reevaluate(
+                db,
+                MarketoSync.person_id == any_(_uuid_array(agreed)),
+                MarketoSync.hold_reason == "marketo_email_conflict",
+            )
+    return upserted
+
+
+async def _hold_left_behind(sync: _Run, person_ids: list[uuid.UUID]) -> None:
+    """After a person's email moved, every other lead bound to it that still carries another
+    email holds `marketo_email_conflict` at once (MKT-3): the person no longer has that
+    email, so their `synced` would be stale. One transaction per lead, lead first, waiting for
+    a locked one (this transaction holds nothing else). A running row is left to its own run,
+    which re-checks its person before each call and at each checkpoint."""
+    p, s = MarketoPerson, MarketoSync
+    behind = and_(
+        s.person_id == any_(_uuid_array(person_ids)),
+        s.state != "running",
+        p.email_lower != func.lower(Lead.email),
+    )
+    async with sync.sessions() as db:
+        lead_ids = (
+            await db.execute(
+                select(s.lead_id)
+                .join(Lead, Lead.id == s.lead_id)
+                .join(p, p.id == s.person_id)
+                .where(behind)
+                .order_by(s.lead_id)
+            )
+        ).scalars().all()
+    for lead_id in lead_ids:
+        async with sync.sessions() as db, db.begin():
+            lead = (
+                await db.execute(
+                    select(Lead)
+                    .where(Lead.id == lead_id)
+                    .with_for_update(read=True)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if lead is None:
+                continue
+            row = (
+                await db.execute(
+                    select(s)
+                    .join(Lead, Lead.id == s.lead_id)
+                    .join(p, p.id == s.person_id)
+                    .where(s.lead_id == lead_id, behind)
+                    .with_for_update(of=s)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                continue
+            if (row.state, row.hold_reason) != ("held", "marketo_email_conflict"):
+                row.updated_at = now()
+            row.state, row.hold_reason = "held", "marketo_email_conflict"
+            row.snapshot_lead_updated_at = lead.updated_at  # the sweep keeps it until a change
+
+
+async def _checkpoint_upsert(sync: _Run, db: AsyncSession, push: _Push, result) -> bool:
+    """One record's checkpoint; True when the row goes on to membership."""
+    s = MarketoSync
+    locked = await _lock_for_checkpoint(db, push)
+    if locked is None:
+        # The lead is gone or the claim was taken over: write nothing of the row or the
+        # person, but give back this run's own lease, so an unbound person it recorded goes.
+        await _release_lease(db, push)
+        return False
+    row, lead, event = locked
+    if result.status == "failed":
+        if result.code == "1004" and push.marketo_lead_id is not None:
+            # The bound person is gone in Marketo: forget the id, resolve by email.
+            await db.execute(
+                update(MarketoPerson)
+                .where(
+                    MarketoPerson.id == push.person_id,
+                    MarketoPerson.marketo_lead_id == push.marketo_lead_id,
+                )
+                .values(marketo_lead_id=None)
+            )
+            await _finish(db, push.claim, **_requeued(timedelta(0), None))
+        else:
+            await _finish(
+                db,
+                push.claim,
+                state="failed",
+                upsert_outcome="failed",
+                upsert_code=_code(result.code),
+                last_error=str(MarketoError(result.code or "malformed")),
+                last_attempt_at=func.now(),
+            )
+        await _release_lease(db, push)
+        return False
+    if result.lead_id is None or push.marketo_lead_id not in (None, result.lead_id):
+        await _finish(
+            db,
+            push.claim,
+            state="failed",
+            upsert_outcome="failed",
+            last_error=str(MarketoError("malformed")),
+            last_attempt_at=func.now(),
+        )
+        await _release_lease(db, push)
+        return False
+    bound = await _bind_person(db, push, result.lead_id)
+    if bound is None:
+        # The lease or the binding went to another worker during the call, or the person was
+        # deleted with its last lead: record nothing of the person, resolve again by lookup.
+        await _finish(db, push.claim, **_requeued(timedelta(0), None))
+        return False
+    if bound == "collision":
+        await _finish(
+            db,
+            push.claim,
+            state="held",
+            hold_reason="marketo_person_collision",
+            last_error=CHANGED_DURING_SEND,
+            last_attempt_at=func.now(),
+        )
+        await _release_lease(db, push)
+        return False
+    push.marketo_lead_id, push.person_key = result.lead_id, push.key
+    if push.moves:
+        sync.moved.add(push.person_id)
+    hold = _lead_hold(row, lead, event, sync.connection, await _lead_facts(db, [lead]))
+    values: dict[str, Any] = {
+        "phase": "upserted",
+        "person_id": push.person_id,
+        "upsert_outcome": result.status,
+        "upsert_code": None,
+        "membership_outcome": None,
+        "membership_code": None,
+        "sent_lead_updated_at": s.snapshot_lead_updated_at,
+        "sent_payload_digest": s.snapshot_payload_digest,
+        "sent_mode": "live",
+        "last_error": None,
+        "last_attempt_at": func.now(),
+    }
+    if hold is not None:
+        await _finish(
+            db,
+            push.claim,
+            **values | {"state": "held", "hold_reason": hold, "last_error": CHANGED_DURING_SEND},
+        )
+        return False
+    await db.execute(update(s).where(_fenced(push.claim)).values(**values))
+    return True
+
+
+async def remove_abandoned_persons(db: AsyncSession, *, limit: int = PURGE_BATCH) -> int:
+    """Delete persons that a worker recorded and never bound: no Marketo id, no row pointing
+    at them, and no live lease (a worker that holds one may still bind it). A run that ends
+    normally removes its own; this removes those of a worker that died or lost its row
+    mid-call, so no email stays that Marketo never took for a lead (MKT-3). Never waits on a
+    lock. Returns the number deleted."""
+    p = MarketoPerson
+    abandoned = and_(
+        p.marketo_lead_id.is_(None),
+        or_(p.lease_token.is_(None), p.lease_expires_at < func.now()),
+        ~exists().where(MarketoSync.person_id == p.id),
+    )
+    picked = select(p.id).where(abandoned).limit(limit).with_for_update(skip_locked=True)
+    deleted = await db.execute(delete(p).where(p.id.in_(picked), abandoned).returning(p.id))
+    return len(deleted.all())
+
+
+async def sync_marketo_leads(
+    client: MarketoClient,
+    connection: Connection,
+    *,
+    sessions=SessionLocal,
+    limit: int = CLAIM_BATCH,
+) -> SyncRun:
+    """One run of the sync worker (MKT-4): claim due rows, then push them event by event:
+    (1) re-validate, (2) resolve persons (bindings, holds, creation leases, the lookup),
+    (3) re-validate, renew the leases, upsert both partitions, checkpoint, (4) re-validate,
+    membership, checkpoint. Rows the run does not reach (the call budget, or a throttle) go
+    back queued with their attempt refunded."""
+    run = _Run(client, connection, sessions)
+    async with sessions() as db, db.begin():
+        await remove_abandoned_persons(db)
+    async with sessions() as db, db.begin():
+        claims = await claim_rows(db, limit=limit)
+        # The claim never writes `next_attempt_at` (claim_rows' invariant), and a refund keeps
+        # it, so it is the due time from before the claim: the only key of the event order.
+        due = dict(
+            (
+                await db.execute(
+                    select(MarketoSync.lead_id, MarketoSync.next_attempt_at).where(
+                        MarketoSync.lead_id == any_(_uuid_array(c.lead_id for c in claims))
+                    )
+                )
+            ).all()
+        ) if claims else {}
+    batches: dict[uuid.UUID, list[Claim]] = {}
+    for claim in claims:
+        batches.setdefault(claim.event_id, []).append(claim)
+    never = datetime.max.replace(tzinfo=UTC)  # a queued row always has a due time
+
+    def oldest_due(batch: list[Claim]) -> tuple[datetime, uuid.UUID]:
+        return min(due.get(c.lead_id) or never for c in batch), batch[0].event_id
+
+    # Oldest due first; a refund keeps the due time. A faulting event falls behind by its own
+    # backoff, and a refunded row is never overtaken by a fresher one.
+    pending = sorted(batches.values(), key=oldest_due)
+    stop: _Stop | None = None
+    for index, batch in enumerate(pending):
+        if stop is not None:
+            # A failed give-back is logged by class only (a database error's text can carry
+            # a lead's values), and the next batches are still given back.
+            try:
+                await run.give_back(batch, stop.error)
+            except Exception as exc:  # noqa: BLE001 — logged; the stale reclaim takes them
+                logger.error(
+                    "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
+                )
+            continue
+        try:
+            await run.event(batch)
+        except _Stop as exc:
+            stop = exc
+        except Exception:
+            # The events this run will not reach get their rows back, attempt refunded.
+            rest = [claim for later in pending[index + 1 :] for claim in later]
+            try:
+                await run.give_back(rest, None)
+            except Exception as exc:  # noqa: BLE001 — the run's own error is the one to raise
+                logger.error(
+                    "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
+                )
+            raise
+    return SyncRun(claimed=len(claims), synced=run.synced, calls=run.spent())
+
+
+async def use_existing_person(db: AsyncSession, *, lead_id: uuid.UUID) -> bool:
+    """Resolve `marketo_person_collision` (MKT-3) the first way: bind the lead's row to the
+    person that owns its email under the row's connection (recorded first when only Marketo
+    knows them), and send it again from the start, so the payload and the program status
+    reach that person. The person it leaves goes when no other row points at it. Locks lead
+    -> sync row -> persons. False when the row holds no collision. The portal (PR 10)
+    records the activity."""
+    lead = (
+        await db.execute(
+            select(Lead)
+            .where(Lead.id == lead_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    row = (
+        await db.execute(
+            select(MarketoSync)
+            .where(MarketoSync.lead_id == lead_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if lead is None or row is None or row.hold_reason != "marketo_person_collision":
+        return False
+    p = MarketoPerson
+    owner_of = and_(p.connection_id == row.connection_id, p.email_lower == func.lower(lead.email))
+    persons = list(
+        (
+            await db.execute(
+                select(p)
+                .where(or_(p.id == row.person_id, owner_of))
+                .order_by(p.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+    )
+    left = row.person_id
+    owner = next((x.id for x in persons if x.id != left), None)
+    if owner is None:
+        owner = (
+            await db.execute(
+                insert(p)
+                .values(
+                    id=uuid.uuid4(),
+                    connection_id=row.connection_id,
+                    email_lower=func.lower(lead.email),
+                )
+                .on_conflict_do_nothing(index_elements=["connection_id", "email_lower"])
+                .returning(p.id)
+            )
+        ).scalar_one_or_none() or (await db.execute(select(p.id).where(owner_of))).scalar_one()
+    await db.execute(
+        update(MarketoSync)
+        .where(MarketoSync.lead_id == lead_id)
+        .values(
+            **_ADOPTION_RESET
+            | {
+                "person_id": owner,
+                "state": "queued",
+                "hold_reason": None,
+                "next_attempt_at": func.now(),
+                "updated_at": func.now(),
+                "reevaluate_at": func.clock_timestamp(),
+            }
+        )
+    )
+    if left is not None and left != owner:
+        await db.execute(
+            delete(p).where(p.id == left, ~exists().where(MarketoSync.person_id == left))
+        )
+    return True
 
 
 # --- what the API and the portal report (MKT-5) --------------------------------------------- #

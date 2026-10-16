@@ -67,6 +67,23 @@ services:
         sync: false
       - key: S3_SECRET_ACCESS_KEY
         sync: false
+      # Marketo push (docs/self-hosting.md). Off by default; a hosted service refuses the stub.
+      - key: MARKETO_PROVIDER
+        value: disabled   # disabled | live
+      - key: MARKETO_BASE_URL
+        sync: false       # the instance's REST base URL; leave empty with Marketo off
+      - key: MARKETO_CLIENT_ID
+        sync: false
+      - key: MARKETO_CLIENT_SECRET
+        sync: false
+      - key: MARKETO_FIELD_CONFERENCE_NOTES
+        sync: false       # API name of the Conference Notes field; empty = not sent
+      - key: MARKETO_FIELD_LIST_UPLOAD_OPT_IN
+        sync: false       # API name of the List Upload Opt-In field; empty = not sent
+      - key: MARKETO_MAX_TRIES
+        value: "5"
+      - key: MARKETO_LEASE_SECONDS
+        value: "120"
 
   - type: worker
     name: scanme-worker
@@ -75,8 +92,9 @@ services:
     dockerfilePath: ./Dockerfile
     plan: starter
     dockerCommand: "arq app.worker.WorkerSettings"
-    # The worker reads images and writes extraction results; it never mints tokens, so it
-    # gets no JWT secret. Shared values come from the API service so they are entered once.
+    # The worker reads images, writes extraction results, and pushes leads to Marketo; it never
+    # mints tokens, so it gets no JWT secret. Shared values come from the API service so they
+    # are entered once.
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: scanme-db, property: connectionString }
@@ -96,6 +114,22 @@ services:
         fromService: { type: web, name: scanme-api, envVarKey: S3_ACCESS_KEY_ID }
       - key: S3_SECRET_ACCESS_KEY
         fromService: { type: web, name: scanme-api, envVarKey: S3_SECRET_ACCESS_KEY }
+      - key: MARKETO_PROVIDER
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_PROVIDER }
+      - key: MARKETO_BASE_URL
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_BASE_URL }
+      - key: MARKETO_CLIENT_ID
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_CLIENT_ID }
+      - key: MARKETO_CLIENT_SECRET
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_CLIENT_SECRET }
+      - key: MARKETO_FIELD_CONFERENCE_NOTES
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_FIELD_CONFERENCE_NOTES }
+      - key: MARKETO_FIELD_LIST_UPLOAD_OPT_IN
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_FIELD_LIST_UPLOAD_OPT_IN }
+      - key: MARKETO_MAX_TRIES
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_MAX_TRIES }
+      - key: MARKETO_LEASE_SECONDS
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_LEASE_SECONDS }
 
   - type: keyvalue
     name: scanme-redis

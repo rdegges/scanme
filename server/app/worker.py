@@ -582,14 +582,47 @@ async def sweep_marketo_backstop(ctx: dict) -> int:
     return await _sweep_marketo(backstop=True)
 
 
+# One sync run makes at most 40 calls of at most 30 s each (spec MKT-1). The timeout is above
+# that and below the 30-minute stale-claim age, so a run that is cut off has stopped before
+# another worker may take over its claims.
+MARKETO_SYNC_TIMEOUT_SECONDS = 25 * 60
+
+
+async def sync_marketo_leads(ctx: dict) -> int:
+    """Push due Marketo sync rows with the worker's client (spec MKT-4). Without a client
+    (`MARKETO_PROVIDER=disabled`) this is a no-op: no session, no statement, no write."""
+    client = ctx.get("marketo")
+    if client is None:
+        return 0
+    from app.core import marketo_sync
+
+    async with _session() as db:
+        connection = await marketo_sync.register_connection(db)
+    if connection is None:
+        return 0
+    run = await marketo_sync.sync_marketo_leads(client, connection)
+    if run.claimed:
+        logger.info(
+            "marketo sync: %d row(s) claimed, %d synced, %d call(s)",
+            run.claimed, run.synced, run.calls,
+        )
+    return run.synced
+
+
 async def startup(ctx: dict) -> None:
     """Refuse to run with Marketo settings this process cannot honor (spec MKT-1), then hold one
-    client for the worker's lifetime. The arq CLI configures its own logger after importing
-    this module, so its handler gets the redaction filter here: arq's job-failure lines (the
-    exception text and traceback) never reach the root handler."""
+    client for the worker's lifetime and record its connection as the current one (MKT-3).
+    The arq CLI configures its own logger after importing this module, so its handler gets the
+    redaction filter here: arq's job-failure lines (the exception text and traceback) never
+    reach the root handler."""
     install_log_redaction(logging.getLogger("arq"))
     check_worker_runtime(settings)
     ctx["marketo"] = get_marketo_client()
+    if ctx["marketo"] is not None:
+        from app.core import marketo_sync
+
+        async with _session() as db:
+            await marketo_sync.register_connection(db)
 
 
 async def shutdown(ctx: dict) -> None:
@@ -614,6 +647,15 @@ class WorkerSettings:
             minute={37},
             second=20,
             timeout=MARKETO_BACKSTOP_TIMEOUT_SECONDS,
+        ),
+        # The durable retry budget is each row's `attempts`, enforced by the claim; ARQ never
+        # retries a run.
+        cron(
+            sync_marketo_leads,
+            minute=set(range(60)),
+            second=5,
+            timeout=MARKETO_SYNC_TIMEOUT_SECONDS,
+            max_tries=1,
         ),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
