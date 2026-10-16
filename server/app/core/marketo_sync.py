@@ -1031,7 +1031,10 @@ async def claim_rows(
     bound (the durable retry budget, never ARQ's). A claim takes a new token, stamps
     `claim_at`/`started_at`, spends an attempt, and snapshots the lead version and payload
     digest under the lead's share lock. A stale claim with no attempts left fails instead.
-    Never waits on a lock."""
+    Never waits on a lock.
+
+    Invariant: the claim never writes `next_attempt_at`. The row keeps the due time it had
+    before the claim, so a refund can be an exact undo, and the run orders its events by it."""
     s = MarketoSync
     spent = list(
         (
