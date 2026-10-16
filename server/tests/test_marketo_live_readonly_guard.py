@@ -295,11 +295,13 @@ async def test_an_unknown_program_id_must_be_program_not_found(capsys):
     assert code == 1
 
 
-async def test_more_than_the_call_cap_fails(capsys, monkeypatch):
+async def test_a_request_over_the_call_cap_is_never_sent(capsys, monkeypatch):
+    """Token refetches on 601/602 add requests; the cap holds before sending, not only after."""
     monkeypatch.setattr(script, "MAX_CALLS", 5)
     code, out, fake = await run(capsys)
     assert code == 1
-    assert len(fake.requests) == 6
+    assert len(fake.requests) == 5
+    assert "call_budget" in out
 
 
 @pytest.mark.parametrize(

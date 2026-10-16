@@ -62,6 +62,11 @@ class ReadOnlyRefusal(RuntimeError):
     not turn it into a retryable `connection` code; its message names no part of the URL."""
 
 
+class CallBudgetExceeded(ReadOnlyRefusal):
+    """A read past MAX_CALLS. Token refetches on 601/602 add requests, so the cap is held
+    before each send, not only counted at the end."""
+
+
 def _allowed(request: httpx.Request) -> bool:
     # The raw path, so a percent-encoded path cannot match a read and reach another route.
     path, _, query = request.url.raw_path.partition(b"?")
@@ -88,9 +93,17 @@ async def refuse_writes(request: httpx.Request) -> None:
 
 
 def http_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    sent = 0
+
+    async def within_budget(request: httpx.Request) -> None:
+        nonlocal sent
+        if sent >= MAX_CALLS:
+            raise CallBudgetExceeded("refusing a Marketo request over the call budget")
+        sent += 1
+
     return httpx.AsyncClient(
         follow_redirects=False,
-        event_hooks={"request": [refuse_writes]},
+        event_hooks={"request": [refuse_writes, within_budget]},
         timeout=CALL_TIMEOUT,
         transport=transport,
     )
@@ -193,6 +206,9 @@ async def run(env: Mapping[str, str], transport: httpx.AsyncBaseTransport | None
         passed = False
     except UnsafeRequestError:
         print("FAIL: unsafe_url")
+        passed = False
+    except CallBudgetExceeded:
+        print("FAIL: call_budget")
         passed = False
     except ReadOnlyRefusal:
         print("FAIL: refused_by_read_only_guard")
