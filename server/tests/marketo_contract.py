@@ -8,12 +8,15 @@ row without both fails at import.
 `uncited` lists what the client relies on that no checked page states. Each such item fails
 closed (a wrong guess fails the call, it never sends more than intended) and is listed in the
 spec's §13 record, to be confirmed on the real instance.
+
+`observed_live`: seen on one Marketo instance on that date, read-only; not an Adobe citation.
 """
 
 import re
 from dataclasses import dataclass
 
 CHECKED = "2026-10-14"
+OBSERVED_LIVE = "2026-10-15"
 
 _EL = "https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest"
 AUTH_PAGE = f"{_EL}/authentication"
@@ -54,6 +57,7 @@ class Route:
     optional_body_keys: frozenset[str] = frozenset()
     bearer: bool = True  # Authorization: Bearer <token>; never a token in the URL
     uncited: tuple[str, ...] = ()
+    observed_live: tuple[str, ...] = ()  # seen on OBSERVED_LIVE; see the module docstring
 
 
 @dataclass(frozen=True)
@@ -80,9 +84,9 @@ TOKEN = Route(
     body="form",
     body_keys=frozenset({"grant_type", "client_id", "client_secret"}),
     bearer=False,
-    uncited=(
+    observed_live=(
         "the form body: Adobe's only example is a GET with the credentials as query parameters, "
-        "which scanme never sends; confirm in the first approved live smoke",
+        "which scanme never sends",
     ),
 )
 
@@ -102,10 +106,10 @@ LOOKUP = Route(
     body="form",
     body_keys=frozenset({"filterType", "filterValues", "fields", "batchSize"}),
     optional_body_keys=frozenset({"nextPageToken"}),
-    uncited=(
+    observed_live=(
         "filterType=email: the page allows any common field, and its example uses id",
         "the form encoding of the _method=GET body: no content type is stated",
-        "marketingSuspended in `fields`: not on the standard fields page; verify with Describe "
+        "marketingSuspended in `fields`: not on the standard fields page; present in Describe "
         "Lead (an unknown field fails the lookup, which holds the lead)",
     ),
 )
@@ -166,10 +170,8 @@ PROGRAM = Route(
     sources=(PROGRAMS_PAGE, SWAGGER_ASSET),
     checked=CHECKED,
     facts="GET /rest/asset/v1/program/{id}.json. Permission: Read-Only Assets.",
-    uncited=(
-        "the program's `channel` field names its channel (a wrong name fails Check)",
-        "no result for an unknown program id (recorded as program_not_found)",
-    ),
+    observed_live=("the program's `channel` field names its channel (a wrong name fails Check)",),
+    uncited=("no result for an unknown program id (recorded as program_not_found)",),
 )
 
 CHANNEL = Route(
@@ -183,7 +185,9 @@ CHANNEL = Route(
         "the AdobeDocs GitHub Swagger copy; the Experience League channels page returned 404."
     ),
     query_keys=frozenset({"Name"}),
-    uncited=("the channel's statuses are progressionStatuses[].name (a wrong name fails Check)",),
+    observed_live=(
+        "the channel's statuses are progressionStatuses[].name (a wrong name fails Check)",
+    ),
 )
 
 ROUTES: dict[str, Route] = {
@@ -239,7 +243,8 @@ _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def validate(rows) -> None:
-    """Raise ImportError for a row that has no source URL or no check date."""
+    """Raise ImportError for a row that has no source URL or no check date, or that lists
+    observed_live items while OBSERVED_LIVE is not a date."""
     for row in rows:
         if (
             not row.sources
@@ -247,6 +252,8 @@ def validate(rows) -> None:
             or not _DATE.fullmatch(row.checked)
         ):
             raise ImportError(f"Marketo contract row {row.name!r} needs a source URL and a date")
+        if getattr(row, "observed_live", ()) and not _DATE.fullmatch(OBSERVED_LIVE):
+            raise ImportError(f"Marketo contract row {row.name!r} has observed_live and no date")
 
 
 validate([*ROUTES.values(), *CODES.values(), QUERY_TOKEN_REMOVED])
