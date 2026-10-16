@@ -1605,17 +1605,22 @@ class _Run:
             await self._membership(pushes)
         except _Stop as stop:
             pending = list(self.open.values())
-            async with self.sessions() as db, db.begin():
-                for push in sorted(pending, key=lambda p: p.claim.lead_id):
-                    await release_claim(
-                        db,
-                        push.claim,
-                        not_before=None
-                        if stop.error is None
-                        else func.now() + backoff(stop.error, push.claim.attempts),
-                        error=None if stop.error is None else str(stop.error),
-                    )
-                await _release_leases(db, pending)
+            try:
+                async with self.sessions() as db, db.begin():
+                    for push in sorted(pending, key=lambda p: p.claim.lead_id):
+                        await release_claim(
+                            db,
+                            push.claim,
+                            not_before=None
+                            if stop.error is None
+                            else func.now() + backoff(stop.error, push.claim.attempts),
+                            error=None if stop.error is None else str(stop.error),
+                        )
+                    await _release_leases(db, pending)
+            except Exception as exc:  # noqa: BLE001 — logged; the stale reclaim takes them
+                logger.error(
+                    "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
+                )
             self._drop(pending)
             raise
         except Exception:
