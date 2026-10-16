@@ -1,7 +1,7 @@
 # scanme — local dev shortcuts. Run from server/.
 # Quickstart:  make dev   (bring the whole stack up)  ->  make seed  ->  make ios
 .DEFAULT_GOAL := help
-.PHONY: help dev up down reset seed otp logs test test-web docs-check audit eval validate ios ps
+.PHONY: help dev up down reset seed otp logs test test-web docs-check audit eval marketo-live validate ios ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -42,7 +42,7 @@ logs: ## Tail the api + worker logs
 
 test: ## Run ruff + pytest the way CI does (needs db+redis up)
 	docker compose up -d --wait db redis
-	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests tools eval/live_smoke.py && uv run pytest"
+	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests tools eval/live_smoke.py eval/marketo_live_readonly.py && uv run pytest"
 
 docs-check: ## Check local documentation links, images, and heading fragments (no external requests)
 	docker compose run --rm --no-deps -v "$(CURDIR)/..:/repo:ro" api uv run python -m tools.docs_links /repo
@@ -56,6 +56,9 @@ audit: ## Audit the frozen production dependency graph (no Snyk credentials requ
 
 eval: ## Run the extraction eval against the labeled corpus (uses ANTHROPIC_API_KEY from the stack)
 	docker compose run --rm --no-deps api uv run python eval/run_eval.py
+
+marketo-live: ## Read-only live Marketo contract check (exports MARKETO_* privately; never run by CI)
+	docker compose run --rm --no-deps -e MARKETO_BASE_URL -e MARKETO_CLIENT_ID -e MARKETO_CLIENT_SECRET -e MARKETO_FIELD_CONFERENCE_NOTES -e MARKETO_FIELD_LIST_UPLOAD_OPT_IN -e MARKETO_SMOKE_PROGRAM_ID -e MARKETO_SMOKE_STATUS api uv run python eval/marketo_live_readonly.py
 
 validate: ## Check ../render.yaml with the Render CLI (fails closed: needs `render` signed in to a workspace)
 	@command -v render >/dev/null || { echo "!! render CLI not found — https://render.com/docs/cli"; exit 1; }
