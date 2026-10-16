@@ -410,3 +410,32 @@ async def test_a_throttle_give_back_that_raises_logs_the_class_and_gives_back_th
     assert (await _row(first)).state == "queued"  # the throttled event, with its backoff
     assert (await _row(second)).state == "running"  # logged; the stale reclaim takes it
     assert (await _row(third)).state == "queued"  # a failed give-back does not stop the rest
+
+
+async def test_a_checkpoint_that_rolls_back_leaves_the_row_for_the_fault_requeue(
+    stub, monkeypatch
+):
+    """The upsert reached Marketo, and the checkpoint did its writes but its transaction rolled
+    back. Nothing of it is true: the row is not sent and the lease is still the run's, so the
+    fault path requeues the row (attempt spent) and releases the lease."""
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint, "rolled.back@example.com")
+    real = marketo_sync._checkpoint_upsert
+
+    async def writes_then_fails(*args, **kwargs):
+        await real(*args, **kwargs)
+        raise RuntimeError("commit failed")  # inside the transaction: it rolls back
+
+    monkeypatch.setattr(marketo_sync, "_checkpoint_upsert", writes_then_fails)
+    with pytest.raises(RuntimeError, match="commit failed"):
+        await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.claim_token, row.attempts, row.phase) == ("queued", None, 1, None)
+    assert row.last_error == marketo_sync.UNEXPECTED_ERROR
+    async with SessionLocal() as db:
+        leased = (
+            await db.execute(
+                text("SELECT count(*) FROM marketo_person WHERE lease_token IS NOT NULL")
+            )
+        ).scalar_one()
+    assert leased == 0

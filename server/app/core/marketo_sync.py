@@ -1381,7 +1381,7 @@ class _Push:
     lease: uuid.UUID | None = None
     moves: bool = False  # the push moves the person to the lead's new email
     agreed: bool = True  # every other lead bound to the person carries this email
-    sent: bool = False  # Marketo took this run's upsert for it
+    sent: bool = False  # this run's upsert checkpoint for it committed
 
 
 @dataclass(frozen=True)
@@ -2289,11 +2289,20 @@ async def _checkpoint_upserts(sync: _Run, pushes: list[_Push], results) -> list[
     for push, result in sorted(
         zip(pushes, results, strict=True), key=lambda pair: pair[0].claim.lead_id
     ):
-        async with sync.sessions() as db, db.begin():
-            if await _checkpoint_upsert(sync, db, push, result):
-                upserted.append(push)
-                if push.agreed:
-                    agreed.add(push.person_id)
+        # What the checkpoint changes in memory is true only once its transaction commits; a
+        # rollback puts it back, so the fault path still sees an unsent row holding its lease.
+        before = (push.lease, push.marketo_lead_id, push.person_key)
+        try:
+            async with sync.sessions() as db, db.begin():
+                go_on = await _checkpoint_upsert(sync, db, push, result)
+        except BaseException:
+            push.lease, push.marketo_lead_id, push.person_key = before
+            raise
+        if go_on:
+            push.sent = True  # committed: Marketo has this run's upsert on record
+            upserted.append(push)
+            if push.agreed:
+                agreed.add(push.person_id)
     sync._drop([x for x in pushes if x not in upserted])
     if sync.moved:
         await _hold_left_behind(sync, sorted(sync.moved))
@@ -2423,7 +2432,7 @@ async def _checkpoint_upsert(sync: _Run, db: AsyncSession, push: _Push, result) 
         )
         await _release_lease(db, push)
         return False
-    push.marketo_lead_id, push.person_key, push.sent = result.lead_id, push.key, True
+    push.marketo_lead_id, push.person_key = result.lead_id, push.key
     if push.moves:
         sync.moved.add(push.person_id)
     hold = _lead_hold(row, lead, event, sync.connection, await _lead_facts(db, [lead]))
