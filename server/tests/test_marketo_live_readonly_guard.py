@@ -52,7 +52,8 @@ def field(name, data_type="string", updateable=True):
 
 
 def fields(**override):
-    """Describe Lead's fields, as the real instance answered on 2026-10-15 (names and types)."""
+    """Hand-written Describe Lead fields matching the names and types that spec §13 records; not a
+    recording."""
     rows = {
         "id": field("id", "integer", False),
         "unsubscribed": field("unsubscribed", "boolean"),

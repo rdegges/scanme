@@ -12,8 +12,8 @@ status. It does not prove upsert, update-by-id, membership, or anything about an
 
 Inputs come from the process environment only: the script does not read server/.env. Compose's
 `-e NAME` can still fill an unexported NAME from server/.env, so export all seven inputs.
-Missing inputs exit 1; so does any failure. The output names checks and codes only: no value,
-secret, or field list.
+Missing inputs exit 1; so does any failure. The output names each check,
+each checked field name, and failure codes; it shows no field value, secret, or token.
 """
 
 import asyncio
