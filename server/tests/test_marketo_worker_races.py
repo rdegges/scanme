@@ -7,7 +7,7 @@ than left to the scheduler.
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import event as sa_event
@@ -410,6 +410,14 @@ async def test_a_throttle_give_back_that_raises_logs_the_class_and_gives_back_th
     assert (await _row(first)).state == "queued"  # the throttled event, with its backoff
     assert (await _row(second)).state == "running"  # logged; the stale reclaim takes it
     assert (await _row(third)).state == "queued"  # a failed give-back does not stop the rest
+    # Each row given back is refunded and backs off past the 606 window, not merely queued.
+    async with SessionLocal() as db:
+        now = (await db.execute(select(func.now()))).scalar_one()
+    for lead_id in (first, third):
+        row = await _row(lead_id)
+        assert (row.attempts, row.claim_token) == (0, None)
+        assert row.next_attempt_at >= now + timedelta(seconds=15)
+        assert row.last_error == str(MarketoError("606"))
 
 
 async def test_a_checkpoint_that_rolls_back_leaves_the_row_for_the_fault_requeue(
