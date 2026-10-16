@@ -16,7 +16,7 @@ from sqlalchemy import func, select, text
 from app.config import settings
 from app.core import consent, marketo_sync
 from app.core import leads as lead_ops
-from app.core.marketo import StubMarketoClient
+from app.core.marketo import MarketoError, StubMarketoClient
 from app.database import SessionLocal, engine
 from app.deps import CurrentUser
 from app.models import Lead, MarketoPerson, MarketoSync
@@ -379,3 +379,34 @@ async def test_a_refund_with_no_throttle_leaves_the_due_time_as_it_was(stub, mon
     await _run(stub)
     row = await _row(lead_id)
     assert (row.state, row.attempts, row.next_attempt_at) == ("queued", 0, due)
+
+
+async def test_a_throttle_give_back_that_raises_logs_the_class_and_gives_back_the_rest(
+    stub, monkeypatch, caplog
+):
+    # Alembic's fileConfig in the session setup disables existing loggers, this one too.
+    monkeypatch.setattr(marketo_sync.logger, "disabled", False)
+    owner = await _owner()
+    first = (await _queued(owner, stub.fingerprint, "first.throttled@example.com"))[1]
+    second = (await _queued(owner, stub.fingerprint, "second.unreached@example.com"))[1]
+    third = (await _queued(owner, stub.fingerprint, "third.unreached@example.com"))[1]
+    stub.fail_next("lookup", MarketoError("606"))
+    real = marketo_sync._Run.give_back
+    calls = 0
+
+    async def fails_once(self, claims, error):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("deadlock detected: second.unreached@example.com")
+        return await real(self, claims, error)
+
+    monkeypatch.setattr(marketo_sync._Run, "give_back", fails_once)
+    with caplog.at_level("ERROR"):
+        await _run(stub)  # a throttle is not the run's error: nothing is raised
+    assert stub.calls == ["lookup"]
+    assert "rows not given back (ValueError)" in caplog.text
+    assert "@example.com" not in caplog.text
+    assert (await _row(first)).state == "queued"  # the throttled event, with its backoff
+    assert (await _row(second)).state == "running"  # logged; the stale reclaim takes it
+    assert (await _row(third)).state == "queued"  # a failed give-back does not stop the rest

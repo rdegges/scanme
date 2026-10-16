@@ -2510,7 +2510,14 @@ async def sync_marketo_leads(
     stop: _Stop | None = None
     for index, batch in enumerate(pending):
         if stop is not None:
-            await run.give_back(batch, stop.error)
+            # A failed give-back is logged by class only (a database error's text can carry
+            # a lead's values), and the next batches are still given back.
+            try:
+                await run.give_back(batch, stop.error)
+            except Exception as exc:  # noqa: BLE001 — logged; the stale reclaim takes them
+                logger.error(
+                    "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
+                )
             continue
         try:
             await run.event(batch)
