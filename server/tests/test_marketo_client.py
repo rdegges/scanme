@@ -240,6 +240,31 @@ def test_a_row_without_a_source_or_date_is_an_import_error(change):
         contract.validate([row])
 
 
+def test_observed_live_holds_only_what_the_read_only_check_saw():
+    """Spec §13, PR 1 part 3: items seen on one instance moved out of `uncited`; the writes'
+    items stay uncited until the write smoke runs."""
+    assert contract.OBSERVED_LIVE == "2026-10-15"
+    assert (TOKEN.uncited, len(TOKEN.observed_live)) == ((), 1)
+    assert (LOOKUP.uncited, len(LOOKUP.observed_live)) == ((), 3)
+    assert PROGRAM.uncited == () and len(PROGRAM.observed_live) == 2
+    assert "channel" in PROGRAM.observed_live[0]
+    assert "unknown program id" in PROGRAM.observed_live[1]
+    assert CHANNEL.uncited == () and "progressionStatuses" in CHANNEL.observed_live[0]
+    for row in (UPSERT_BY_EMAIL, UPDATE_BY_ID, MEMBERSHIP):
+        assert row.observed_live == ()
+    assert len(UPDATE_BY_ID.uncited) == 1 and len(MEMBERSHIP.uncited) == 1
+
+
+@pytest.mark.parametrize("observed", ["", "2026-10", "yesterday"])
+def test_an_observed_live_row_without_a_dated_observation_is_an_import_error(
+    monkeypatch, observed
+):
+    monkeypatch.setattr(contract, "OBSERVED_LIVE", observed)
+    with pytest.raises(ImportError, match="observed_live"):
+        contract.validate([TOKEN])
+    contract.validate([UPDATE_BY_ID])  # a row with nothing observed needs no observation date
+
+
 def test_the_contract_imports_nothing_from_app():
     source = (ROOT / "tests" / "marketo_contract.py").read_text()
     assert not re.search(r"^\s*(from|import)\s+app\b", source, re.M)

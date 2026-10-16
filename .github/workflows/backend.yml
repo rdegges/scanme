@@ -75,7 +75,7 @@ jobs:
             -c "CREATE ROLE scanme_app LOGIN PASSWORD 'scanme_app';"
 
       - name: Lint (ruff)
-        run: uv run ruff check app tests tools eval/live_smoke.py
+        run: uv run ruff check app tests tools eval/live_smoke.py eval/marketo_live_readonly.py
 
       - name: Documentation links
         run: |
