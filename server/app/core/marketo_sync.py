@@ -30,7 +30,7 @@ import random
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import (
@@ -2485,7 +2485,8 @@ async def sync_marketo_leads(
         await remove_abandoned_persons(db)
     async with sessions() as db, db.begin():
         claims = await claim_rows(db, limit=limit)
-        # The claim leaves `next_attempt_at` as it was: it gives the order the rows fell due.
+        # The claim never writes `next_attempt_at` (claim_rows' invariant), and a refund keeps
+        # it, so it is the due time from before the claim: the only key of the event order.
         due = dict(
             (
                 await db.execute(
@@ -2496,13 +2497,17 @@ async def sync_marketo_leads(
             ).all()
         ) if claims else {}
     batches: dict[uuid.UUID, list[Claim]] = {}
-    for claim in sorted(claims, key=lambda c: (due.get(c.lead_id) is None, due.get(c.lead_id))):
+    for claim in claims:
         batches.setdefault(claim.event_id, []).append(claim)
+    never = datetime.max.replace(tzinfo=UTC)  # a queued row always has a due time
+
+    def oldest_due(batch: list[Claim]) -> tuple[datetime, uuid.UUID]:
+        return min(due.get(c.lead_id) or never for c in batch), batch[0].event_id
+
+    # Oldest due first; a refund keeps the due time. A faulting event falls behind by its own
+    # backoff, and a refunded row is never overtaken by a fresher one.
+    pending = sorted(batches.values(), key=oldest_due)
     stop: _Stop | None = None
-    # The batches come oldest due first. A stable sort puts the events whose rows spent the
-    # fewest attempts first, so an event that faults on every run cannot keep the others of
-    # its batch from being reached.
-    pending = sorted(batches.values(), key=lambda b: min(c.attempts for c in b))
     for index, batch in enumerate(pending):
         if stop is not None:
             await run.give_back(batch, stop.error)
