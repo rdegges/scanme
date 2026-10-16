@@ -10,8 +10,10 @@ the read requests the client makes, has the fields scanme writes (present and up
 reads (present; the two suppression flags boolean), and Check passed for the given program and
 status. It does not prove upsert, update-by-id, membership, or anything about another instance.
 
-Inputs come from the process environment only, never from server/.env. Missing inputs exit 1;
-so does any failure. The output names checks and codes only: no value, secret, or field list.
+Inputs come from the process environment only: the script does not read server/.env. Compose's
+`-e NAME` can still fill an unexported NAME from server/.env, so export all seven inputs.
+Missing inputs exit 1; so does any failure. The output names checks and codes only: no value,
+secret, or field list.
 """
 
 import asyncio
