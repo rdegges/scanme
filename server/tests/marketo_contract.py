@@ -170,8 +170,10 @@ PROGRAM = Route(
     sources=(PROGRAMS_PAGE, SWAGGER_ASSET),
     checked=CHECKED,
     facts="GET /rest/asset/v1/program/{id}.json. Permission: Read-Only Assets.",
-    observed_live=("the program's `channel` field names its channel (a wrong name fails Check)",),
-    uncited=("no result for an unknown program id (recorded as program_not_found)",),
+    observed_live=(
+        "the program's `channel` field names its channel (a wrong name fails Check)",
+        "no result for an unknown program id (recorded as program_not_found)",
+    ),
 )
 
 CHANNEL = Route(

@@ -246,8 +246,9 @@ def test_observed_live_holds_only_what_the_read_only_check_saw():
     assert contract.OBSERVED_LIVE == "2026-10-15"
     assert (TOKEN.uncited, len(TOKEN.observed_live)) == ((), 1)
     assert (LOOKUP.uncited, len(LOOKUP.observed_live)) == ((), 3)
-    assert len(PROGRAM.observed_live) == 1 and "channel" in PROGRAM.observed_live[0]
-    assert len(PROGRAM.uncited) == 1 and "unknown program id" in PROGRAM.uncited[0]
+    assert PROGRAM.uncited == () and len(PROGRAM.observed_live) == 2
+    assert "channel" in PROGRAM.observed_live[0]
+    assert "unknown program id" in PROGRAM.observed_live[1]
     assert CHANNEL.uncited == () and "progressionStatuses" in CHANNEL.observed_live[0]
     for row in (UPSERT_BY_EMAIL, UPDATE_BY_ID, MEMBERSHIP):
         assert row.observed_live == ()
