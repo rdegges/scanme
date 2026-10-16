@@ -727,3 +727,86 @@ async def test_a_move_to_an_email_only_marketo_knows_holds_a_collision_with_no_w
     assert (await _row(lead_id)).state == "synced"
     assert stub.people[old]["email"] == "mover@example.com"
     assert len(stub.people) == 2
+
+
+# --- third gate: the order of a run's events, and the dry-run fault path (spec §13 PR 9) ---- #
+
+
+async def test_a_due_retried_row_is_reached_while_fresh_events_keep_arriving(stub, monkeypatch):
+    """Liveness. Each run's call budget covers one event, and a fresh event arrives before
+    every run. A row that spent one attempt on a transient error and has been due the longest
+    must be reached within a few runs; the run must not put it behind every newer event. A
+    budget stop refunds its attempt, so a fewest-attempts-first order never lets it catch up."""
+    monkeypatch.setattr(marketo_sync, "MAX_CALLS_PER_RUN", 3)  # lookup, upsert, membership
+    owner = await _owner()
+    _, old = await _queued(owner, stub.fingerprint, "old.retry@example.com")
+    await _sql(
+        "UPDATE marketo_sync SET attempts = 1, next_attempt_at = now() - interval '1 hour', "
+        "last_error = 'Marketo http_5xx: Marketo server error' WHERE lead_id = :id",
+        id=old,
+    )
+    for n in range(4):
+        await _queued(owner, stub.fingerprint, f"fresh{n}@example.com")
+        assert (await _run(stub)).synced == 1  # the budget covers exactly one event
+        if (await _row(old)).state == "synced":
+            break
+    _assert_synced(await _row(old))
+
+
+async def test_a_dry_run_event_that_faults_on_every_run_ends_failed_after_the_tries(
+    stub, monkeypatch
+):
+    """The documented dry-run fault path: the rows stay claimed, the stale reclaim retries them
+    and spends the attempt, so a fault that repeats is bounded by MARKETO_MAX_TRIES."""
+    monkeypatch.setattr(settings, "marketo_max_tries", 2)
+    owner = await _owner()
+    event_id = await _event(owner, stub.fingerprint, dry_run=True)
+    _, lead_id = await _queued(owner, stub.fingerprint, event_id=event_id)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(marketo_sync, "run_dry", broken)
+    for _ in range(settings.marketo_max_tries):
+        with pytest.raises(RuntimeError):
+            await _run(stub)
+        row = await _row(lead_id)
+        assert (row.state, row.claim_token is not None) == ("running", True)
+        await _sql(
+            "UPDATE marketo_sync SET started_at = now() - interval '1 hour' WHERE lead_id = :id",
+            id=lead_id,
+        )
+    assert (await _run(stub)).claimed == 0
+    row = await _row(lead_id)
+    assert (row.state, row.claim_token, row.attempts) == ("failed", None, 2)
+    assert row.last_error == marketo_sync.STALE_CLAIM_ERROR
+    assert stub.calls == []  # a dry run never reaches Marketo
+
+
+async def test_a_fault_on_a_membership_resume_spends_the_attempt_and_resumes_without_an_upsert(
+    stub,
+):
+    """A row at phase='upserted' is not sent by this run (`sent` is False), so a fault in its
+    lookup requeues it with the attempt spent; the upsert still stands, and the next run
+    resumes at membership."""
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+    stub.fail_next("set_program_status", MarketoError("connection"))
+    await _run(stub)
+    assert (await _row(lead_id)).phase == "upserted"
+    await _due(lead_id)
+    _break_once(stub, "lookup")
+    with pytest.raises(RuntimeError):
+        await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.phase, row.attempts, row.claim_token) == (
+        "queued", "upserted", 2, None,
+    )
+    assert row.last_error == "unexpected_error"
+    assert await _leased() == 0
+    await _due(lead_id)
+    stub.calls.clear()
+    await _run(stub)
+    assert stub.calls == ["lookup", "set_program_status"]
+    _assert_synced(await _row(lead_id))
+    assert len(stub.people) == 1
