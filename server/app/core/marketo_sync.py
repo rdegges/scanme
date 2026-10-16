@@ -1166,9 +1166,11 @@ async def release_claim(
     looked_up: bool = False,
 ) -> bool:
     """Give a claimed row back before anything was disclosed: held with the reason a
-    re-validation found, or queued again (due at `not_before`, else now). The claim does not
-    count as an attempt, because Marketo saw nothing: the attempt is refunded and `claim_at`
-    cleared, so an earlier failure cannot come back through a hold. `error` is a fixed
+    re-validation found, or queued again. The claim does not count as an attempt, because
+    Marketo saw nothing: the attempt is refunded and `claim_at` cleared, so an earlier
+    failure cannot come back through a hold. A refund is an exact undo: the row keeps the due
+    time it had before the claim (the claim never writes it), unless `not_before` sets a
+    throttle's backoff or a lease's wait. `error` is a fixed
     message for `last_error`; `looked_up` dates a hold that a Marketo lookup decided
     (`last_attempt_at` is a suppression's as-of). False when the claim was taken over: then
     nothing is written."""
@@ -1183,8 +1185,8 @@ async def release_claim(
         "attempts": func.greatest(s.attempts - 1, 0),
         "updated_at": func.now(),
     }
-    if hold_reason is None:
-        values["next_attempt_at"] = func.now() if not_before is None else not_before
+    if hold_reason is None and not_before is not None:
+        values["next_attempt_at"] = not_before  # a throttle's backoff, or a lease's wait
     if error is not None:
         values["last_error"] = error
     if looked_up:

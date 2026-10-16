@@ -355,3 +355,27 @@ async def test_a_locked_sibling_still_gets_its_conflict_hold_after_a_move(stub):
         await holding.close()
     await asyncio.wait_for(mover, timeout=20)
     assert await _state(second) == ("held", "marketo_email_conflict")
+
+
+async def test_a_refund_with_no_throttle_leaves_the_due_time_as_it_was(stub, monkeypatch):
+    """A refund is an exact undo: the attempt and the due time come back as before the claim.
+    Both through release_claim itself and through a run that stops on its call budget."""
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint, "due.kept@example.com")
+    await _sql(
+        "UPDATE marketo_sync SET next_attempt_at = timestamptz '2026-01-02 03:04:05+00' "
+        "WHERE lead_id = :id", id=lead_id,
+    )
+    due = (await _row(lead_id)).next_attempt_at
+    async with SessionLocal() as db, db.begin():
+        [claim] = await marketo_sync.claim_rows(db)
+    assert (await _row(lead_id)).next_attempt_at == due  # the claim leaves it alone
+    async with SessionLocal() as db, db.begin():
+        assert await marketo_sync.release_claim(db, claim)
+    row = await _row(lead_id)
+    assert (row.state, row.attempts, row.next_attempt_at) == ("queued", 0, due)
+
+    monkeypatch.setattr(marketo_sync, "MAX_CALLS_PER_RUN", 1)  # the lookup only
+    await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.attempts, row.next_attempt_at) == ("queued", 0, due)
