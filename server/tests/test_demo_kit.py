@@ -197,3 +197,28 @@ async def test_simulator_follow_up_marks_own_lead(api, db_session):
     assert len(changed) == 1
     assert changed[0]["updated_by"] == changed[0]["captured_by"]
     assert await _counts(db_session) == counts  # a follow-up captures nothing
+
+
+async def test_simulator_signs_in_again_before_tokens_expire(api, db_session):
+    now = [0.0]
+    sim = await _simulator(api, photo_share=0.0, monotonic=lambda: now[0])
+    for mate in sim.teammates:
+        mate.token = "expired"  # what every token is after ACCESS_TOKEN_TTL_SECONDS
+    now[0] = sim.renew_after
+    before = await _counts(db_session)
+    await sim.tick()
+    await sim.report_extractions()
+    assert await _counts(db_session) == (before[0], before[1], before[2] + 1)
+    assert sum(mate.token != "expired" for mate in sim.teammates) >= 1
+
+
+async def test_restarted_simulator_keeps_badges_spent_while_extracting(api):
+    async def record(url, body, content_type):
+        pass
+
+    sim = await _simulator(api, photo_share=1.0, upload=record)
+    await sim.tick()
+    (spent,) = sim.used_badges
+    # Extraction has not run, so the photo lead has no name or email yet.
+    again = await Simulator.connect(api, rng=random.Random(6), out=lambda _: None)
+    assert again.used_badges == {spent}
