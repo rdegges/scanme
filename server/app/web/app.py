@@ -25,6 +25,7 @@ from app.core import (
     auth,
     company,
     consent,
+    enrichment_jobs,
     idempotency,
     lead_views,
     marketo,
@@ -47,7 +48,7 @@ from app.core.request_id import get_request_id
 from app.database import SessionLocal, get_db
 from app.deps import CurrentUser
 from app.models import Event, EventCustomField, ExtractionJob, Lead, PhotoCleanup, User
-from app.schemas import EmailStartRequest
+from app.schemas import EmailStartRequest, LeadEnrichmentOut
 from app.web.views import ASSET_ROOT, clear_cookie, error_page, page, set_cookie
 
 web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -639,6 +640,7 @@ def _event_changes(data: dict) -> dict:
     if not changes["starts_at"]:
         raise configuration.EventInvalid("Enter a start date.")
     changes["leaderboard_enabled"] = data.get("leaderboard_enabled") == "on"
+    changes["auto_enrich"] = data.get("auto_enrich") == "on"
     return changes
 
 
@@ -667,6 +669,8 @@ def _event_differs(values: dict, current: Event) -> set[str]:
             differs.add(field)
     if bool(values.get("leaderboard_enabled")) != current.leaderboard_enabled:
         differs.add("leaderboard_enabled")
+    if bool(values.get("auto_enrich")) != current.auto_enrich:
+        differs.add("auto_enrich")
     return differs
 
 
@@ -705,6 +709,7 @@ def _event_form(
         consent_basis=configuration.DEFAULT_CONSENT_BASIS,
         notice_version=configuration.DEFAULT_NOTICE_VERSION,
         form_token=uuid.uuid4(),
+        enrichment_provider=settings.enrichment_provider,
     )
 
 
@@ -745,6 +750,7 @@ def _event_values(event: Event) -> dict:
         "description": event.description or "",
         "campaign_name": event.campaign_name or "",
         "leaderboard_enabled": event.leaderboard_enabled,
+        "auto_enrich": event.auto_enrich,
     }
 
 
@@ -786,6 +792,7 @@ async def event_new(request: Request, db: AsyncSession = Depends(get_db, scope="
         "description": "",
         "campaign_name": "",
         "leaderboard_enabled": defaults.default_leaderboard_enabled,
+        "auto_enrich": False,
     }
     return _event_form(request, user, mode="new", values=values)
 
@@ -801,6 +808,7 @@ async def event_create(
     user = await _manager(request, db)
     values = {f: data.get(f, "") for f in _EVENT_FORM_FIELDS}
     values["leaderboard_enabled"] = data.get("leaderboard_enabled") == "on"
+    values["auto_enrich"] = data.get("auto_enrich") == "on"
     try:
         form_token = uuid.UUID(data.get("form_token", ""))
     except ValueError as exc:
@@ -898,6 +906,7 @@ async def event_settings_save(
     actor = CurrentUser(id=user.id, role=user.role)
     values = {f: data.get(f, "") for f in _EVENT_FORM_FIELDS}
     values["leaderboard_enabled"] = data.get("leaderboard_enabled") == "on"
+    values["auto_enrich"] = data.get("auto_enrich") == "on"
     try:
         if action == "archive":
             changes = {"status": "archived"}
@@ -969,6 +978,7 @@ async def event_duplicate_form(
         "description": source.description or "",
         "campaign_name": "",  # cleared by default: a new event is usually a new campaign
         "leaderboard_enabled": source.leaderboard_enabled,
+        "auto_enrich": source.auto_enrich,
     }
     return _event_form(
         request,
@@ -997,6 +1007,7 @@ async def event_duplicate(
         raise HTTPException(400) from exc
     values = {f: data.get(f, "") for f in _EVENT_FORM_FIELDS}
     values["leaderboard_enabled"] = data.get("leaderboard_enabled") == "on"
+    values["auto_enrich"] = data.get("auto_enrich") == "on"
     try:
         form_token = uuid.UUID(data.get("form_token", ""))
     except ValueError as exc:
@@ -1036,10 +1047,11 @@ async def event_duplicate(
             location=changes["location"],
             description=changes["description"],
             leaderboard_enabled=changes["leaderboard_enabled"],
+            auto_enrich=changes["auto_enrich"],
             consent_basis=configuration.DEFAULT_CONSENT_BASIS,
             notice_version=configuration.DEFAULT_NOTICE_VERSION,
             request_id=request_id,
-            changed_fields=[f for f in _EVENT_FORM_FIELDS] + ["leaderboard_enabled"],
+            changed_fields=[f for f in _EVENT_FORM_FIELDS] + ["leaderboard_enabled", "auto_enrich"],
         )
     except configuration.EventChanged:
         await idempotency.release(db, claimed.receipt_id)
@@ -1580,6 +1592,88 @@ def _extraction_summary(lead: Lead, job: ExtractionJob | None) -> str:
     return f"Read from the badge photo. Check the details.{confidence}"
 
 
+# The email lookup's reason codes (app.core.enrichment, app.core.enrichment_jobs) as one plain
+# sentence each, worded like the iPhone app's lead screen.
+_LOOKUP_REASONS = {
+    "providers_agree": "Sumble and Claude independently returned the same address.",
+    "low_confidence": "The match is not strong enough to add it for you.",
+    "single_provider": "Only one source found it. Check it before you use it.",
+    "sumble_only": "Only Sumble found it. Check it before you use it.",
+    "unconfirmed_domain": (
+        "The email domain does not match the company. Check it before you use it."
+    ),
+    "providers_disagree": "The sources found different emails. Check it before you use it.",
+    "consumer_mail": "Only a personal email turned up, so it was not added.",
+    "email_in_use": "Another lead at this event already has this email.",
+    "email_present": "The lead already had an email, so this one was not added.",
+    "rep_edited": "A teammate cleared the email by hand, so this one was not added.",
+    "not_primary": "This lead is a duplicate, so the email was not added.",
+    "input_changed": "The name or company changed during the lookup, so its answer was not used.",
+    "daily_cap": "Waiting: the daily lookup limit is reached.",
+    "provider_forbidden": "The lookup service did not answer.",
+    "provider_error": "The lookup service did not answer.",
+    "not_found": "No source found a work email.",
+}
+_PROVIDER_NAMES = {"sumble": "Sumble", "claude": "Claude"}
+
+
+def _providers_phrase(providers: list[str]) -> str | None:
+    """Provider names as people say them ("Sumble and Claude"), or None for none. Order is
+    kept and repeats are dropped."""
+    keys = dict.fromkeys(p.strip().lower() for p in providers if p.strip())
+    names = [_PROVIDER_NAMES.get(k, k.capitalize()) for k in keys]
+    if len(names) < 2:
+        return names[0] if names else None
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _lookup_card(view: LeadEnrichmentOut | None) -> dict | None:
+    """What the read-only Work email lookup card shows, or None for no card: the lead never
+    had a lookup, or it was skipped (nothing was sent). The address, its confidence, and its
+    providers show only while there is an address to show; the view already hides a personal
+    one."""
+    if view is None or view.state == "skipped":
+        return None
+    reason = _LOOKUP_REASONS.get(view.reason or "")
+    candidate = False
+    if view.state in ("queued", "running"):
+        label, tone = "Looking up…", ""
+        if view.reason != "daily_cap":
+            reason = "This can take a minute."
+    elif view.state == "not_found":
+        label, tone = "Not found", ""
+        reason = reason or _LOOKUP_REASONS["not_found"]
+    elif view.state == "failed":
+        label, tone = "Couldn’t finish", "review"
+        reason = reason or _LOOKUP_REASONS["provider_error"]
+    elif view.state in ("done", "no_change"):
+        if view.written and view.email:
+            label, tone, candidate = "Found and saved", "ok", True
+        elif view.email:
+            label, tone, candidate = "Needs your review", "review", True
+            if view.reason == "providers_agree":
+                # The address this lookup wrote was changed afterwards.
+                reason = "Sumble and Claude returned this address. The email was changed later."
+        elif view.reason == "consumer_mail":
+            label, tone = "Not found", ""
+        else:
+            label, tone = "Couldn’t finish", "review"
+    else:
+        return None  # a state this portal does not know
+    percent = None
+    if candidate and view.confidence is not None:
+        percent = math.floor(min(max(view.confidence, 0.0), 1.0) * 100 + 0.5)
+    return {
+        "label": label,
+        "tone": tone,
+        "email": view.email if candidate else None,
+        "percent": percent,
+        "providers": _providers_phrase(view.providers) if candidate else None,
+        "reason": reason,
+        "simulated": view.simulated,
+    }
+
+
 def _chosen_options(value) -> list[str]:
     """A multiple-choice answer as its trimmed options. The phone stores a comma-joined string
     (options cannot contain commas); the API also accepts a list."""
@@ -1632,6 +1726,7 @@ async def _lead_page(
     ).scalar_one_or_none()
     _, decision = consent.effective(lead.consent_method, lead.consent_decision)
     pipeline = (await marketo_sync.lead_pipelines(db, [lead.id])).get(lead.id)
+    lookup = (await enrichment_jobs.lead_enrichments(db, [lead])).get(lead.id)
     current_values = {name: getattr(lead, name) or "" for name in _LEAD_FIELDS}
     current_values["hot_flag"] = lead.hot_flag
     current_values["needs_review"] = lead.needs_review
@@ -1699,6 +1794,7 @@ async def _lead_page(
         state_labels=_MARKETO_STATES,
         hold_labels=_HOLD_LABELS,
         simulated=settings.marketo_provider == "stub",
+        lookup=_lookup_card(lookup),
     )
 
 
