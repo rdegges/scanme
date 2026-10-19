@@ -1624,6 +1624,15 @@ _LOOKUP_REASONS = {
     "not_found": "No source found a work email.",
 }
 _PROVIDER_NAMES = {"sumble": "Sumble", "claude": "Claude"}
+_HIDDEN_BEST_REASONS = (
+    "providers_agree",
+    "low_confidence",
+    "single_provider",
+    "sumble_only",
+    "unconfirmed_domain",
+    "providers_disagree",
+    None,
+)
 
 
 def _providers_phrase(providers: list[str]) -> str | None:
@@ -1666,7 +1675,10 @@ def _lookup_card(view: LeadEnrichmentOut | None) -> dict | None:
         elif view.reason == "consumer_mail":
             label, tone = "Not found", ""
         else:
-            label, tone = "Couldn’t finish", "review"
+            label, tone = "Not found", ""
+            # The view hid the best candidate (a personal address) under a decision reason.
+            if view.reason in _HIDDEN_BEST_REASONS:
+                reason = "The strongest answer was a personal email, so nothing was added."
     else:
         return None  # a state this portal does not know
     percent = None
