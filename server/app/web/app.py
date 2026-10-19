@@ -1043,6 +1043,9 @@ async def event_duplicate(
             location=changes["location"],
             description=changes["description"],
             leaderboard_enabled=changes["leaderboard_enabled"],
+            # The form has no auto-enrich switch yet, so a copy never starts paid lookups the
+            # admin did not see.
+            auto_enrich=False,
             consent_basis=configuration.DEFAULT_CONSENT_BASIS,
             notice_version=configuration.DEFAULT_NOTICE_VERSION,
             request_id=request_id,

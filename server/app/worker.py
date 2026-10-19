@@ -220,6 +220,7 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
             lead.extraction_state, lead.needs_review = "needs_review", True
             job.state, job.error = "refused", None
             await touch(db, lead)
+            await _queue_enrichment(db, lead)
             return "needs_review"
 
         # Drop an invalid email rather than persisting garbage.
@@ -277,7 +278,17 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
             await consent.mark_group_reevaluate(
                 db, lead.event_id, *(e for e in (old_email, lead.email) if e)
             )
+        await _queue_enrichment(db, lead)
         return lead.extraction_state
+
+
+async def _queue_enrichment(db: AsyncSession, lead: Lead) -> None:
+    """Extraction finished without an email: the auto policy may queue a lookup, in this
+    transaction, so the lead the phone polls next already says queued (spec ENR-2). Imported
+    here for the same reason as consent above."""
+    from app.core import enrichment_jobs
+
+    await enrichment_jobs.queue_auto(db, lead)
 
 
 async def _finalize(job_id, lead_id, *, lead_state, job_state, error) -> None:
@@ -609,6 +620,35 @@ async def sync_marketo_leads(ctx: dict) -> int:
     return run.synced
 
 
+# One enrichment run claims at most ENRICHMENT_CONCURRENCY attempts and runs them at once, each
+# cut off at its deadline D (app.core.enrichment_jobs, 240 s). The run's timeout T is above D, so
+# the write-backs finish, and below the stale-claim age S (600 s), so a run that is cut off has
+# stopped before another worker may take over its claims: D < T < S.
+ENRICHMENT_RUN_TIMEOUT_SECONDS = 300
+
+
+async def enrich_leads(ctx: dict) -> int:
+    """Run due email lookups (spec ENR-2). With `ENRICHMENT_PROVIDER=disabled` this is a no-op:
+    no session, no statement, no write. Logs counts only, never a name or an address."""
+    if settings.enrichment_provider == "disabled":
+        return 0
+    from app.core import enrichment_jobs
+
+    run = await enrichment_jobs.run_due()
+    if run.claimed:
+        logger.info(
+            "enrichment: %d job(s) claimed, %d written, %d for review, %d not found",
+            run.claimed, run.count("written"), run.count("review"), run.count("not_found"),
+        )
+    failed = run.count("failed") + run.count("error") + run.cut_off
+    if failed or run.count("timed_out") or run.count("capped"):
+        logger.warning(
+            "enrichment: %d job(s) failed, %d timed out, %d held by ENRICHMENT_DAILY_CAP",
+            failed, run.count("timed_out"), run.count("capped"),
+        )
+    return run.count("written")
+
+
 async def startup(ctx: dict) -> None:
     """Refuse to run with Marketo settings this process cannot honor (spec MKT-1), then hold one
     client for the worker's lifetime and record its connection as the current one (MKT-3).
@@ -655,6 +695,13 @@ class WorkerSettings:
             minute=set(range(60)),
             second=5,
             timeout=MARKETO_SYNC_TIMEOUT_SECONDS,
+            max_tries=1,
+        ),
+        # Like the Marketo push: each job's `attempts` is the retry budget, never ARQ's.
+        cron(
+            enrich_leads,
+            second={0, 20, 40},
+            timeout=ENRICHMENT_RUN_TIMEOUT_SECONDS,
             max_tries=1,
         ),
     ]

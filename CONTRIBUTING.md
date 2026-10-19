@@ -22,5 +22,5 @@ or local deployment state. Database changes need a new Alembic migration; do not
 migration that another deployment may already have applied.
 
 The project deliberately focuses on capture, review, and export. Discuss broad features before
-building them. Marketo is the one CRM integration; other CRM connectors, enrichment, and
-multi-organization tenancy are not current scope.
+building them. Marketo is the one CRM integration; other CRM connectors, enrichment beyond the
+optional work-email lookup, and multi-organization tenancy are not current scope.

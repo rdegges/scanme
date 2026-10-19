@@ -6,10 +6,11 @@ Every metadata or question mutation locks the event row and increments its
 omit the precondition — their successful writes still increment the revision, so a portal form
 open at the time will notice.
 
-Duplication copies setup only: location, description, time zone, leaderboard switch, and the
-active custom-question definitions (new UUIDs, same keys). Leads, photos, retired fields,
-status, capture attribution, activity, and the campaign name are not copied; consent settings
-come from the server defaults, not the source. Everything happens in one transaction.
+Duplication copies setup only: location, description, time zone, the leaderboard and
+auto-enrich switches, and the active custom-question definitions (new UUIDs, same keys). Leads,
+photos, retired fields, status, capture attribution, activity, and the campaign name are not
+copied; consent settings come from the server defaults, not the source. Everything happens in
+one transaction.
 """
 
 import unicodedata
@@ -35,6 +36,7 @@ METADATA_FIELDS = (
     "campaign_name",
     "status",
     "leaderboard_enabled",
+    "auto_enrich",
 )
 
 
@@ -142,6 +144,7 @@ async def create(
     consent_basis: str | None = None,
     notice_version: str | None = None,
     changed_fields: list[str] | None = None,
+    auto_enrich: bool = False,
 ) -> Event:
     """Create an event (spec EVT-1); the API and the portal both call this."""
     _check_lengths(
@@ -169,6 +172,7 @@ async def create(
         consent_basis=consent_basis or DEFAULT_CONSENT_BASIS,
         notice_version=notice_version or DEFAULT_NOTICE_VERSION,
         leaderboard_enabled=leaderboard_enabled,
+        auto_enrich=auto_enrich,
         created_by=actor.id,
     )
     db.add(event)
@@ -189,6 +193,8 @@ async def create(
         ]
         if not leaderboard_enabled:
             changed_fields.append("leaderboard_enabled")
+        if auto_enrich:
+            changed_fields.append("auto_enrich")
     await activity.record(
         db,
         actor_id=actor.id,
@@ -301,6 +307,7 @@ async def duplicate(
     location: str | None = ...,
     description: str | None = ...,
     leaderboard_enabled: bool | None = None,
+    auto_enrich: bool | None = None,
 ) -> tuple[Event, list[EventCustomField]]:
     """Create a new event from `source_id`'s setup in one transaction (spec EVT-2).
 
@@ -308,12 +315,14 @@ async def duplicate(
     reviewed. A failure copying any field raises and rolls the whole thing back."""
     source = await lock_event(db, source_id, expected_revision=source_revision)
     # The form pre-fills location, description, and the leaderboard switch from the source and
-    # lets the admin change them before creating; an omitted override means "copy".
+    # lets the admin change them before creating; an omitted override means "copy". The
+    # auto-enrich switch follows the same rule.
     final_location = source.location if location is ... else location
     final_description = source.description if description is ... else description
     final_leaderboard = (
         source.leaderboard_enabled if leaderboard_enabled is None else leaderboard_enabled
     )
+    final_auto_enrich = source.auto_enrich if auto_enrich is None else auto_enrich
     zone = timezone or source.timezone
     _check_lengths(
         {
@@ -340,6 +349,7 @@ async def duplicate(
         consent_basis=consent_basis,
         notice_version=notice_version,
         leaderboard_enabled=final_leaderboard,
+        auto_enrich=final_auto_enrich,
         created_by=actor.id,
     )
     db.add(event)

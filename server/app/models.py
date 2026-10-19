@@ -49,6 +49,8 @@ CONSENT_DECISIONS = ("not_asked", "pending", "granted", "declined")
 CONSENT_MODES = ("event_default", "attendee_opt_in")
 DEDUP_STATES = ("primary", "duplicate")
 MARKETO_SYNC_STATES = ("held", "queued", "running", "synced", "failed", "dry_run")
+ENRICHMENT_STATES = ("queued", "running", "done", "no_change", "not_found", "failed", "skipped")
+ENRICHMENT_DECISIONS = ("agreed", "single", "conflict", "none")
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
@@ -239,6 +241,11 @@ class Event(Base):
     )
     marketo_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     marketo_check_digest: Mapped[str | None] = mapped_column(String(64))
+    # Look up a missing work email for this event's new leads (spec ENR-2). Off by default:
+    # each lookup sends the attendee's name and company to the enrichment providers.
+    auto_enrich: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(
@@ -533,6 +540,48 @@ class MarketoSync(Base):
     synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = _created()
+
+
+class EnrichmentJob(Base):
+    """One email lookup for one lead (spec ENR-2). `claim_token` names the worker attempt that
+    may write; `candidates` holds at most three ranked candidates and never their sources.
+    `written_email` is set only on the job that wrote the lead's email."""
+
+    __tablename__ = "enrichment_job"
+
+    id: Mapped[uuid.UUID] = _pk()
+    lead_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lead.id", ondelete="CASCADE"))
+    state: Mapped[str] = mapped_column(String(12), nullable=False, default="queued")
+    reason: Mapped[str | None] = mapped_column(String(40))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error: Mapped[str | None] = mapped_column(String(200))
+    decision: Mapped[str | None] = mapped_column(String(12))
+    email: Mapped[str | None] = mapped_column(String(320))
+    confidence: Mapped[float | None] = mapped_column(Float)
+    candidates: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    written_email: Mapped[str | None] = mapped_column(String(320))
+    provider: Mapped[str | None] = mapped_column(String(16))
+    provider_version: Mapped[str | None] = mapped_column(String(80))
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    claim_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+
+
+class EnrichmentQuota(Base):
+    """Provider attempts started on one UTC day; the worker reserves one per attempt."""
+
+    __tablename__ = "enrichment_quota"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class SyncReceipt(Base):

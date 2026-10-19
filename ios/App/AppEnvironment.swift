@@ -146,6 +146,13 @@ final class AppEnvironment {
             // UITEST_LEADERBOARD_TIED=1 serves one with two reps tied for first on Best Notes.
             // UITEST_LIST_FAILS=<skip>:<fail> fails the lead-list and stats reads after <skip> good
             // ones, <fail> times each, then lets them through (a refresh failure, then recovery).
+            // UITEST_ENRICHMENT=written|review runs the server's email lookup on leads without an
+            // email; UITEST_ENRICHMENT_DELAY=<seconds> keeps it running that long.
+            let enrichment: FakeAPI.Enrichment = switch uiEnv["UITEST_ENRICHMENT"] {
+            case "written": .written
+            case "review": .review
+            default: .none
+            }
             let fake = FakeAPI(
                 authMethods: methods, teammate: teammate, role: uiEnv["UITEST_ROLE"] ?? "owner", authFault: fault,
                 eventsOffline: uiEnv["UITEST_EVENTS_OFFLINE"] == "1",
@@ -155,7 +162,9 @@ final class AppEnvironment {
                 extractionDelay: .seconds(uiEnv["UITEST_EXTRACTION_DELAY"].flatMap(Double.init) ?? 0),
                 leaderboardEmpty: uiEnv["UITEST_LEADERBOARD_EMPTY"] == "1",
                 leaderboardTied: uiEnv["UITEST_LEADERBOARD_TIED"] == "1",
-                readFaults: Self.readFaults(uiEnv["UITEST_LIST_FAILS"])
+                readFaults: Self.readFaults(uiEnv["UITEST_LIST_FAILS"]),
+                enrichment: enrichment,
+                enrichmentDelay: .seconds(uiEnv["UITEST_ENRICHMENT_DELAY"].flatMap(Double.init) ?? 0)
             )
             // UITEST_APPEARANCE=dark renders the whole app in dark mode for the screenshot tour.
             forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil

@@ -74,6 +74,10 @@ final class LeadRecord {
     // only these, so two reps editing different fields of one lead never clobber each other, and
     // a pull never overwrites an unsynced local edit.
     var dirtyFieldsJSON: String? = nil
+    // The server's email lookup for this lead (`LeadOut.enrichment`), as JSON so the model stays
+    // flat. Server-owned and display-only: it is never sent back. Default nil so an existing
+    // on-disk store lightweight-migrates.
+    var enrichmentJSON: String? = nil
 
     init(
         clientUUID: UUID = UUID(),
@@ -174,6 +178,18 @@ final class LeadRecord {
         )
     }
 
+    /// The server's email lookup, round-tripped through `enrichmentJSON`.
+    var enrichment: LeadEnrichment? {
+        get {
+            guard let json = enrichmentJSON, let data = json.data(using: .utf8) else { return nil }
+            return try? JSONDecoder().decode(LeadEnrichment.self, from: data)
+        }
+        set {
+            let json = newValue.flatMap { (try? JSONEncoder().encode($0)).flatMap { String(data: $0, encoding: .utf8) } }
+            if json != enrichmentJSON { enrichmentJSON = json }
+        }
+    }
+
     var dirtyFields: Set<LeadField> {
         get {
             guard let json = dirtyFieldsJSON, let data = json.data(using: .utf8) else { return [] }
@@ -261,6 +277,7 @@ final class LeadRecord {
         updatedByName = lead.updatedByName
         serverUpdatedAt = lead.updatedAt
         if let state = lead.extractionState { extractionState = ExtractionState(rawValue: state) }
+        enrichment = lead.enrichment
         serverLeadID = lead.id
         status = .synced
     }

@@ -80,6 +80,7 @@ async def create_event(
             description=body.description,
             campaign_name=body.campaign_name,
             leaderboard_enabled=body.leaderboard_enabled,
+            auto_enrich=body.auto_enrich,
             consent_basis=body.consent_basis,
             notice_version=body.notice_version,
             changed_fields=list(body.model_dump(exclude_unset=True).keys()),
@@ -358,8 +359,9 @@ async def duplicate_event(
     request_id: str = Depends(get_request_id),
 ):
     """New event from this one's setup (spec EVT-2): location, description, time zone,
-    leaderboard switch, and active questions with new IDs. Leads, photos, retired questions,
-    status, and the campaign name are not copied; consent settings are the server defaults.
+    leaderboard and auto-enrich switches, and active questions with new IDs. Leads, photos,
+    retired questions, status, and the campaign name are not copied; consent settings are the
+    server defaults.
     All-or-nothing in one transaction. An optional UUID `Idempotency-Key` makes a retried or
     double-submitted request return the first result instead of a second event."""
     receipt = None
