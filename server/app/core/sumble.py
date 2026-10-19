@@ -415,6 +415,10 @@ class SumbleClient:
                     timeout=min(self._request_timeout, remaining),
                 )
                 status = resp.status_code
+            except httpx.DecodingError:
+                # A corrupt body (bad gzip from a proxy, a cut transfer) is not a transport
+                # error, but it is the same kind of transient fault.
+                raise SumbleError("sumble_bad_response", retryable=True) from None
             except httpx.TransportError as exc:
                 status = None
                 if isinstance(exc, httpx.TimeoutException):
@@ -423,7 +427,7 @@ class SumbleClient:
                 if status == 200:
                     try:
                         data = resp.json()
-                    except ValueError:
+                    except (ValueError, httpx.DecodingError):
                         raise SumbleError("sumble_bad_response", retryable=True) from None
                     if not isinstance(data, dict):
                         raise SumbleError("sumble_bad_response", retryable=True)
