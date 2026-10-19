@@ -21,6 +21,7 @@ private actor ControlAPI: ScanmeAPI {
     private var statsDelay: Duration?
     private var listLeadsError: (any Error)?
     private var failCreateEvent = false
+    private var patchError: (any Error)?
 
     init(base: FakeAPI) { self.base = base }
 
@@ -30,6 +31,7 @@ private actor ControlAPI: ScanmeAPI {
     func setStatsDelay(_ delay: Duration?) { statsDelay = delay }
     func setListLeadsError(_ error: (any Error)?) { listLeadsError = error }
     func setFailCreateEvent(_ fail: Bool) { failCreateEvent = fail }
+    func setPatchError(_ error: (any Error)?) { patchError = error }
 
     func setFailListLeads(_ fail: Bool) { failListLeads = fail }
     func setFailListEvents(_ fail: Bool) { failListEvents = fail }
@@ -39,6 +41,7 @@ private actor ControlAPI: ScanmeAPI {
     func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
         patches.append(patch)
         if let patchDelay { try await Task.sleep(for: patchDelay) }
+        if let patchError { throw patchError }
         return try await base.patchLead(id, patch)
     }
     func listLeads(eventId: UUID) async throws -> LeadListResponse {
@@ -207,6 +210,42 @@ final class TeamSyncCorrectnessTests: XCTestCase {
             patch.notes = .set("new")
             return patch
         }())
+    }
+
+    /// A 409 stalls an edit to the notes: the field stays dirty and auto-sync stops retrying it.
+    /// The rep's next Save, with nothing changed on the screen, queues it again and sends exactly
+    /// the notes, and nothing else.
+    func testUnchangedSaveRequeuesAStalledEditAndSendsOnlyItsFields() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "Stalled")
+        let lead = LeadRecord(eventID: eventID, email: "ada@example.com", firstName: "Ada")
+        container.mainContext.insert(lead)
+        await sync.sync(lead)
+        XCTAssertEqual(lead.status, .synced)
+
+        await api.setPatchError(APIError(status: 409, message: "lead changed"))
+        LeadDetailView.commit(text: [.notes: "Call Tuesday"], hotFlag: nil, answers: [:], fields: [], to: lead)
+        await sync.syncEdit(lead)
+        XCTAssertFalse(lead.pendingEditSync, "precondition: the 409 stalled the edit")
+        XCTAssertEqual(lead.dirtyFields, [.notes])
+        XCTAssertNotNil(lead.lastError)
+
+        await api.setPatchError(nil)
+        LeadDetailView.commit(text: [:], hotFlag: nil, answers: [:], fields: [], to: lead)
+        XCTAssertTrue(lead.pendingEditSync, "Save queues the stalled edit again")
+        XCTAssertNil(lead.lastError)
+        XCTAssertEqual(lead.dirtyFields, [.notes], "and marks no new field")
+        await sync.syncEdit(lead)
+
+        var notesOnly = LeadPatch()
+        notesOnly.notes = .set("Call Tuesday")
+        let patches = await api.patches
+        XCTAssertEqual(patches.count, 2)
+        XCTAssertEqual(patches.last, notesOnly, "the retry carries exactly the notes")
+        XCTAssertFalse(lead.pendingEditSync)
+        XCTAssertTrue(lead.dirtyFields.isEmpty)
+        XCTAssertNil(lead.lastError)
     }
 
     // MARK: Item 2 — opening a lead applies the server's corrections

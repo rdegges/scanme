@@ -379,7 +379,7 @@ struct LeadDetailView: View {
         }
         Haptics.capture()
         dismiss()
-        // Nothing changed means nothing is marked dirty and nothing is sent.
+        // With no change and no stalled edit, nothing is queued and nothing is sent.
         if lead.pendingEditSync { Task { await sync.syncEdit(lead) } }
     }
 
@@ -388,10 +388,16 @@ struct LeadDetailView: View {
     /// server-written value in other fields survive. `hotFlag` is nil and `answers` empty when the
     /// rep left them alone. Save also completes review. With no change, nothing is marked and no
     /// PATCH is queued. (`markDirty` queues it; it waits for a server id when the ingest is pending.)
+    /// A stalled edit (a PATCH the server rejected keeps its fields dirty but stops retrying) is
+    /// queued again by any Save, with no new field marked: that is how the rep retries it.
     static func commit(
         text edits: [LeadField: String?], hotFlag: Bool?, answers edited: [UUID: String],
         fields: [CustomFieldOut], to lead: LeadRecord
     ) {
+        if !lead.dirtyFields.isEmpty, !lead.pendingEditSync {
+            lead.pendingEditSync = true
+            lead.lastError = nil
+        }
         func set<T: Equatable>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
             guard lead[keyPath: keyPath] != value else { return }
             lead[keyPath: keyPath] = value
