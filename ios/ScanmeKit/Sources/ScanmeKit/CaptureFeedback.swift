@@ -49,24 +49,36 @@ public enum CaptureOutcome: Sendable, Equatable {
 /// Plain words for the sync errors a rep sees. `SyncService` stores "<status>: <server detail>"
 /// (or "edit not synced (<status>): <detail>") in `lastError`; the server's detail is written for
 /// developers ("request failed", "lead rejected"), so the list shows what happened and what to do.
+/// The list shows this text in red only once automatic retries have stopped, so every retryable
+/// case tells the rep to retry by hand.
 public enum SyncErrorText {
+    static let retry = "Swipe left and tap Retry."
+
     public static func forRep(_ stored: String) -> String {
         let edit = stored.hasPrefix("edit not synced")
         guard let status = statusCode(in: stored) else { return stored }
+        // No HTTP status at all ("-1: no HTTP response", a bad upload URL): the request never
+        // reached the server.
+        if status <= 0 {
+            return edit ? "Your last edit wasn't saved. Couldn't reach the server. \(retry)"
+                        : "Couldn't reach the server. \(retry)"
+        }
         let what = edit ? "Your last edit wasn't saved to the server." : "This lead wasn't saved to the server."
         let why: String = switch status {
         case 400, 422: "Some details weren't accepted. Open the lead, check the email and answers, then save."
         case 403: "Your account can't make this change. Ask an admin."
         case 404: "The event or lead no longer exists on the server."
+        // The same send still running on the server is a 409 too; only a real conflict names the email.
+        case 409 where stored.contains("in flight"): retry
         case 409: "Another lead at this event already uses this email. Open the lead and check it."
         case 413: "The photo is too large to upload."
-        case 429, 500...599: "The server is busy. It will try again."
-        default: "Swipe left on the lead to try again."
+        case 429, 500...599: "The server is busy. \(retry)"
+        default: retry
         }
         return "\(what) \(why)"
     }
 
-    /// The HTTP status at the start of a stored error ("422: …" or "edit not synced (422): …").
+    /// The HTTP status at the start of a stored error ("422: …", "-1: …", or "edit not synced (422): …").
     static func statusCode(in stored: String) -> Int? {
         let digits: Substring
         if stored.hasPrefix("edit not synced ("), let close = stored.firstIndex(of: ")") {
@@ -76,7 +88,8 @@ public enum SyncErrorText {
         } else {
             return nil
         }
-        guard let code = Int(digits), (100...599).contains(code) else { return nil }
+        // Zero or below is SyncService's "no HTTP status" (-1); 1-99 and 600+ are not statuses.
+        guard let code = Int(digits), code <= 0 || (100...599).contains(code) else { return nil }
         return code
     }
 }
