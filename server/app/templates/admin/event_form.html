@@ -7,7 +7,7 @@
 {% elif mode == "duplicate" %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ source.id }}">{{ source.name }}</a> › Duplicate</nav>
 <h1>Duplicate event</h1>
-<p class="intro">A new event with the setup of <strong>{{ source.name }}</strong>: location, description, time zone, leaderboard switch, and its current questions. Leads, photos, retired questions, and the campaign name are not copied. Review the name and dates.</p>
+<p class="intro">A new event with the setup of <strong>{{ source.name }}</strong>: location, description, time zone, leaderboard and email lookup switches, and its current questions. Leads, photos, retired questions, and the campaign name are not copied. Review the name and dates.</p>
 {% else %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › New</nav>
 <h1>New event</h1>
@@ -25,6 +25,7 @@
     <div class="{% if 'description' in differs %}differs{% endif %}"><dt>Description</dt><dd>{{ conflict.description or "—" }}</dd></div>
     <div class="{% if 'campaign_name' in differs %}differs{% endif %}"><dt>Campaign name</dt><dd>{{ conflict.campaign_name or "—" }}</dd></div>
     <div class="{% if 'leaderboard_enabled' in differs %}differs{% endif %}"><dt>Leaderboard</dt><dd>{{ "On" if conflict.leaderboard_enabled else "Off" }}</dd></div>
+    <div class="{% if 'auto_enrich' in differs %}differs{% endif %}"><dt>Email lookup</dt><dd>{{ "On" if conflict.auto_enrich else "Off" }}</dd></div>
     <div><dt>Status</dt><dd>{{ conflict.status | capitalize }}</dd></div>
   </dl>
 </section>
@@ -70,6 +71,11 @@
     <input id="leaderboard_enabled" name="leaderboard_enabled" type="checkbox" {% if values.leaderboard_enabled %}checked{% endif %}>
     <label for="leaderboard_enabled">Show the leaderboard to teammates</label>
   </div>
+  <div class="field checkbox">
+    <input id="auto_enrich" name="auto_enrich" type="checkbox" {% if values.auto_enrich %}checked{% endif %} aria-describedby="enrich-help">
+    <label for="auto_enrich">Auto-look-up missing work emails</label>
+  </div>
+  <p id="enrich-help" class="field-help">{% if enrichment_provider == "sumble" %}For new leads without an email, the server sends the first name, last name, and company to Sumble.{% elif enrichment_provider == "stub" %}For new leads without an email, this server runs a simulated lookup, so nothing is sent.{% elif enrichment_provider == "disabled" %}Lookups are off on this server, so nothing is sent.{% else %}For new leads without an email, the server sends the first name, last name, and company to Sumble and Anthropic, and the job title, city, state, country, and LinkedIn URL to Anthropic only, as hints.{% endif %}</p>
   <div class="readonly-block">
     <span class="field-help">Consent basis: <strong>{{ (event.consent_basis if mode == "settings" else consent_basis) | replace("_", " ") }}</strong> · Notice version: <strong>{{ event.notice_version if mode == "settings" else notice_version }}</strong>. {% if mode == "settings" %}Set when the event was created; not editable here.{% else %}Server defaults for a new event; not copied from another event.{% endif %}</span>
   </div>

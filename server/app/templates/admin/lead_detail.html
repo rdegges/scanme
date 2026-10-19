@@ -130,6 +130,22 @@
     {% if lead.full_name_raw or lead.company_raw or lead.job_title_raw %}<div><dt>As captured</dt><dd>{{ [lead.full_name_raw, lead.job_title_raw, lead.company_raw] | select | join(" · ") }}</dd></div>{% endif %}
   </dl>
 </section>
+{% if lookup %}
+<section class="card" aria-labelledby="lookup-title">
+  <h2 id="lookup-title" class="card-title">Work email lookup</h2>
+  {% if lookup.simulated %}<p class="simulated" role="note"><strong>Simulated</strong> — a practice lookup, not a real one. Nothing was sent to Sumble or Anthropic.</p>{% endif %}
+  <p><span class="chip{% if lookup.tone %} {{ lookup.tone }}{% endif %}">{{ lookup.label }}</span></p>
+  {% if lookup.email %}
+  <dl class="meta-grid">
+    <div><dt>Best match</dt><dd>{{ lookup.email }}</dd></div>
+    {% if lookup.percent is not none %}<div><dt>Confidence</dt><dd>{{ lookup.percent }}%</dd></div>{% endif %}
+    {% if lookup.providers %}<div><dt>Found by</dt><dd>{{ lookup.providers }}</dd></div>{% endif %}
+  </dl>
+  {% endif %}
+  {% if lookup.reason %}<p>{{ lookup.reason }}</p>{% endif %}
+  <p class="field-help">Auto-written only when Sumble and Claude independently return the same address.</p>
+</section>
+{% endif %}
 {% if marketo_shown %}
 <section class="card" aria-labelledby="marketo-title">
   <h2 id="marketo-title" class="card-title">Marketo</h2>
