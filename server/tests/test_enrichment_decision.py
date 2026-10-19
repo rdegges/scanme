@@ -3,6 +3,7 @@ rule, both real providers end to end over fakes, the stub, provider selection, a
 boot guard. No test reaches Sumble or Anthropic (see enrichment_fakes)."""
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -559,8 +560,49 @@ def test_hosted_refuses_every_enrichment_provider(provider, monkeypatch):
 @pytest.mark.parametrize("provider", ["disabled", "stub", "waterfall", "sumble"])
 def test_local_allows_every_enrichment_provider(provider, monkeypatch):
     monkeypatch.delenv("RENDER", raising=False)
-    s = Settings(environment="development", enrichment_provider=provider)
+    s = Settings(
+        environment="development", enrichment_provider=provider, sumble_api_key="k",
+        anthropic_api_key="a",
+    )  # fmt: skip
     assert not [p for p in integration_violations(s) if "ENRICHMENT" in p]
+
+
+@pytest.mark.parametrize(
+    ("provider", "keys", "message"),
+    [
+        ("waterfall", {}, "ENRICHMENT_PROVIDER=waterfall needs SUMBLE_API_KEY, ANTHROPIC_API_KEY"),
+        ("waterfall", {"sumble_api_key": "k"},
+         "ENRICHMENT_PROVIDER=waterfall needs ANTHROPIC_API_KEY"),
+        ("waterfall", {"anthropic_api_key": "a", "sumble_api_key": "  "},
+         "ENRICHMENT_PROVIDER=waterfall needs SUMBLE_API_KEY"),
+        ("sumble", {}, "ENRICHMENT_PROVIDER=sumble needs SUMBLE_API_KEY"),
+        ("sumble", {"anthropic_api_key": "a"}, "ENRICHMENT_PROVIDER=sumble needs SUMBLE_API_KEY"),
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("environment", ["development", "test", "production"])
+def test_real_provider_without_its_keys_refuses_boot(provider, keys, message, environment,
+                                                     monkeypatch):  # fmt: skip
+    from app.core.guardrails import check_production_runtime
+
+    monkeypatch.delenv("RENDER", raising=False)
+    s = Settings(environment=environment, enrichment_provider=provider, **keys)
+    assert message in integration_violations(s)
+    with pytest.raises(RuntimeError, match=re.escape(message)):
+        check_worker_runtime(s)
+    with pytest.raises(RuntimeError, match=re.escape(message)):
+        check_production_runtime(s)
+
+
+@pytest.mark.parametrize(
+    ("provider", "keys"),
+    [("waterfall", {"sumble_api_key": "k", "anthropic_api_key": "a"}),
+     ("sumble", {"sumble_api_key": "k"}), ("stub", {}), ("disabled", {})],
+)  # fmt: skip
+def test_provider_with_its_keys_passes_the_key_check(provider, keys, monkeypatch):
+    monkeypatch.delenv("RENDER", raising=False)
+    s = Settings(environment="development", enrichment_provider=provider, **keys)
+    assert not [p for p in integration_violations(s) if "needs" in p]
+    check_worker_runtime(s)
 
 
 def test_hosted_allows_disabled(monkeypatch):
@@ -651,8 +693,13 @@ def test_hosted_api_boot_refuses_every_enrichment_provider(provider, monkeypatch
     monkeypatch.delenv("RENDER", raising=False)
     with pytest.raises(RuntimeError, match=f"ENRICHMENT_PROVIDER={provider}"):
         check_production_runtime(Settings(environment="production", enrichment_provider=provider))
-    # Locally the API boots with any provider.
-    check_production_runtime(Settings(environment="development", enrichment_provider=provider))
+    # Locally the API boots with any provider that has its keys.
+    check_production_runtime(
+        Settings(
+            environment="development", enrichment_provider=provider, sumble_api_key="k",
+            anthropic_api_key="a",
+        )
+    )  # fmt: skip
 
 
 def test_waterfall_unexpected_leg_failure_fails_closed():

@@ -266,9 +266,10 @@ class StubEnrichmentProvider:
 
 
 def get_enrichment_provider() -> EnrichmentProvider | None:
-    """Resolve the configured provider. Returns None when enrichment is disabled or a real
-    provider lacks its keys (`waterfall` needs SUMBLE_API_KEY and ANTHROPIC_API_KEY, `sumble`
-    needs SUMBLE_API_KEY); the job then skips the lead instead of failing it."""
+    """Resolve the configured provider. Returns None when enrichment is disabled. A real
+    provider without its keys (`waterfall` needs SUMBLE_API_KEY and ANTHROPIC_API_KEY, `sumble`
+    needs SUMBLE_API_KEY) refuses boot in the API and the worker (`integration_violations`);
+    should a process skip that check, this still returns None and the job skips the lead."""
     choice = settings.enrichment_provider
     if choice == "disabled":
         return None
