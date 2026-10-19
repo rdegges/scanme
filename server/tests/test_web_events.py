@@ -406,3 +406,6 @@ def test_event_dates_read_like_people_write_them():
     assert dates("2027-12-30", "2028-01-02") == "Dec 30, 2027 – Jan 2, 2028"
     assert _zone_name("America/Los_Angeles", date(2027, 1, 5)) == "Los Angeles time (PST)"
     assert _zone_name("UTC", date(2027, 1, 5)) == "UTC"
+    assert _zone_name("Asia/Dubai", date(2027, 1, 5)) == "Dubai time (UTC+04)"
+    assert _zone_name("Etc/GMT+5", date(2027, 1, 5)) == "UTC-05"
+    assert _zone_name("Etc/UTC", date(2027, 1, 5)) == "UTC"

@@ -725,6 +725,10 @@ def _event_dates(event: Event) -> str:
 def _zone_name(timezone: str, on: date) -> str:
     """An IANA zone as people say it, for example "Los Angeles time (PDT)" on that day."""
     abbreviation = datetime.combine(on, time(12), ZoneInfo(timezone)).strftime("%Z")
+    if abbreviation.startswith(("+", "-")):
+        abbreviation = f"UTC{abbreviation}"  # a zone with no letters: "+04" reads as UTC+04
+    if timezone.startswith("Etc/"):
+        return abbreviation  # "Etc/GMT+5" names no place, and its sign reads backwards
     city = timezone.rsplit("/", 1)[-1].replace("_", " ")
     return abbreviation if city == abbreviation else f"{city} time ({abbreviation})"
 
