@@ -133,7 +133,7 @@
 {% if lookup %}
 <section class="card" aria-labelledby="lookup-title">
   <h2 id="lookup-title" class="card-title">Work email lookup</h2>
-  {% if lookup.simulated %}<p class="simulated" role="note"><strong>Simulated</strong> — a practice lookup answered. Nothing was sent to Sumble or Anthropic.</p>{% endif %}
+  {% if lookup.simulated %}<p class="simulated" role="note"><strong>Simulated</strong> — a practice lookup, not a real one. Nothing was sent to Sumble or Anthropic.</p>{% endif %}
   <p><span class="chip{% if lookup.tone %} {{ lookup.tone }}{% endif %}">{{ lookup.label }}</span></p>
   {% if lookup.email %}
   <dl class="meta-grid">
