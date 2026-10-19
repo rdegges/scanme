@@ -48,6 +48,7 @@ struct EventsView: View {
             .padding(.horizontal, Theme.Spacing.md)
             .padding(.vertical, Theme.Spacing.xs)
             .accessibilityIdentifier("events.scope")
+            if sync.failedCount > 0 { failedSyncBanner }
             if model.events.isEmpty, model.isLoading {
                 ScanmeLoadingState(label: "Loading events…")
             } else if model.events.isEmpty, let message = model.errorMessage {
@@ -169,18 +170,9 @@ struct EventsView: View {
         }
 
         ToolbarItem(placement: .topBarTrailing) {
-            // Toolbar labels collapse to their icon, so the text is forced on: a bare red triangle
-            // said nothing. Tapping it says what it means and what to do.
-            if sync.failedCount > 0 {
-                Button { explainingSync = true } label: {
-                    Label("\(StatsCopy.count(sync.failedCount, "lead")) not synced", systemImage: "exclamationmark.triangle")
-                        .labelStyle(.titleAndIcon)
-                        .font(Theme.Typography.caption.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.error)
-                }
-                .accessibilityHint("Explains how to fix them")
-                .accessibilityIdentifier("events.failed")
-            } else if sync.pendingCount > 0 {
+            // A failed sync is a red row above the events (`failedSyncBanner`): the iOS 26 glass bar
+            // draws only a toolbar item's icon, in its own color, so a red warning there said nothing.
+            if sync.pendingCount > 0 {
                 Button { explainingSync = true } label: {
                     Label("\(StatsCopy.count(sync.pendingCount, "lead")) to sync", systemImage: "arrow.triangle.2.circlepath")
                         .labelStyle(.titleAndIcon)
@@ -201,6 +193,39 @@ struct EventsView: View {
                 .accessibilityIdentifier("events.create")
             }
         }
+    }
+
+    /// Leads the server did not take: the words and the error color, full width, where the rep
+    /// looks first. Tapping it explains what to do.
+    private var failedSyncBanner: some View {
+        Button { explainingSync = true } label: {
+            HStack(spacing: Theme.Spacing.sm) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .accessibilityHidden(true)
+                Text("\(StatsCopy.count(sync.failedCount, "lead")) not synced")
+                    .font(Theme.Typography.secondary.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Theme.Spacing.sm)
+                Text("What to do")
+                    .font(Theme.Typography.caption.weight(.semibold))
+                Image(systemName: "chevron.right")
+                    .font(Theme.Typography.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.Palette.error)
+            .padding(.horizontal, Theme.Spacing.md)
+            .padding(.vertical, Theme.Spacing.sm)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(Theme.Palette.error.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, Theme.Spacing.md)
+        .padding(.bottom, Theme.Spacing.xs)
+        .accessibilityLabel("\(StatsCopy.count(sync.failedCount, "lead")) not synced")
+        .accessibilityHint("Explains how to fix them")
+        .accessibilityIdentifier("events.failed")
     }
 
     private var syncAlertTitle: String {
