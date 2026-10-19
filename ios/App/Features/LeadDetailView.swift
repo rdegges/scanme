@@ -16,6 +16,7 @@ struct LeadDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Draft copies — committed to the record only on Save.
     @State private var draft: LeadTextDraft
@@ -282,19 +283,23 @@ struct LeadDetailView: View {
     @ViewBuilder
     private func enrichmentRow(_ lookup: EnrichmentPresentation) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
-                if lookup.kind == .lookingUp {
-                    ProgressView().accessibilityHidden(true)
-                } else {
+            // At accessibility sizes the label goes under the title instead of squeezing it.
+            let header = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.sm))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm))
+            header {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
+                    // A symbol, not a ProgressView: a list row can drop a spinner when it redraws.
                     Image(systemName: enrichmentSymbol(lookup.kind))
                         .foregroundStyle(enrichmentTint(lookup.kind))
+                        .symbolEffect(.pulse, isActive: lookup.kind == .lookingUp && !reduceMotion)
                         .accessibilityHidden(true)
+                    Text(lookup.title)
+                        .font(Theme.Typography.heading)
+                        .accessibilityLabel(lookup.accessibilityTitle)
+                        .accessibilityIdentifier("lead.enrichment.title")
                 }
-                Text(lookup.title)
-                    .font(Theme.Typography.heading)
-                    .accessibilityLabel(lookup.accessibilityTitle)
-                    .accessibilityIdentifier("lead.enrichment.title")
-                Spacer(minLength: 0)
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 if lookup.simulated {
                     Chip("Simulated", tint: Theme.Palette.accent)
                         .accessibilityLabel("Simulated result")
