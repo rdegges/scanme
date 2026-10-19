@@ -1,6 +1,7 @@
 """Portal event pages (spec EVT-1/EVT-2/EVT-3, PR 7): list, create with company defaults,
 overview totals, settings with revision conflicts, archive and restore, duplicate."""
 
+import re
 import uuid
 
 from sqlalchemy import select
@@ -62,10 +63,16 @@ async def test_list_create_and_overview(browser, client):
     assert r.status_code == 303, r.text
     event_id = r.headers["location"].split("/admin/events/")[1].split("?")[0]
     overview = await browser.get(r.headers["location"])
-    assert (
-        overview.status_code == 200 and "RSAC 2027" in overview.text and "Saved." in overview.text
-    )
-    assert "2027-05-03 → 2027-05-05" in overview.text and "Moscone" in overview.text
+    assert overview.status_code == 200 and "RSAC 2027" in overview.text
+    assert "Event saved." in overview.text
+    # Human dates in the event's own zone, not ISO dates, an IANA id, or UTC (AI-4124).
+    assert "May 3–5, 2027 · Los Angeles time (PDT)" in overview.text and "Moscone" in overview.text
+    counted = r"Counts as of [A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M "
+    assert re.search(counted + r"Los Angeles time \(P[DS]T\)\.", overview.text)
+    assert "UTC" not in overview.text
+    listed = await browser.get("/admin/events")
+    assert "May 3–5, 2027" in listed.text and "Los Angeles time (PDT)" in listed.text
+    assert "2027-05-03" not in listed.text and "America/Los_Angeles" not in listed.text
     assert "Awaiting review" in overview.text
     assert "Consent defaults" in overview.text
     assert "not proof that an attendee saw a notice or gave consent" in overview.text
@@ -109,7 +116,7 @@ async def test_settings_save_conflict_archive_restore(browser, client):
     )
     assert r.status_code == 303 and r.headers["location"].endswith("/settings?saved=2")
     after = await browser.get(r.headers["location"])
-    assert "Saved. Revision 2." in after.text and 'value="Renamed"' in after.text
+    assert "Event settings saved." in after.text and 'value="Renamed"' in after.text
     api = (await client.get(f"/v1/events/{ev['id']}", headers=o)).json()
     assert (
         api["name"] == "Renamed"
@@ -140,9 +147,10 @@ async def test_settings_save_conflict_archive_restore(browser, client):
     r = await _post(
         browser, f"/admin/events/{ev['id']}/settings", page, expected_revision="3", action="archive"
     )
-    assert r.status_code == 303 and r.headers["location"] == "/admin/events?saved=1"
-    listed = await browser.get("/admin/events?saved=1")
+    assert r.status_code == 303 and r.headers["location"] == "/admin/events?saved=archived"
+    listed = await browser.get("/admin/events?saved=archived")
     assert "Nothing archived yet" not in listed.text and "No active events" in listed.text
+    assert 'role="status">Event archived.</p>' in listed.text  # names what happened (AI-4124)
     api = (await client.get(f"/v1/events/{ev['id']}", headers=o)).json()
     assert api["status"] == "archived" and api["configuration_revision"] == 4
     page = await browser.get(f"/admin/events/{ev['id']}/settings")
@@ -380,3 +388,24 @@ async def test_settings_errors_speak_about_the_form_not_the_wire(browser, client
     assert api.status_code == 422 and api.json()["detail"] == (
         "The end date cannot be before the start date."
     )
+
+
+def test_event_dates_read_like_people_write_them():
+    from datetime import date
+
+    from app.web.app import _event_dates, _zone_name
+
+    def dates(start, end=None):
+        ends = date.fromisoformat(end) if end else None
+        return _event_dates(Event(starts_at=date.fromisoformat(start), ends_at=ends))
+
+    assert dates("2027-05-03") == "May 3, 2027"
+    assert dates("2027-05-03", "2027-05-03") == "May 3, 2027"
+    assert dates("2027-05-03", "2027-05-05") == "May 3–5, 2027"
+    assert dates("2027-05-30", "2027-06-02") == "May 30 – Jun 2, 2027"
+    assert dates("2027-12-30", "2028-01-02") == "Dec 30, 2027 – Jan 2, 2028"
+    assert _zone_name("America/Los_Angeles", date(2027, 1, 5)) == "Los Angeles time (PST)"
+    assert _zone_name("UTC", date(2027, 1, 5)) == "UTC"
+    assert _zone_name("Asia/Dubai", date(2027, 1, 5)) == "Dubai time (UTC+04)"
+    assert _zone_name("Etc/GMT+5", date(2027, 1, 5)) == "UTC-05"
+    assert _zone_name("Etc/UTC", date(2027, 1, 5)) == "UTC"
