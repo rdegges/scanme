@@ -12,8 +12,10 @@
   forms.forEach(function (form) {
     form.addEventListener("input", function () { dirty = true; });
     form.addEventListener("change", function () { dirty = true; });
-    form.addEventListener("submit", function () { submitting = true; });
   });
+  // Any submit is a deliberate action, including the small one-button forms (Move up, Retire,
+  // Sign out) that carry no data-warn-unsaved of their own.
+  document.addEventListener("submit", function () { submitting = true; });
   window.addEventListener("beforeunload", function (event) {
     if (dirty && !submitting) {
       event.preventDefault();

@@ -12,7 +12,7 @@
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › New</nav>
 <h1>New event</h1>
 {% endif %}
-{% if saved %}<p class="status" role="status">Saved. Revision {{ event.configuration_revision }}.</p>{% endif %}
+{% if saved %}<p class="status" role="status">Event settings saved.</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if conflict %}
 <section class="conflict" role="alert" aria-labelledby="conflict-title">

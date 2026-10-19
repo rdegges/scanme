@@ -144,7 +144,7 @@ async def test_review_clear_explains_missing_answers_and_preserves_edits(
     await page.get_by_label("Needs review", exact=True).uncheck()
     await page.get_by_role("button", name="Save", exact=True).click()
     status = page.get_by_role("status")
-    await expect(status).to_contain_text("Saved. Still needs review.")
+    await expect(status).to_contain_text("Lead saved. Still needs review.")
     await expect(status.get_by_role("link", name="Seats")).to_be_visible()
     await expect(page.get_by_label("Notes", exact=True)).to_have_value("Follow up next week")
     await expect(page.get_by_label("Needs review", exact=True)).to_be_checked()
@@ -157,7 +157,7 @@ async def test_review_clear_explains_missing_answers_and_preserves_edits(
     await page.get_by_label("Seats").fill("0")
     await page.get_by_label("Needs review", exact=True).uncheck()
     await page.get_by_role("button", name="Save", exact=True).click()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_role("status")).to_have_text("Lead saved.")
     await expect(page.get_by_label("Needs review", exact=True)).not_to_be_checked()
     await expect(page.get_by_label("Seats")).to_have_value("0")
     await expect(page.get_by_label("Notes", exact=True)).to_have_value("Follow up next week")
@@ -260,7 +260,7 @@ async def test_a_colleagues_save_shows_a_readable_conflict_panel(
     await assert_no_horizontal_overflow(page)
     # Saving again from the re-rendered form succeeds: it carries the current updated_at.
     await page.get_by_role("button", name="Save", exact=True).click()
-    await expect(page.get_by_text("Saved.")).to_be_visible()
+    await expect(page.get_by_text("Lead saved.")).to_be_visible()
     await expect(page.get_by_label("Company")).to_have_value("Analytical Engines Ltd")
 
 

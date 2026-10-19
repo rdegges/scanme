@@ -6,6 +6,7 @@ import csv
 import html
 import io
 import json
+import re
 import uuid
 from datetime import datetime
 from urllib.parse import urlencode
@@ -13,7 +14,7 @@ from urllib.parse import urlencode
 from sqlalchemy import select, update
 
 from app.database import SessionLocal
-from app.models import AdminActivity, Lead, WebSession
+from app.models import AdminActivity, Lead, User, WebSession
 from tests.helpers import auth, create_event, otp_login
 from tests.test_web_auth import ORIGIN, csrf, web_login
 from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
@@ -233,7 +234,7 @@ async def test_detail_correction_saves_only_changed_fields_and_clears_explicitly
     assert [cv["value"] for cv in after["custom_values"]] == ["Pricing"]
     assert r.headers["location"].endswith(f"?saved={after['updated_at']}")
     saved_page = await browser.get(r.headers["location"])
-    assert "Saved." in saved_page.text
+    assert "Lead saved." in saved_page.text
     # Only the changed fields were recorded, never the values.
     async with SessionLocal() as db:
         row = (
@@ -328,7 +329,7 @@ async def test_review_stays_on_while_a_required_answer_is_missing(browser, clien
     assert after["needs_review"] is False
     assert after["custom_values"][0]["value"] == 0  # zero is a real answer
     saved = await browser.get(r.headers["location"])
-    assert 'role="status">Saved.</p>' in saved.text
+    assert 'role="status">Lead saved.</p>' in saved.text
     assert "Still needs review." not in saved.text
     r = await _post(
         browser, f"/admin/leads/{lead['id']}", page, **_form(after, **{f"cf_{f['id']}": "lots"})
@@ -425,6 +426,87 @@ async def test_multi_select_and_boolean_answers_round_trip(browser, client):
     assert r.status_code == 422 and "Choose Yes or No" in r.text
 
 
+def _checked_options(page, field_id) -> list[str]:
+    """The ticked boxes of one multiple-choice question, in page order."""
+    return re.findall(
+        rf'<input type="checkbox" name="cf_{field_id}" value="([^"]*)" checked>', page.text
+    )
+
+
+async def test_a_phone_multi_select_ticks_only_its_exact_options(browser, client):
+    """AI-4124: the phone stores a multiple-choice answer as "GenAI, ML". The page tested
+    `"AI" in "GenAI, ML"`, so AI showed ticked too, and an untouched save stored it."""
+    o, ev = await _setup(browser, client)
+    multi = (
+        await client.post(
+            f"/v1/events/{ev}/custom-fields",
+            json={
+                "key": "topics",
+                "label": "Topics",
+                "field_type": "multi_select",
+                "options": ["AI", "GenAI", "ML"],
+            },
+            headers=o,
+        )
+    ).json()
+    lead = await _ingest(
+        client,
+        o,
+        ev,
+        email="ada@example.com",
+        custom_values=[{"field_id": multi["id"], "key": "topics", "value": "GenAI, ML"}],
+    )
+    page = await browser.get(f"/admin/leads/{lead['id']}")
+    ticked = _checked_options(page, multi["id"])
+    assert ticked == ["GenAI", "ML"], ticked
+    # Save the form exactly as shown: only the options the attendee chose are stored.
+    pairs = [(k, v) for k, v in _form(lead).items()]
+    pairs += [(f"cf_{multi['id']}", option) for option in ticked]
+    r = await _post_multi(browser, f"/admin/leads/{lead['id']}", page, pairs)
+    assert r.status_code == 303, r.text
+    after = (await client.get(f"/v1/leads/{lead['id']}", headers=o)).json()
+    assert {cv["key"]: cv["value"] for cv in after["custom_values"]} == {"topics": ["GenAI", "ML"]}
+
+
+async def test_an_email_refusal_keeps_every_answer_on_the_form(browser, client):
+    """AI-4124: email was checked before the answers were read, so its refusal page showed
+    every question blank and the next save erased the stored answers."""
+    o, ev = await _setup(browser, client)
+    fields = {}
+    for key, body in (
+        ("interest", {"field_type": "text"}),
+        ("topics", {"field_type": "multi_select", "options": ["AI", "GenAI"]}),
+    ):
+        r = await client.post(
+            f"/v1/events/{ev}/custom-fields",
+            json={"key": key, "label": key.title(), **body},
+            headers=o,
+        )
+        fields[key] = r.json()["id"]
+    lead = await _ingest(
+        client,
+        o,
+        ev,
+        email="ada@example.com",
+        custom_values=[
+            {"field_id": fields["interest"], "key": "interest", "value": "stored-interest"},
+            {"field_id": fields["topics"], "key": "topics", "value": ["GenAI"]},
+        ],
+    )
+    page = await browser.get(f"/admin/leads/{lead['id']}")
+    pairs = [(k, v) for k, v in _form(lead, email="not-an-email").items()]
+    pairs += [(f"cf_{fields['interest']}", "typed-interest"), (f"cf_{fields['topics']}", "AI")]
+    r = await _post_multi(browser, f"/admin/leads/{lead['id']}", page, pairs)
+    assert r.status_code == 422 and "Enter a valid email address." in r.text
+    assert 'value="typed-interest"' in r.text
+    assert _checked_options(r, fields["topics"]) == ["AI"]
+    stored = (await client.get(f"/v1/leads/{lead['id']}", headers=o)).json()
+    assert {cv["key"]: cv["value"] for cv in stored["custom_values"]} == {
+        "interest": "stored-interest",
+        "topics": ["GenAI"],
+    }
+
+
 async def test_retired_answers_show_separately_and_survive_saves(browser, client):
     o, ev = await _setup(browser, client)
     old = (
@@ -518,6 +600,194 @@ async def test_photo_download_messages_are_distinct(browser, client, monkeypatch
     assert "no-store" in r.headers["cache-control"]
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["content-disposition"].startswith("attachment;")
+
+
+async def _with_photo(browser, client, key="x/y.jpg"):
+    o, ev = await _setup(browser, client)
+    lead = await _ingest(client, o, ev, email="ada@example.com")
+    async with SessionLocal() as db:
+        await db.execute(
+            update(Lead).where(Lead.id == uuid.UUID(lead["id"])).values(image_object_key=key)
+        )
+        await db.commit()
+    return lead["id"]
+
+
+async def test_the_photo_is_offered_only_while_storage_still_has_it(
+    browser, client, monkeypatch
+):
+    """AI-4124: the detail page offered "Download original photo" for an original that storage
+    no longer held, and the download then 404ed. The page asks storage first, shows the photo
+    inline when it is there, and says plainly when it is gone or storage is down."""
+    from app.core import storage
+
+    lead_id = await _with_photo(browser, client)
+    monkeypatch.setattr(storage, "object_size", lambda key: None)
+    page = await browser.get(f"/admin/leads/{lead_id}")
+    assert page.status_code == 200
+    assert "Download original photo" not in page.text
+    assert "Photo no longer in storage." in page.text
+    assert "photo?inline=1" not in page.text
+
+    monkeypatch.setattr(storage, "object_size", lambda key: 2048)
+    page = await browser.get(f"/admin/leads/{lead_id}")
+    assert "Download original photo" in page.text
+    img = f'<img class="badge-photo" src="/admin/leads/{lead_id}/photo?inline=1" alt="'
+    assert img in page.text
+
+    # A type browsers cannot show (HEIC from the phone) is offered as a download only.
+    async with SessionLocal() as db, db.begin():
+        await db.execute(
+            update(Lead).where(Lead.id == uuid.UUID(lead_id)).values(image_object_key="x/y.heic")
+        )
+    page = await browser.get(f"/admin/leads/{lead_id}")
+    assert "Download original photo" in page.text and "photo?inline=1" not in page.text
+    assert "The browser cannot show this type of photo." in page.text
+
+    def down(key):
+        raise RuntimeError("storage credentials in a message")
+
+    monkeypatch.setattr(storage, "object_size", down)
+    page = await browser.get(f"/admin/leads/{lead_id}")
+    assert page.status_code == 200
+    assert "Photo storage did not respond." in page.text
+    assert "Download original photo" not in page.text and "credentials" not in page.text
+
+
+async def test_the_photo_is_named_and_shown_by_its_real_type(browser, client, monkeypatch):
+    from app.core import storage
+
+    lead_id = await _with_photo(browser, client)
+    jpeg, png = b"\xff\xd8\xff\xe0rest", b"\x89PNG\r\n\x1a\nrest"
+    monkeypatch.setattr(storage, "get_object", lambda key, **kw: png)
+    r = await browser.get(f"/admin/leads/{lead_id}/photo")
+    assert r.headers["content-disposition"] == f'attachment; filename="lead-{lead_id}.png"'
+    assert r.headers["content-type"].startswith("application/octet-stream")
+    r = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    assert r.status_code == 200 and r.content == png
+    assert r.headers["content-type"] == "image/png"
+    assert r.headers["content-disposition"] == f'inline; filename="lead-{lead_id}.png"'
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert "no-store" in r.headers["cache-control"]
+
+    monkeypatch.setattr(storage, "get_object", lambda key, **kw: jpeg)
+    r = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    assert r.headers["content-type"] == "image/jpeg"
+    assert r.headers["content-disposition"].endswith(f'lead-{lead_id}.jpg"')
+
+    # Bytes that are not a known image are never served inline; the download keeps the
+    # extension the upload key was minted with.
+    monkeypatch.setattr(storage, "get_object", lambda key, **kw: b"<html>not a photo")
+    r = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    assert r.status_code == 415 and "not a photo" not in r.text
+    r = await browser.get(f"/admin/leads/{lead_id}/photo")
+    assert r.headers["content-disposition"] == f'attachment; filename="lead-{lead_id}.jpg"'
+
+
+async def test_the_badge_reading_is_described_in_plain_words(browser, client, monkeypatch):
+    """AI-4124: the page showed "Extraction: failed" with no reason, and kept showing the raw
+    "needs_review · confidence 95%" after a person had cleared review."""
+    from app.core import storage
+    from app.models import ExtractionJob
+
+    monkeypatch.setattr(storage, "object_size", lambda key: 2048)
+    lead_id = await _with_photo(browser, client)
+
+    async def shown(**lead_values):
+        job = lead_values.pop("job", None)
+        async with SessionLocal() as db, db.begin():
+            await db.execute(
+                update(Lead).where(Lead.id == uuid.UUID(lead_id)).values(**lead_values)
+            )
+            if job is not None:
+                db.add(ExtractionJob(lead_id=uuid.UUID(lead_id), image_object_key="x/y.jpg", **job))
+        text = html.unescape((await browser.get(f"/admin/leads/{lead_id}")).text)
+        return re.search(r"<dt>Badge reading</dt><dd>(.*?)</dd>", text).group(1)
+
+    assert await shown(
+        extraction_state="needs_review", needs_review=True, overall_confidence=0.62
+    ) == "Read from the badge photo. Check the details. The AI was 62% sure."
+    assert await shown(needs_review=False) == "Read from the badge photo."
+    assert await shown(
+        extraction_state="failed",
+        needs_review=True,
+        job={"state": "failed", "error": "image_fetch_failed: EndpointConnectionError"},
+    ) == "Could not read the badge photo. The photo could not be loaded from storage."
+    assert await shown(
+        extraction_state="needs_review",
+        job={"state": "failed", "error": "extraction_provider_unavailable"},
+    ) == (
+        "No AI badge reader is set up on this server yet. The photo is kept and is read once "
+        "one is set up."
+    )
+    assert await shown(job={"state": "refused"}) == (
+        "The AI could not read this badge. Enter the details by hand."
+    )
+    # Once someone has cleared review, there is nothing left to enter by hand.
+    assert await shown(needs_review=False) == "The AI could not read this badge."
+
+
+async def test_the_consent_decision_and_its_time_are_shown(browser, client):
+    """AI-4124: the Consent row showed only the basis and the method, never what the
+    attendee decided."""
+    o, ev = await _setup(browser, client)
+    lead = await _ingest(client, o, ev, email="ada@example.com")
+    page = html.unescape((await browser.get(f"/admin/leads/{lead['id']}")).text)
+    assert "<dt>Consent</dt><dd>Not asked</dd>" in page
+    async with SessionLocal() as db, db.begin():
+        await db.execute(
+            update(Lead)
+            .where(Lead.id == uuid.UUID(lead["id"]))
+            .values(
+                consent_decision="declined",
+                consent_method="attendee_screen",
+                consent_timestamp=datetime.fromisoformat("2026-05-04T17:30:00+00:00"),
+            )
+        )
+    page = html.unescape((await browser.get(f"/admin/leads/{lead['id']}")).text)
+    # The event is in America/Los_Angeles: human times in its zone, like the event pages.
+    assert (
+        "<dt>Consent</dt><dd>Declined, May 4, 2026, 10:30 AM Los Angeles time (PDT)</dd>" in page
+    )
+    assert "<dt>Captured</dt><dd>May 4, 2026, 10:00 AM Los Angeles time (PDT) by " in page
+    assert "(America/Los_Angeles)" not in page
+    assert "<dt>Consent basis</dt>" in page
+
+
+async def test_a_lead_without_a_name_goes_by_one_name_everywhere(browser, client):
+    """AI-4124: the same lead was "(no name)" in the list, its email or "Lead" on its page,
+    and "Unnamed lead" on the Marketo page."""
+    o, ev = await _setup(browser, client)
+    lead = await _ingest(client, o, ev, email="nameless@example.com")
+    listing = await browser.get(f"/admin/events/{ev}/leads")
+    assert f'href="/admin/leads/{lead["id"]}">Unnamed lead</a>' in listing.text
+    assert "(no name)" not in listing.text
+    detail = await browser.get(f"/admin/leads/{lead['id']}")
+    assert "<h1>Unnamed lead</h1>" in detail.text
+    confirm = await _post(browser, f"/admin/leads/{lead['id']}/delete", detail)
+    assert "Unnamed lead" in confirm.text and "nameless@example.com" in confirm.text
+
+
+async def test_an_error_page_keeps_the_navigation_for_a_signed_in_manager(browser, client):
+    """AI-4124: every error page offered "Return to sign-in" and hid the navigation, even to
+    an admin who was signed in and had only followed a stale link."""
+    missing = f"/admin/leads/{uuid.uuid4()}"
+    page = await browser.get("/admin/no-such-page")
+    assert page.status_code == 404 and "Return to sign-in" in page.text
+    assert 'aria-label="Management"' not in page.text
+    await _setup(browser, client)
+    page = await browser.get(missing)
+    assert page.status_code == 404
+    assert 'aria-label="Management"' in page.text and "Sign out" in page.text
+    assert 'href="/admin/events">Back to events</a>' in page.text
+    assert "Return to sign-in" not in page.text
+    # A member is not a manager: the page stays signed out.
+    async with SessionLocal() as db, db.begin():
+        await db.execute(
+            update(User).where(User.email == "owner@example.com").values(role="member")
+        )
+    page = await browser.get(missing)
+    assert page.status_code == 403 and 'aria-label="Management"' not in page.text
 
 
 async def test_export_page_counts_and_files_match_the_api(browser, client):

@@ -1,7 +1,7 @@
 # scanme — local dev shortcuts. Run from server/.
 # Quickstart:  make dev   (bring the whole stack up)  ->  make seed  ->  make ios
 .DEFAULT_GOAL := help
-.PHONY: help dev up down reset seed otp logs test test-web docs-check audit eval marketo-live validate ios ps
+.PHONY: help dev up down reset seed demo-seed demo-teammates otp logs test test-web docs-check audit eval marketo-live enrichment-live validate ios ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -32,6 +32,12 @@ ps: ## Show container status
 seed: ## Create a demo owner user + event with custom fields (idempotent)
 	docker compose run --rm --no-deps api uv run python -m app.seed
 
+demo-seed: ## Fictional teammates + demo event + a backlog of leads (dev/test only; ARGS=--fresh)
+	docker compose run --rm --no-deps api uv run python -m app.demo seed $(ARGS)
+
+demo-teammates: ## Fictional teammates capture live until Ctrl-C (ARGS="--duration 60 --interval 20")
+	docker compose run --rm --no-deps api uv run python -m app.demo teammates $(ARGS)
+
 otp: ## Print the newest sign-in code from the api log (older codes are not shown)
 	@line=$$(docker compose logs api 2>&1 | grep -a 'console-email' | tail -1); \
 	if [ -z "$$line" ]; then echo "no sign-in code in the api log. Is the stack running (make dev)? Request a code from the portal or the app, then retry."; exit 1; fi; \
@@ -42,7 +48,7 @@ logs: ## Tail the api + worker logs
 
 test: ## Run ruff + pytest the way CI does (needs db+redis up)
 	docker compose up -d --wait db redis
-	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests tools eval/live_smoke.py eval/marketo_live_readonly.py && uv run pytest"
+	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests tools eval/live_smoke.py eval/marketo_live_readonly.py eval/enrichment_live.py && uv run pytest"
 
 docs-check: ## Check local documentation links, images, and heading fragments (no external requests)
 	docker compose run --rm --no-deps -v "$(CURDIR)/..:/repo:ro" api uv run python -m tools.docs_links /repo
@@ -59,6 +65,9 @@ eval: ## Run the extraction eval against the labeled corpus (uses ANTHROPIC_API_
 
 marketo-live: ## Read-only live Marketo contract check (exports MARKETO_* privately; never run by CI)
 	docker compose run --rm --no-deps -e MARKETO_BASE_URL -e MARKETO_CLIENT_ID -e MARKETO_CLIENT_SECRET -e MARKETO_FIELD_CONFERENCE_NOTES -e MARKETO_FIELD_LIST_UPLOAD_OPT_IN -e MARKETO_SMOKE_PROGRAM_ID -e MARKETO_SMOKE_STATUS api uv run python eval/marketo_live_readonly.py
+
+enrichment-live: ## Live enrichment check on the owner's own badge (exports SUMBLE_API_KEY, ANTHROPIC_API_KEY; paid; never run by CI)
+	docker compose run --rm --no-deps -e SUMBLE_API_KEY -e ANTHROPIC_API_KEY -e SUMBLE_BASE_URL -e ENRICHMENT_MODEL_ID api uv run python eval/enrichment_live.py
 
 validate: ## Check ../render.yaml with the Render CLI (fails closed: needs `render` signed in to a workspace)
 	@command -v render >/dev/null || { echo "!! render CLI not found — https://render.com/docs/cli"; exit 1; }

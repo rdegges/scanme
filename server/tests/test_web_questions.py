@@ -41,7 +41,7 @@ async def test_add_edit_move_retire_restore(browser, client):
     )
     assert r.status_code == 303 and r.headers["location"].endswith("/questions?saved=2")
     page = await browser.get(r.headers["location"])
-    assert "Saved. Revision 2." in page.text and "budget_usd" in page.text
+    assert "Questions saved." in page.text and "budget_usd" in page.text
     r = await _post(
         browser,
         f"/admin/events/{ev}/questions",
@@ -187,6 +187,7 @@ async def test_conflict_duplicate_key_and_validation(browser, client):
         required="",
     )
     assert r.status_code == 409 and "changed this event first" in r.text and "Interest" in r.text
+    assert "(revision" not in r.text  # no engineer wording in the conflict (AI-4124)
     assert 'name="expected_revision" value="2"' in r.text
     # Same key as an existing question → conflict message, nothing added.
     page = await browser.get(f"/admin/events/{ev}/questions")

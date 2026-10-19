@@ -1,8 +1,13 @@
 {% extends "base.html" %}
-{% block title %}Check your email{% endblock %}
+{% block title %}{% if code_in_log %}Find your sign-in code{% else %}Check your email{% endif %}{% endblock %}
 {% block content %}
+{% if code_in_log %}
+<h1>Find your sign-in code.</h1>
+<p class="intro">This local server writes sign-in codes to its log instead of sending email. Run <code>make otp</code> in the <code>server</code> folder to see the newest code, then enter it here. It expires after {{ code_ttl }}.</p>
+{% else %}
 <h1>Check your email.</h1>
 <p class="intro">Enter the six-digit code we sent to your work email. The newest code is the one to use, and it expires after {{ code_ttl }}.</p>
+{% endif %}
 <section class="card" aria-label="Verify email code">
   {% if notice %}<p class="status" role="status">{{ notice }}</p>{% endif %}
   {% if error %}<p id="code-error" class="error" role="alert">{{ error }}</p>{% endif %}
