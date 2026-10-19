@@ -1563,7 +1563,9 @@ def _extraction_summary(lead: Lead, job: ExtractionJob | None) -> str:
         return "Reading the badge photo now."
     reason = None
     if job is not None and job.state == "refused":
-        reason = "The AI could not read this badge. Enter the details by hand."
+        reason = "The AI could not read this badge." + (
+            " Enter the details by hand." if lead.needs_review else ""
+        )
     elif job is not None and job.error:
         reason = next(
             (text for code, text in _EXTRACTION_PROBLEMS if job.error.startswith(code)),

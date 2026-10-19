@@ -1120,11 +1120,17 @@ def _lead(extraction_state, needs_review=False, overall_confidence=None):
             _job(error="attempt_cut_off"),
             "Could not read the badge photo. Reading the photo took too long and was stopped.",
         ),
+        # The worker turns review on with every failure, so the hand-entry hint shows.
         (
-            _lead("failed"),
+            _lead("failed", needs_review=True),
             _job("refused"),
             "Could not read the badge photo. The AI could not read this badge. Enter the details "
             "by hand.",
+        ),
+        (
+            _lead("failed"),
+            _job("refused"),
+            "Could not read the badge photo. The AI could not read this badge.",
         ),
         (
             _lead("needs_review", needs_review=True),
