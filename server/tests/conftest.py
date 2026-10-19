@@ -28,11 +28,13 @@ for _name in (
     os.environ[_name] = ""
 for _name in ("MARKETO_MAX_TRIES", "MARKETO_LEASE_SECONDS"):
     os.environ.pop(_name, None)
-# No test reaches an enrichment provider either: tests that want lookups select the stub (or
-# pass a fake) themselves.
+# Nor Sumble or Anthropic for enrichment: tests that want a provider build it with fakes (or
+# select the stub) themselves.
 os.environ["ENRICHMENT_PROVIDER"] = "disabled"
 os.environ["SUMBLE_API_KEY"] = ""
 for _name in (
+    "SUMBLE_BASE_URL",
+    "ENRICHMENT_MODEL_ID",
     "ENRICHMENT_DAILY_CAP",
     "ENRICHMENT_CONFIDENCE_THRESHOLD",
     "ENRICHMENT_MAX_TRIES",

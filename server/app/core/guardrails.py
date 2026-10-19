@@ -9,10 +9,10 @@ processes use (`integration_violations`): Render gives the worker no JWT secret 
 settings, so the API's checks would refuse every hosted worker.
 
 What green proves: the values below are set to non-default, non-development values, no
-hosted process runs the Marketo stub, a live Marketo client has its credentials and a base
-URL that parses as https with a host and no credentials, query, or fragment, and an enrichment
-provider has a daily attempt cap of zero or more. It does not prove that S3, Anthropic,
-Marketo, Sumble, or the identity provider work.
+hosted process runs the Marketo stub or any enrichment provider, a live Marketo client has its
+credentials and a base URL that parses as https with a host and no credentials, query, or
+fragment, and an enrichment provider has a daily attempt cap of zero or more. It does not prove
+that S3, Anthropic, Marketo, Sumble, or the identity provider work.
 """
 
 from __future__ import annotations
@@ -94,6 +94,13 @@ def integration_violations(s: Settings) -> list[str]:
         problems += live_marketo_problems(s)
     elif s.marketo_provider == "stub" and is_hosted(s):
         problems.append("MARKETO_PROVIDER=stub is for tests and local development; use disabled")
+    # Enrichment sends attendee names to Sumble and Anthropic; hosted use waits on the data
+    # processing review (spec ENR-1 U4), so every hosted process refuses it.
+    if s.enrichment_provider != "disabled" and is_hosted(s):
+        problems.append(
+            f"ENRICHMENT_PROVIDER={s.enrichment_provider} is for local and self-hosted "
+            "deployments only; use disabled"
+        )
     # The cap is the one bound on how many lookups a day can start (spec ENR-2): the API queues
     # jobs and the worker runs them, so both refuse to start without one.
     if s.enrichment_provider != "disabled":
