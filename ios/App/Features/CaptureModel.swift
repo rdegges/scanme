@@ -49,6 +49,12 @@ final class CaptureModel {
 
     var canSave: Bool { hasContent && missingRequired.isEmpty }
 
+    /// A typed email the server would reject ("alex@"). Empty is fine: email is optional. Save
+    /// checks this and keeps the form open, because a rejected lead would sit Failed after it closed.
+    var emailIsInvalid: Bool {
+        Normalize.email(email).map { !Normalize.isPlausibleEmail($0) } ?? false
+    }
+
     /// Non-empty custom answers as ingest DTOs, keyed to their field definition.
     var filledCustomValues: [LeadCustomValueIn] {
         customFields.compactMap { field in

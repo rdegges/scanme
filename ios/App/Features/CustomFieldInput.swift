@@ -17,12 +17,7 @@ struct CustomFieldInput: View {
     private var content: some View {
         switch CustomFieldType(rawValue: field.fieldType) {
         case .boolean:
-            // An unanswered question differs from an explicit No, especially when required.
-            Picker(labelText, selection: $value) {
-                Text("Choose…").tag("")
-                Text("Yes").tag("true")
-                Text("No").tag("false")
-            }
+            YesNoInput(label: labelText, value: $value)
         case .singleSelect:
             Picker(labelText, selection: $value) {
                 Text("—").tag("")
@@ -67,5 +62,50 @@ struct CustomFieldInput: View {
         var set = selected
         if let idx = set.firstIndex(of: option) { set.remove(at: idx) } else { set.append(option) }
         value = set.joined(separator: ", ")
+    }
+}
+
+/// A yes/no question as two buttons, not a "Choose…" menu: one tap answers it. Unanswered stays
+/// distinct from an explicit No (it matters when the question is required); tapping the chosen
+/// answer again clears it. The buttons stack under the label at large text sizes.
+private struct YesNoInput: View {
+    let label: String
+    @Binding var value: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.sm))
+            : AnyLayout(HStackLayout(spacing: Theme.Spacing.sm))
+        layout {
+            Text(label)
+                .fixedSize(horizontal: false, vertical: true)
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: Theme.Spacing.sm) }
+            HStack(spacing: Theme.Spacing.sm) {
+                choice("Yes", "true")
+                choice("No", "false")
+            }
+        }
+        .padding(.vertical, Theme.Spacing.xxs)
+        // Its own container, so the field identifier the caller sets does not replace the buttons'.
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func choice(_ title: String, _ raw: String) -> some View {
+        let selected = value == raw
+        let button = Button(title) { value = selected ? "" : raw }
+            .controlSize(.regular)
+            .buttonBorderShape(.capsule)
+            .accessibilityLabel("\(label): \(title)")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityHint(selected ? "Tap again to clear the answer" : "")
+            .accessibilityIdentifier("custom.answer.\(title.lowercased())")
+        if selected {
+            button.buttonStyle(.borderedProminent).tint(Theme.Palette.accentFill)
+                .foregroundStyle(Theme.Palette.onAccent)
+        } else {
+            button.buttonStyle(.bordered).tint(.gray).foregroundStyle(Color.primary)
+        }
     }
 }
