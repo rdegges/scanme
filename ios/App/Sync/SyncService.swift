@@ -38,6 +38,23 @@ final class SyncService {
     // Events whose pull was asked for while a read was in flight. That read may predate what the
     // caller wants to see, so the running pull reads once more before it ends.
     private var pullAgain: Set<UUID> = []
+    /// How each event's team refresh stands, so a screen can tell "nothing new" from "could not
+    /// reach the server" and say so beside the rows it already has.
+    struct PullState: Equatable {
+        var isLoading = false
+        /// The last read failed; the rows are what this phone already had.
+        var failed = false
+        /// When a read last succeeded.
+        var lastRefreshed: Date?
+    }
+    private(set) var pullStates: [UUID: PullState] = [:]
+    /// Bumped when a sync run sent something, so a screen showing the team's numbers reads them
+    /// again with the rep's own changes in.
+    private(set) var completedSyncs = 0
+    /// How often a screen showing the team's leads or stats reads them again while it is visible
+    /// and the app is in front: several reps capture at once, and a teammate's lead should
+    /// appear without a pull.
+    static let teamRefreshInterval: Duration = .seconds(12)
     /// Bumped by every local wipe. A poll or refresh captures it before its first await and
     /// stops if it changed: a batch delete does not mark held records deleted, and `sealed`
     /// is false again as soon as the next account signs in, so neither can tell a response
@@ -122,6 +139,7 @@ final class SyncService {
         for record in due {
             await send(record)
         }
+        var sentSomething = !due.isEmpty
 
         // Resume extraction for leads that synced but whose extraction was still pending (poll
         // timeout, or a just-drained offline photo lead). Fetch synced leads + filter in Swift: a
@@ -140,9 +158,11 @@ final class SyncService {
             predicate: #Predicate { $0.statusRaw == synced && $0.pendingEditSync == true }
         )
         for record in (try? context.fetch(edited)) ?? [] {
+            sentSomething = true
             await syncEdit(record)
         }
         refreshPendingCount()
+        if sentSomething { completedSyncs += 1 }
     }
 
     /// Auto-sync eligibility: pending is always due; a retryable failure is due only past its backoff
@@ -168,8 +188,15 @@ final class SyncService {
         guard !editsInFlight.contains(lead.clientUUID) else { return }
         editsInFlight.insert(lead.clientUUID)
         defer { editsInFlight.remove(lead.clientUUID) }
-        // A store written before per-field tracking has the flag but no dirty set: send it all once.
-        if lead.dirtyFields.isEmpty { lead.dirtyFields = Set(LeadField.allCases) }
+        // The flag without a dirty field names nothing to send: a store written before per-field
+        // tracking, or an older build's Save with no changes. Sending the whole record would put
+        // this phone's snapshot over every newer server value (a teammate's edit, an enrichment
+        // result), so drop the flag and let the next pull bring the server's copy.
+        guard !lead.dirtyFields.isEmpty else {
+            lead.pendingEditSync = false
+            try? context.save()
+            return
+        }
         while lead.pendingEditSync, !lead.isDeleted {
             let sent = lead.dirtyFields
             let before = lead.toLeadCreate(), beforeNeedsReview = lead.needsReview
@@ -238,6 +265,9 @@ final class SyncService {
     private func pullOnce(eventID: UUID) async {
         guard !sealed else { return }
         let session = sessionGeneration
+        pullStates[eventID, default: PullState()].isLoading = true
+        // A wipe clears the states; a read that outlived it must not bring its entry back.
+        defer { if session == sessionGeneration { pullStates[eventID]?.isLoading = false } }
         // Only leads the server already knew when the request left can be proven deleted by its
         // answer. A capture whose ingest lands while the pull is in flight is absent from it.
         let knownToServer = Set(((try? context.fetch(
@@ -247,12 +277,17 @@ final class SyncService {
         do {
             response = try await api.listLeads(eventId: eventID)
         } catch let error as APIError where error.status == 401 {
-            return  // the client reported the dead session; nothing here to reconcile
+            // The client reported the dead session; nothing here to reconcile.
+            if session == sessionGeneration { pullStates[eventID]?.failed = true }
+            return
         } catch {
             response = nil
         }
         guard session == sessionGeneration, !sealed else { return }  // a wipe happened meanwhile
-        guard let response else { return }  // a failed pull changes nothing
+        // A failed pull changes no lead; it is only recorded, so the screen can say so.
+        guard let response else { pullStates[eventID]?.failed = true; return }
+        pullStates[eventID]?.failed = false
+        pullStates[eventID]?.lastRefreshed = .now
         let local = (try? context.fetch(
             FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
         )) ?? []
@@ -308,6 +343,7 @@ final class SyncService {
             await pollAndMerge(record, serverId: id, maxAttempts: 12)
         }
         refreshPendingCount()
+        if record.status == .synced { completedSyncs += 1 }
     }
 
     /// Manual retry from the UI: clear the failure bookkeeping and re-queue immediately. Always
@@ -324,8 +360,10 @@ final class SyncService {
         await sync(record)
     }
 
-    /// Pull the latest server state for an already-synced lead and merge it into the local record
-    /// (rep-edits-win: only fills empty fields). Lets the review screen show extracted fields on open.
+    /// Pull the latest server state for an already-synced lead and apply it to the local record,
+    /// as a list pull does: a teammate's corrections, notes, answers, and hot flag all land, and
+    /// only the fields the rep changed here and has not synced keep the rep's values. Lets the
+    /// lead screen open on the team's current copy.
     func refreshFromServer(_ record: LeadRecord) async {
         guard !sealed, !record.isDeleted, let serverId = record.serverLeadID else { return }
         let generation = sessionGeneration
@@ -333,11 +371,8 @@ final class SyncService {
         // The fetch may outlive a sign-out (and a different account's sign-in): never write a
         // stale response into a wiped record or another account's store.
         guard isLive(record, since: generation) else { return }
-        mergeExtracted(lead, into: record)
-        if let state = lead.extractionState { record.extractionState = ExtractionState(rawValue: state) }
-        // I6: don't let a server snapshot un-clear a review flag the rep just cleared (and queued a
-        // PATCH for) — the rep's edit owns the cleared state until it syncs.
-        if !record.pendingEditSync { record.needsReview = lead.needsReview }
+        // I6: a review flag the rep cleared is dirty until its PATCH lands, so it is preserved.
+        record.apply(lead, preserving: record.dirtyFields)
         try? context.save()
     }
 
@@ -494,6 +529,7 @@ final class SyncService {
         sealed = true
         sessionGeneration += 1  // every in-flight send, edit, pull, poll, and refresh drops its response
         pullAgain.removeAll()
+        pullStates.removeAll()
         var ok = true
         do {
             try context.delete(model: LeadRecord.self)
@@ -526,6 +562,15 @@ final class SyncService {
         ImageStore.delete(path: record.imageLocalPath)
         context.delete(record)
         try? context.save()
+    }
+
+    /// One event's leads this phone has not fully sent: never ingested, or with an edit still queued
+    /// or stalled. An export the server prepares now does not reflect them.
+    func unsyncedCount(eventID: UUID) -> Int {
+        let leads = (try? context.fetch(
+            FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
+        )) ?? []
+        return leads.filter { $0.status != .synced || $0.pendingEditSync || $0.dirtyFieldsJSON != nil }.count
     }
 
     /// How much this device holds: every lead, the ones never sent to the server, and the synced

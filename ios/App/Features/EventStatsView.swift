@@ -10,7 +10,9 @@ struct EventStatsView: View {
     let eventID: UUID
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(SyncService.self) private var sync
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = Model()
     @State private var category: Category = .mostLeads
     @State private var celebrated = false
@@ -63,6 +65,13 @@ struct EventStatsView: View {
                     .padding(.top, Theme.Spacing.xl)
             } else {
                 VStack(spacing: Theme.Spacing.md) {
+                    if model.refreshFailed {
+                        Text("Couldn't refresh. Showing the last numbers. Pull down to try again.")
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("stats.refreshFailed")
+                    }
                     heroRankCard
                     personalCard
                     trendCard
@@ -77,10 +86,17 @@ struct EventStatsView: View {
         .navigationTitle("Stats")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.load(eventID: eventID, api: env.api) }
-        .task {
-            await model.load(eventID: eventID, api: env.api)
-            maybeCelebrate()
+        // Teammates capture while this is open: read the board again while it is on screen and
+        // the app is in front, and after the rep's own sync. SwiftUI cancels the loop otherwise.
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await model.load(eventID: eventID, api: env.api)
+                maybeCelebrate()
+                do { try await Task.sleep(for: SyncService.teamRefreshInterval) } catch { return }
+            }
         }
+        .onChange(of: sync.completedSyncs) { Task { await model.load(eventID: eventID, api: env.api) } }
     }
 
     // MARK: - Hero rank
@@ -510,20 +526,31 @@ extension EventStatsView {
         var board: LeaderboardResponse?
         var isLoading = false
         var errorMessage: String?
+        /// A refresh failed while numbers were on screen; they stay, with a note.
+        var refreshFailed = false
 
+        /// Only the first load shows the spinner or the full-screen error. A refresh keeps the
+        /// numbers on screen (no flicker) and swaps them in one step when the answer lands.
         func load(eventID: UUID, api: any ScanmeAPI) async {
-            isLoading = true
-            errorMessage = nil
+            let showing = stats != nil && personal != nil && board != nil
+            if !showing {
+                isLoading = true
+                errorMessage = nil
+            }
             defer { isLoading = false }
             do {
                 async let s = api.eventStats(eventId: eventID)
                 async let p = api.myStats(eventId: eventID)
                 async let b = api.leaderboard(eventId: eventID)
                 (stats, personal, board) = try await (s, p, b)
-            } catch let e as APIError {
-                errorMessage = e.message
+                refreshFailed = false
             } catch {
-                errorMessage = error.localizedDescription
+                guard !Task.isCancelled, !(error is CancellationError) else { return }  // the screen went away
+                if showing {
+                    refreshFailed = true
+                } else {
+                    errorMessage = (error as? APIError)?.message ?? error.localizedDescription
+                }
             }
         }
     }

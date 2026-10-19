@@ -77,8 +77,9 @@ public actor FakeAPI: ScanmeAPI {
     /// by another rep exists in every event and is stored like any other, so edits to it persist
     /// across pulls), `.vanishes` (present on the first list call for an event, gone on later
     /// ones: the teammate deleted it), `.vanishesAfter(n)` (present on list calls 1...n for an
-    /// event, gone from call n + 1 on).
-    public enum Teammate: Sendable, Equatable { case none, present, vanishes, vanishesAfter(Int) }
+    /// event, gone from call n + 1 on), `.joinsAfter(n)` (present, and a second teammate's
+    /// capture joins it from list call n + 1 on: a rep capturing at the same time).
+    public enum Teammate: Sendable, Equatable { case none, present, vanishes, vanishesAfter(Int), joinsAfter(Int) }
     private let teammate: Teammate
     private var listedEvents: Set<UUID> = []
     private var listCalls: [UUID: Int] = [:]
@@ -444,6 +445,24 @@ public actor FakeAPI: ScanmeAPI {
                 let leads = (leadsByEvent[eventId] ?? []).map(withSimulatedExtraction)
                 leadsByEvent[eventId]?.removeAll { $0.id == lead.id }
                 return LeadListResponse(leads: leads, count: leads.count)
+            }
+        }
+        if case .joinsAfter(let before) = teammate {
+            let call = (listCalls[eventId] ?? 0) + 1
+            listCalls[eventId] = call
+            if call == before + 1 {
+                var lead = LeadOut(
+                    id: UUID(), clientUuid: UUID(), eventId: eventId, capturedBy: Self.teammateId,
+                    email: "katherine@example.com", firstName: "Katherine", lastName: "Johnson",
+                    company: "NASA", jobTitle: "Mathematician", country: "United States", notes: nil,
+                    hotFlag: false, scorable: true, sourceType: "manual", extractionState: nil, needsReview: false,
+                    consentBasis: "legitimate_interest", consentMethod: "event_default",
+                    dedupState: "primary", capturedAt: "2026-05-04T10:15:00Z", createdAt: "2026-05-04T10:15:00Z"
+                )
+                lead.capturedByName = "Grace Hopper"
+                lead.updatedAt = "2026-05-04T10:15:00Z"
+                leadsById[lead.id] = lead
+                leadsByEvent[eventId, default: []].insert(lead, at: 0)
             }
         }
         if case .vanishesAfter(let present) = teammate {

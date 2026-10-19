@@ -6,12 +6,15 @@ import SwiftUI
 /// `LeadRecord` store is the source of truth: rows render straight from `@Query`, so the list
 /// works with no connection and reflects sync state the instant the `SyncService` mutates a
 /// record. Pull-to-refresh re-drains the queue; the header surfaces total + still-queued counts.
+/// While the list is on screen and the app is in front, it reads the team's leads again every
+/// few seconds and after each local sync, so teammates' captures appear without a pull.
 struct LeadListView: View {
     let eventID: UUID
 
     @Environment(SyncService.self) private var sync
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @Query private var leads: [LeadRecord]
     @State private var filter: LeadFilter = .all
     @State private var search = ""
@@ -77,11 +80,45 @@ struct LeadListView: View {
                 }
             }
         }
-        .task { await sync.pullLeads(eventID: eventID) }
+        // Rows update in place from the store, so a refresh neither flickers nor moves the scroll
+        // position. SwiftUI cancels the loop when the list leaves the screen or the app the front.
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await sync.pullLeads(eventID: eventID)
+                do { try await Task.sleep(for: SyncService.teamRefreshInterval) } catch { return }
+            }
+        }
+        .onChange(of: sync.completedSyncs) { Task { await sync.pullLeads(eventID: eventID) } }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if sync.pullStates[eventID]?.failed == true { refreshFailedNotice }
+        }
         .refreshable {
             await sync.syncPending()
             await sync.pullLeads(eventID: eventID)
         }
+    }
+
+    /// A failed read keeps the rows this phone has. Say so, instead of letting old rows (or "No
+    /// leads yet") pass for the team's current list.
+    private var refreshFailedNotice: some View {
+        let state = sync.pullStates[eventID]
+        let since = state?.lastRefreshed.map { " Last updated \($0.formatted(date: .omitted, time: .shortened))." } ?? ""
+        return HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
+            Image(systemName: "exclamationmark.icloud").accessibilityHidden(true)
+            Text("Couldn't refresh the team's leads. Showing what's on this phone.\(since)")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Retry") { Task { await sync.pullLeads(eventID: eventID) } }
+                .disabled(state?.isLoading == true)
+                .accessibilityIdentifier("leads.refreshRetry")
+        }
+        .font(Theme.Typography.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, Theme.Spacing.md)
+        .padding(.vertical, Theme.Spacing.xs)
+        .background(Theme.Palette.warning.opacity(0.12))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("leads.refreshFailed")
     }
 
     @ViewBuilder
