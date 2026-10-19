@@ -280,3 +280,53 @@ def test_error_map(exc, code, retryable, forbidden):
 def test_the_real_sdk_client_is_refused():
     with pytest.raises(AssertionError, match="real network"):
         ClaudeResearcher(MODEL).research(ANN, deadline=1e12)
+
+
+# --- Badge details as hints ------------------------------------------------------------------
+
+HINTED = EnrichmentQuery(
+    "Ann", "Lee", "Acme", job_title="CISO", city="Austin", state="TX", country="US",
+    linkedin_url="https://www.linkedin.com/in/annlee",
+)  # fmt: skip
+_HINT_HEADER = (
+    "Details from the badge (may be incomplete or misread; use them to pick the right person, "
+    "never as proof of an address):"
+)
+
+
+def _person_request(query: EnrichmentQuery) -> str:
+    fake = FakeAnthropic(*claude_replies("ann.lee@acme.com", 0.9))
+    clock = FakeClock()
+    ClaudeResearcher(MODEL, client=fake, clock=clock).research(query, deadline=clock() + 200)
+    return fake.calls[1]["messages"][0]["content"]
+
+
+def test_hints_render_in_the_person_prompt():
+    prompt = _person_request(HINTED)
+    assert _HINT_HEADER in prompt
+    for line in ('  job title: "CISO"', '  city: "Austin"', '  state: "TX"', '  country: "US"',
+                 '  LinkedIn URL: "https://www.linkedin.com/in/annlee"'):  # fmt: skip
+        assert line in prompt
+    assert "strong evidence of who the person is" in prompt
+    # The hints sit between the badge line and the company research.
+    assert prompt.index("Badge as scanned") < prompt.index(_HINT_HEADER)
+    assert prompt.index(_HINT_HEADER) < prompt.index("Company research already done")
+
+
+def test_absent_hints_are_omitted_and_the_prompt_is_the_benchmarks():
+    assert _HINT_HEADER not in _person_request(ANN)
+    partial = _person_request(EnrichmentQuery("Ann", "Lee", "Acme", country="DE"))
+    assert '  country: "DE"' in partial
+    for label in ("job title:", "city:", "state:", "LinkedIn URL:", "strong evidence"):
+        assert label not in partial
+    co = _co()
+    assert person_prompt(ANN, co, "") == person_prompt(
+        EnrichmentQuery("Ann", "Lee", "Acme", job_title=None, city=None), co, ""
+    )
+
+
+def test_hints_stay_out_of_the_company_stage():
+    fake = FakeAnthropic(*claude_replies("ann.lee@acme.com", 0.9))
+    clock = FakeClock()
+    ClaudeResearcher(MODEL, client=fake, clock=clock).research(HINTED, deadline=clock() + 200)
+    assert fake.calls[0]["messages"] == [{"role": "user", "content": company_prompt("Acme")}]
