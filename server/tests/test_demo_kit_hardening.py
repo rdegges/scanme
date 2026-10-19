@@ -287,7 +287,7 @@ def test_cli_seed_then_teammates_end_to_end(monkeypatch, capsys):
             "--duration",
             "0.3",
             "--interval",
-            "0.05",
+            "1",  # the minimum; --duration still ends the run after ~0.3 s
             "--photo-share",
             "0",
             "--seed",
