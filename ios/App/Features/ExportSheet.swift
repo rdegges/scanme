@@ -49,13 +49,21 @@ struct ExportSheet: View {
                 } footer: {
                     Text("The file is removed from this phone when you close this screen. Anything you shared it to keeps its own copy.")
                 }
-                if model.unsynced > 0 {
+                if model.unsent.captures > 0 || model.unsent.edits > 0 {
                     Section {
-                        Text("\(model.unsynced) lead\(model.unsynced == 1 ? " on this phone has" : "s on this phone have") not reached the server yet, so \(model.unsynced == 1 ? "it is" : "they are") not in this file. Connect, then prepare the export again.")
-                            .font(Theme.Typography.secondary)
-                            .foregroundStyle(Theme.Palette.warning)
-                            .accessibilityIdentifier("export.unsynced")
+                        if model.unsent.captures > 0 {
+                            let n = model.unsent.captures
+                            Text("\(n) lead\(n == 1 ? " on this phone has" : "s on this phone have") not reached the server yet, so \(n == 1 ? "it is" : "they are") not in this file. Connect, then prepare the export again.")
+                                .accessibilityIdentifier("export.unsynced")
+                        }
+                        if model.unsent.edits > 0 {
+                            let n = model.unsent.edits
+                            Text("\(n) lead\(n == 1 ? " has an edit" : "s have edits") on this phone that \(n == 1 ? "is" : "are") not in this file yet.")
+                                .accessibilityIdentifier("export.unsentEdits")
+                        }
                     }
+                    .font(Theme.Typography.secondary)
+                    .foregroundStyle(Theme.Palette.warning)
                 }
                 if let message = model.errorMessage {
                     Section {
@@ -97,8 +105,9 @@ final class ExportModel {
     var errorMessage: String?
     /// Leads in the prepared file, counted in the file the server sent (nil before one is ready).
     var exportedCount: Int?
-    /// This event's leads on this phone that had still not reached the server at prepare time.
-    var unsynced = 0
+    /// This event's captures and edits on this phone that had still not reached the server at
+    /// prepare time.
+    var unsent: (captures: Int, edits: Int) = (0, 0)
 
     func prepare(event: EventOut, format: ExportFormat, api: any ScanmeAPI, sync: SyncService) async {
         isBusy = true
@@ -106,9 +115,11 @@ final class ExportModel {
         defer { isBusy = false }
         // The server exports what it has: send this phone's queued captures and edits first, and
         // name what still did not make it (offline, or a lead the server rejected).
+        // A drain or capture send already running would make `syncPending` skip it: join it first.
+        await sync.waitForSendsInFlight(eventID: event.id)
         await sync.syncPending()
         guard !Task.isCancelled else { return }
-        unsynced = sync.unsyncedCount(eventID: event.id)
+        unsent = sync.unsentCounts(eventID: event.id)
         do {
             let data = try await api.exportLeads(eventId: event.id, format: format)
             guard !Task.isCancelled else { return }  // the screen closed while downloading
@@ -125,7 +136,7 @@ final class ExportModel {
     func reset() {
         fileURL = nil
         exportedCount = nil
-        unsynced = 0
+        unsent = (0, 0)
         ExportFiles.removeAll()
     }
 }

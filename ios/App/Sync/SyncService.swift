@@ -564,13 +564,29 @@ final class SyncService {
         try? context.save()
     }
 
-    /// One event's leads this phone has not fully sent: never ingested, or with an edit still queued
-    /// or stalled. An export the server prepares now does not reflect them.
-    func unsyncedCount(eventID: UUID) -> Int {
-        let leads = (try? context.fetch(
-            FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID })
-        )) ?? []
-        return leads.filter { $0.status != .synced || $0.pendingEditSync || $0.dirtyFieldsJSON != nil }.count
+    /// One event's leads this phone has not fully sent: captures the server does not have yet, and
+    /// synced leads with an edit still queued or stalled. An export prepared now lacks the first
+    /// entirely and holds the second's older server values.
+    func unsentCounts(eventID: UUID) -> (captures: Int, edits: Int) {
+        let leads = eventLeads(eventID)
+        return (
+            leads.filter { $0.status != .synced }.count,
+            leads.filter { $0.status == .synced && ($0.pendingEditSync || $0.dirtyFieldsJSON != nil) }.count
+        )
+    }
+
+    /// Wait (up to `timeout`) for a queue drain, a capture's send, or an edit already in flight for
+    /// this event, so a caller that needs the server to have them does not race them.
+    func waitForSendsInFlight(eventID: UUID, timeout: Duration = .seconds(20)) async {
+        let deadline = ContinuousClock.now + timeout
+        while isSyncing || eventLeads(eventID).contains(where: { $0.status == .syncing || editsInFlight.contains($0.clientUUID) }) {
+            guard ContinuousClock.now < deadline else { return }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        }
+    }
+
+    private func eventLeads(_ eventID: UUID) -> [LeadRecord] {
+        (try? context.fetch(FetchDescriptor<LeadRecord>(predicate: #Predicate { $0.eventID == eventID }))) ?? []
     }
 
     /// How much this device holds: every lead, the ones never sent to the server, and the synced

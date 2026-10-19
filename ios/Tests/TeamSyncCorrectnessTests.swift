@@ -305,7 +305,7 @@ final class TeamSyncCorrectnessTests: XCTestCase {
 
         XCTAssertNotNil(model.fileURL)
         XCTAssertEqual(model.exportedCount, 1, "the CSV holds the lead with an email, sent just before")
-        XCTAssertEqual(model.unsynced, 0)
+        XCTAssertEqual(model.unsent.captures, 0)
 
         await model.prepare(event: event, format: .json, api: api, sync: sync)
         XCTAssertEqual(model.exportedCount, 2, "JSON holds every lead")
@@ -324,8 +324,35 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         await model.prepare(event: event, format: .csv, api: api, sync: sync)
         defer { model.reset() }
 
-        XCTAssertEqual(model.unsynced, 1, "the lead the server does not have is named")
+        XCTAssertEqual(model.unsent.captures, 1, "the lead the server does not have is named")
+        XCTAssertEqual(model.unsent.edits, 0)
         XCTAssertEqual(model.exportedCount, 0, "the count is the file's, not this phone's")
+    }
+
+    /// A lead the server has, with an edit it rejected: the file holds the lead with its older
+    /// values. That is an unsent edit, not a missing lead.
+    func testExportTellsAStalledEditApartFromAMissingLead() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "Stalled edit")
+        let events = try await api.listEvents()
+        let event = try XCTUnwrap(events.first { $0.id == eventID })
+        let lead = LeadRecord(eventID: eventID, email: "ada@example.com")
+        container.mainContext.insert(lead)
+        await sync.sync(lead)
+        XCTAssertEqual(lead.status, .synced)
+        lead.notes = "rejected edit"
+        lead.markDirty(.notes)
+        lead.pendingEditSync = false  // as a 422 leaves it: kept dirty, not retried
+        try container.mainContext.save()
+
+        let model = ExportModel()
+        await model.prepare(event: event, format: .csv, api: api, sync: sync)
+        defer { model.reset() }
+
+        XCTAssertEqual(model.unsent.captures, 0, "the lead is in the file")
+        XCTAssertEqual(model.unsent.edits, 1, "its edit is not")
+        XCTAssertEqual(model.exportedCount, 1)
     }
 
     // MARK: Item 6 — a created event survives a failed reload
