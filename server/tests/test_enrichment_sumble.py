@@ -481,6 +481,32 @@ def test_sumble_base_url_must_be_https():
             Settings(sumble_base_url=bad)
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://api.sumble.com:abc/v9",  # does not parse: the port is not a number
+        "https://[::1/v9",  # does not parse: an unclosed IPv6 host
+        "https://api.sum\x00ble.com/v9",  # does not parse: a control character
+        "ftp://api.sumble.com/v9",  # another scheme
+        "HTTP://api.sumble.com/v9",  # plain http in any case
+        "https:///v9",  # no host
+        "https://user:pass@api.sumble.com/v9",  # userinfo
+        "https://user@api.sumble.com/v9",  # userinfo without a password
+        "https://api.sumble.com/v9?key=x",  # query
+        "https://api.sumble.com/v9#frag",  # fragment
+    ],
+)
+def test_sumble_base_url_rejects(bad):
+    with pytest.raises(ValidationError, match="SUMBLE_BASE_URL"):
+        Settings(sumble_base_url=bad)
+
+
+def test_sumble_base_url_accepts_a_port_and_a_path():
+    assert Settings(sumble_base_url=" https://sumble.example:8443/v9/ ").sumble_base_url == (
+        "https://sumble.example:8443/v9"
+    )
+
+
 def test_enrichment_provider_values():
     assert Settings().enrichment_provider == "disabled"
     for v in ("disabled", "stub", "waterfall", "sumble"):
@@ -493,3 +519,87 @@ def test_enrichment_provider_values():
 def test_a_real_connection_is_refused():
     with pytest.raises(AssertionError, match="real network"):
         SumbleClient("k", "https://api.sumble.test/v9").find("Ann", "Lee", "Acme", deadline=1e12)
+
+
+# --- Hostile payloads, redirects, and per-request timeouts -----------------------------------
+
+
+def test_malformed_hits_are_skipped_never_revealed():
+    acme = {"name": "Acme"}
+    body = {
+        "status": "succeeded",
+        "people": [
+            {"person_id": True, "attributes": {"name": "Ann Lee", "current_employer": acme}},
+            {"person_id": "7", "attributes": {"name": "Ann Lee", "current_employer": acme}},
+            {"person_id": 8, "attributes": {"name": "Ann Lee", "current_employer": "Acme"}},
+            {"person_id": 9, "attributes": ["Ann Lee"]},
+            "not a person",
+            None,
+        ],
+    }  # fmt: skip
+    fake = SumbleFake(search=body)
+    ans = find(fake)
+    assert ans.email is None and fake.reveals == 0 and len(fake.queries) == 2
+
+
+def test_reveal_with_an_empty_people_list_is_no_email():
+    fake = SumbleFake(search=hits("Ann Lee", "Acme"), reveal={"status": "succeeded", "people": []})
+    ans = find(fake)
+    assert ans.email is None and "no email" in ans.note and fake.reveals == 1
+
+
+def test_non_json_200_is_a_retryable_bad_response():
+    def handler(request):
+        return httpx.Response(200, content=b"<html>gateway</html>")
+
+    c = SumbleClient("k", "https://api.sumble.test/v9", transport=httpx.MockTransport(handler))
+    with pytest.raises(SumbleError) as err:
+        c.find("Ann", "Lee", "Acme", deadline=c._clock() + 60)
+    assert err.value.retryable and err.value.code == "sumble_bad_response"
+
+
+def test_redirects_are_never_followed_so_the_key_stays_on_the_api_host():
+    fake = SumbleFake(steps=[(307, {})])
+    handler = fake.handler
+
+    def redirect(request):
+        handler(request)
+        return httpx.Response(307, headers={"location": "https://evil.test/steal"})
+
+    fake.handler = redirect  # type: ignore[method-assign]
+    with pytest.raises(SumbleError) as err:
+        find(fake)
+    assert err.value.code == "sumble_http_307" and not err.value.retryable
+    assert [r.url.host for r in fake.requests] == ["api.sumble.test"]
+
+
+def test_each_request_timeout_shrinks_to_the_time_left():
+    clock = FakeClock()
+    fake = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    client(fake, clock).find("Ann", "Lee", "Acme", deadline=clock() + 12.5)
+    timeouts = [r.extensions["timeout"]["read"] for r in fake.requests]
+    assert timeouts == [12.5, 12.5]
+    fake = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    client(fake, clock).find("Ann", "Lee", "Acme", deadline=clock() + 500)
+    assert [r.extensions["timeout"]["read"] for r in fake.requests] == [30.0, 30.0]
+
+
+def test_all_caps_greek_profile_matches_the_badge():
+    # Python's lowercasing knows the final sigma; the Go benchmark's does not, so this port
+    # matches a profile the benchmark missed. Pinned so a "faithful" rewrite can't regress it.
+    assert same_name("Ann", "Παπαδόπουλος", "ANN ΠΑΠΑΔΌΠΟΥΛΟΣ")
+    assert same_employer("Ελληνικά Πετρέλαια", "ΕΛΛΗΝΙΚΑ ΠΕΤΡΕΛΑΙΑ Α.Ε.")
+
+
+def test_a_corrupted_body_fails_as_a_sumble_error():
+    # DEFECT PROOF. `find` documents "Raises SumbleError on a failed lookup", and the job maps
+    # only SumbleError to a stored code and a retry decision. A 200 whose gzip body is corrupt
+    # (a proxy, a truncated transfer) raises httpx.DecodingError, which is not a
+    # TransportError, so it escapes raw and the waterfall stores it as a non-retryable
+    # provider_error.
+    def handler(request):
+        return httpx.Response(200, content=b"\x00garbage", headers={"content-encoding": "gzip"})
+
+    c = SumbleClient("k", "https://api.sumble.test/v9", transport=httpx.MockTransport(handler))
+    with pytest.raises(SumbleError):
+        c.find("Ann", "Lee", "Acme", deadline=c._clock() + 60)

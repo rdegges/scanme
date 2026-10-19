@@ -3,7 +3,7 @@
 {% block content %}
 <h1>Company</h1>
 <p class="intro">Details every teammate sees, and the defaults for new events. Changes appear on phones when they reconnect.</p>
-{% if saved %}<p class="status" role="status">Saved. Revision {{ current.revision }}.</p>{% endif %}
+{% if saved %}<p class="status" role="status">Company details saved.</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if conflict %}
 <section class="conflict" role="alert" aria-labelledby="conflict-title">

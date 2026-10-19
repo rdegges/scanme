@@ -1,6 +1,8 @@
 """The portal Team page (spec USER-1/USER-2, PR 5): add a teammate, rename, change role,
 remove and restore access with a confirmation that names the person, transfer ownership."""
 
+import html
+
 from sqlalchemy import func, select
 
 from app.config import settings
@@ -22,13 +24,29 @@ async def _id_of(email: str) -> str:
         return str((await db.execute(select(User.id).where(User.email == email))).scalar_one())
 
 
+async def test_the_sign_in_policy_reads_plainly_without_a_domain_list(browser, monkeypatch):
+    """AI-4124: "Any email address can sign in and becomes a member automatically (no domain
+    restriction is configured)" and "does not send an invitation" read as alarms. Same
+    behavior, plain words, and what an admin can do about it."""
+    monkeypatch.setattr(settings, "allowed_email_domains", "")
+    await web_login(browser, "owner@example.com")
+    page = await browser.get("/admin/team")
+    text = html.unescape(page.text)
+    assert "Anyone with an email address can sign in." in text
+    assert "ask the person who runs this server to set your email domains" in text
+    assert "scanme does not email them, so tell them yourself." in text
+    assert "at any time" not in text  # the owner's row and your own have no controls
+    for alarm in ("no domain restriction", "becomes a member automatically", "invite-only"):
+        assert alarm not in text, alarm
+
+
 async def test_team_page_lists_policy_and_adds_a_teammate(browser, client, monkeypatch):
     monkeypatch.setattr(settings, "allowed_email_domains", "example.com")
     await web_login(browser, "owner@example.com")
     page = await browser.get("/admin/team")
     assert page.status_code == 200
     assert "example.com can sign in" in page.text and "email code" in page.text
-    assert "does not send an invitation" in page.text
+    assert "scanme does not email them, so tell them yourself." in page.text
     assert 'aria-current="page"' in page.text and ">You<" in page.text
     r = await _post(
         browser,
@@ -38,11 +56,10 @@ async def test_team_page_lists_policy_and_adds_a_teammate(browser, client, monke
         full_name="Grace Hopper",
         role="admin",
     )
-    assert r.status_code == 303 and r.headers["location"] == "/admin/team?saved=1"
-    page = await browser.get("/admin/team?saved=1")
-    assert (
-        "Saved." in page.text and "Grace Hopper" in page.text and "grace@example.com" in page.text
-    )
+    assert r.status_code == 303 and r.headers["location"] == "/admin/team?saved=added"
+    page = await browser.get("/admin/team?saved=added")
+    assert "Teammate added." in page.text
+    assert "Grace Hopper" in page.text and "grace@example.com" in page.text
     # Duplicates and bad addresses come back as page errors with the entries kept.
     r = await _post(
         browser, "/admin/team", page, email="grace@example.com", full_name="", role="member"
@@ -75,8 +92,12 @@ async def test_rename_role_remove_restore_and_transfer(browser, client):
     assert f'action="/admin/team/{rep_id}"' in page.text
     r = await _post(browser, f"/admin/team/{rep_id}", page, action="rename", full_name="Rep Person")
     assert r.status_code == 303
+    assert r.headers["location"] == "/admin/team?saved=rename"
+    assert "Name changed." in (await browser.get(r.headers["location"])).text
     r = await _post(browser, f"/admin/team/{rep_id}", page, action="role", role="admin")
     assert r.status_code == 303
+    # AI-4124: the confirmation names the change instead of a bare "Saved.".
+    assert "Role changed." in (await browser.get(r.headers["location"])).text
     listed = {
         u["email"]: u
         for u in (await client.get("/v1/users", headers=auth(rep["access_token"]))).json()
@@ -93,6 +114,7 @@ async def test_rename_role_remove_restore_and_transfer(browser, client):
     assert (await client.get("/v1/me", headers=auth(rep["access_token"]))).status_code == 200
     r = await _post(browser, f"/admin/team/{rep_id}", r, action="remove", confirm="1")
     assert r.status_code == 303
+    assert "Access removed." in (await browser.get(r.headers["location"])).text
     assert (await client.get("/v1/me", headers=auth(rep["access_token"]))).json()[
         "detail"
     ] == "account_disabled"

@@ -1,6 +1,7 @@
 import os
 from functools import lru_cache
 
+import httpx
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -216,10 +217,25 @@ class Settings(BaseSettings):
     @field_validator("sumble_base_url")
     @classmethod
     def _https_sumble_base_url(cls, v: str) -> str:
-        # The API key rides on every request, so plain http is never allowed.
+        # The API key rides on every request, so the scheme must be https. Userinfo, a query,
+        # or a fragment would corrupt every path the client appends (as for MARKETO_BASE_URL).
         v = v.strip().rstrip("/")
-        if not v.startswith("https://") or len(v) <= len("https://"):
-            raise ValueError("SUMBLE_BASE_URL must be an https:// URL")
+        try:
+            url = httpx.URL(v)
+        except (httpx.InvalidURL, ValueError):
+            url = None
+        if (
+            url is None
+            or url.scheme != "https"
+            or not url.host
+            or url.userinfo
+            or url.query
+            or url.fragment
+        ):
+            raise ValueError(
+                "SUMBLE_BASE_URL must be an https:// URL with a host and no credentials, query "
+                "or fragment"
+            )
         return v
 
     @field_validator("enrichment_daily_cap", mode="before")

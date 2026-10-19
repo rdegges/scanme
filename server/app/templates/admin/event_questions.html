@@ -5,12 +5,12 @@
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › Questions</nav>
 <h1>Questions</h1>
 <p class="intro">The booth questions reps answer for each lead, in the order the phone shows them. Core contact fields, notes, and the hot-lead flag are always there. Phones pick up changes on their next refresh; a form already open on a phone keeps the questions it started with.</p>
-{% if saved %}<p class="status" role="status">Saved. Revision {{ event.configuration_revision }}.{% if restored %} “{{ restored.label }}” had been retired under the same key <code>{{ restored.key }}</code>, so it was restored with its earlier answers instead of created again.{% endif %}</p>{% endif %}
+{% if saved %}<p class="status" role="status">Questions saved.{% if restored %} “{{ restored.label }}” had been retired under the same key <code>{{ restored.key }}</code>, so it was restored with its earlier answers instead of created again.{% endif %}</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if conflict %}
 <section class="conflict" role="alert" aria-labelledby="conflict-title">
   <h2 id="conflict-title">Someone else changed this event first.</h2>
-  <p>Nothing was saved. The list below shows the current questions (revision {{ event.configuration_revision }}); apply your change again if it still makes sense.</p>
+  <p>Nothing was saved. The list below shows the current questions; apply your change again if it still makes sense.</p>
 </section>
 {% endif %}
 <div class="two-col">

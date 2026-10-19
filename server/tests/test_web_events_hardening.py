@@ -793,3 +793,95 @@ async def test_a_save_that_lands_after_the_page_loaded_the_event_still_conflicts
     assert r.status_code == 409, r.text
     after = (await client.get(f"/v1/events/{ev['id']}", headers=headers)).json()
     assert after["configuration_revision"] == 7 and after["name"] == "RSAC 2026"
+
+
+# --- AI-4124: human dates and zone names ----------------------------------------------- #
+
+
+def test_every_selectable_zone_reads_as_words_on_any_day():
+    """The event form offers every zone in the database (`_TIMEZONES`), so the zone label and
+    the counts time must render for all of them, in summer and winter, without an IANA id."""
+    from datetime import UTC, date, datetime
+
+    from app.web.app import _TIMEZONES, _human_time, _zone_name
+
+    assert len(_TIMEZONES) > 300
+    for zone in _TIMEZONES:
+        for day in (date(2027, 1, 15), date(2027, 7, 15)):
+            label = _zone_name(zone, day)
+            assert label and "_" not in label and "/" not in label, (zone, label)
+        moment = _human_time(datetime(2027, 7, 15, 17, 30, tzinfo=UTC), zone)
+        assert "_" not in moment and "/" not in moment, (zone, moment)
+
+
+def test_zone_names_follow_daylight_time_and_deep_ids():
+    from datetime import date
+
+    from app.web.app import _zone_name
+
+    assert _zone_name("America/Los_Angeles", date(2027, 7, 1)) == "Los Angeles time (PDT)"
+    assert _zone_name("Europe/London", date(2027, 1, 1)) == "London time (GMT)"
+    assert _zone_name("Europe/London", date(2027, 7, 1)) == "London time (BST)"
+    assert _zone_name("America/Argentina/Buenos_Aires", date(2027, 7, 1)).startswith(
+        "Buenos Aires time ("
+    )
+    assert _zone_name("Etc/UTC", date(2027, 7, 1)) == "UTC"
+
+
+def test_the_counts_time_is_on_a_12_hour_clock_in_the_event_zone():
+    from datetime import UTC, datetime
+
+    from app.web.app import _human_time
+
+    zone = "America/Los_Angeles"
+    at = lambda h, m=0: datetime(2027, 5, 4, h, m, tzinfo=UTC)  # noqa: E731
+    assert _human_time(at(7), zone) == "May 4, 2027, 12:00 AM Los Angeles time (PDT)"
+    assert _human_time(at(19), zone) == "May 4, 2027, 12:00 PM Los Angeles time (PDT)"
+    assert _human_time(at(16, 5), zone) == "May 4, 2027, 9:05 AM Los Angeles time (PDT)"
+    # The calendar day is the event's, not UTC's.
+    assert _human_time(at(3), zone) == "May 3, 2027, 8:00 PM Los Angeles time (PDT)"
+
+
+async def test_the_events_flash_shows_only_its_known_outcomes(browser):
+    await web_login(browser, "owner@example.com")
+    for value in ("1", "saved", "archived ", "<b>pwned</b>", "Event archived."):
+        page = await browser.get("/admin/events", params={"saved": value})
+        assert page.status_code == 200
+        assert 'role="status"' not in page.text, value
+        assert "pwned" not in page.text
+    page = await browser.get("/admin/events?saved=restored")
+    assert 'role="status">Event restored.</p>' in page.text
+
+
+async def test_a_stale_archive_or_restore_does_not_arm_the_unsaved_warning(browser, client):
+    """AI-4124: a refused Archive (or Restore) re-renders the settings form with the current
+    values, not entries the admin typed, so leaving that page must not ask first."""
+    headers = await _signed_in(browser, client)
+    ev = await create_event(client, (await otp_login(client, "owner@example.com"))["access_token"])
+    page = await browser.get(f"/admin/events/{ev['id']}/settings")
+    stale = page.text.split('name="expected_revision" value="')[1].split('"')[0]
+    renamed = await client.patch(
+        f"/v1/events/{ev['id']}", json={"name": "Colleague Conference"}, headers=headers
+    )
+    assert renamed.status_code == 200, renamed.text
+    for action in ("archive", "restore"):
+        r = await _post(
+            browser,
+            f"/admin/events/{ev['id']}/settings",
+            page,
+            expected_revision=stale,
+            action=action,
+        )
+        assert r.status_code == 409, (action, r.status_code)
+        assert 'data-warn-unsaved=""' in r.text, action
+        assert 'data-warn-unsaved="dirty"' not in r.text, action
+    # A stale Save still holds the admin's entries, so it stays armed.
+    r = await _post(
+        browser,
+        f"/admin/events/{ev['id']}/settings",
+        page,
+        expected_revision=stale,
+        action="save",
+        **FORM,
+    )
+    assert r.status_code == 409 and 'data-warn-unsaved="dirty"' in r.text

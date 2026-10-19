@@ -420,7 +420,7 @@ async def test_the_policy_card_names_every_configured_sign_in_method(browser, mo
     page = await browser.get("/admin/team")
     assert "single sign-on and email code" in page.text
     assert "example.com, partner.example can sign in" in page.text
-    assert "not send an invitation" in page.text
+    assert "scanme does not email them" in page.text
 
     # The template also has a "No sign-in method is configured" branch, but it is unreachable:
     # a deployment with neither method fails the portal's own configuration gate first, so the
@@ -472,3 +472,26 @@ async def test_renaming_someone_to_the_name_they_already_have_records_nothing(br
             )
         ).scalar_one()
     assert renames == 0
+
+
+# --- AI-4124: each Team change names what changed ------------------------------------------ #
+
+
+def test_every_team_action_has_its_own_confirmation():
+    """team_action redirects to `?saved=<action>`; an action without an entry would succeed
+    and then show no confirmation at all."""
+    from app.web.app import _TEAM_ACTIONS, _TEAM_SAVED
+
+    assert set(_TEAM_ACTIONS) <= set(_TEAM_SAVED), set(_TEAM_ACTIONS) - set(_TEAM_SAVED)
+    assert len(set(_TEAM_SAVED.values())) == len(_TEAM_SAVED)  # each one says something else
+
+
+async def test_the_team_flash_shows_only_its_known_outcomes(browser):
+    await web_login(browser, "owner@example.com")
+    for value in ("1", "Added", HOSTILE_NAME, "Teammate added."):
+        page = await browser.get("/admin/team", params={"saved": value})
+        assert page.status_code == 200
+        assert 'role="status"' not in page.text, value
+        assert "<script>" not in page.text
+    page = await browser.get("/admin/team?saved=transfer")
+    assert 'role="status">Ownership transferred.</p>' in page.text

@@ -488,7 +488,7 @@ async def test_no_get_ever_changes_a_question(browser, client):
         assert await _state(client, o, ev) == before
     # The saved banner is tied to the revision the redirect carried, not to any number.
     stale_banner = await browser.get(f"/admin/events/{ev}/questions?saved=99")
-    assert "Saved. Revision" not in stale_banner.text
+    assert "Questions saved." not in stale_banner.text
 
 
 # --- text the admin controls ---------------------------------------------------------------- #

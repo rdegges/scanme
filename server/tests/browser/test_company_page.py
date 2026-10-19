@@ -137,7 +137,7 @@ async def test_company_page_is_reachable_and_saveable_with_the_keyboard_alone(
     await assert_no_horizontal_overflow(page)
 
     await page.keyboard.press("Enter")
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 1.")
+    await expect(page.get_by_role("status")).to_have_text("Company details saved.")
     for field, value in fields:
         await expect(field).to_have_value(value)
     await expect(checkbox).to_be_checked()
@@ -189,7 +189,7 @@ async def test_company_page_stays_readable_at_200_percent_text(portal, browser_p
 
     await status_free.click()
     saved = page.get_by_role("status")
-    await expect(saved).to_have_text("Saved. Revision 1.")
+    await expect(saved).to_have_text("Company details saved.")
     assert await saved.evaluate(CONTRAST) >= 4.5
 
     # The conflict panel is the widest thing this page can show; check it at the same size.
@@ -223,7 +223,7 @@ async def test_the_company_page_works_with_scripting_switched_off(
     await page.get_by_label("Company name").fill("No Script Co")
     await page.get_by_label("Default time zone for new events").fill("Asia/Tokyo")
     await page.get_by_role("button", name="Save").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 1.")
+    await expect(page.get_by_role("status")).to_have_text("Company details saved.")
     await expect(page.get_by_label("Company name")).to_have_value("No Script Co")
     async with httpx.AsyncClient(base_url=portal) as api:
         assert (await api.get("/v1/auth/config")).json()["org_name"] == "No Script Co"
