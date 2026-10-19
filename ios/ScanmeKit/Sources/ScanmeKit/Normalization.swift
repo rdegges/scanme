@@ -36,4 +36,22 @@ public enum Normalize {
         guard let t = text(value) else { return nil }
         return t.lowercased()
     }
+
+    /// Whether a typed email has the shape the server's validator accepts: one "@", a local part
+    /// with no spaces, and a dotted domain whose labels are letters (any script), digits, or inner
+    /// hyphens, with a top-level part that is not all digits. Catches "alex@" and "alex@acme"
+    /// before Save, so the server does not reject the lead with a 422 after the form has closed.
+    public static func isPlausibleEmail(_ value: String) -> Bool {
+        let parts = value.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, let local = parts.first, let domain = parts.last,
+              !local.isEmpty, local.count <= 64, !local.contains(where: \.isWhitespace),
+              !local.hasPrefix("."), !local.hasSuffix("."), !local.contains("..") else { return false }
+        let labels = domain.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, let top = labels.last, top.count >= 2,
+              top.contains(where: \.isLetter) else { return false }
+        return labels.allSatisfy { label in
+            !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
+                && label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
+        }
+    }
 }

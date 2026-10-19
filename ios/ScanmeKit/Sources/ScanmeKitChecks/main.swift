@@ -1049,4 +1049,167 @@ do {
          "a clear saved after extraction landed is not refilled by the simulation")
 } catch { c.ok(false, "FakeAPI extraction delay threw: \(error)") }
 
+// MARK: - Demo polish: email shape, stats copy, chart buckets, capture outcomes, rep-facing errors
+@MainActor
+func demoPolishChecks() async {
+    print("Normalize.isPlausibleEmail")
+    for good in ["alex@acme.com", "a.b+tag@sub.acme.co.uk", "ana@münchen.de", "x@site.xn--p1ai", "o'neil@acme.io"] {
+        c.ok(Normalize.isPlausibleEmail(good), "accepts \(good)")
+    }
+    for bad in ["alex@", "@acme.com", "alex", "alex@acme", "alex@acme.", "alex@.com", "alex@@acme.com",
+                "al ex@acme.com", "alex@ac me.com", "alex@acme.c0m.123", "alex@-acme.com", ".alex@acme.com",
+                "alex..b@acme.com"] {
+        c.ok(!Normalize.isPlausibleEmail(bad), "rejects \(bad)")
+    }
+
+    print("StatsCopy")
+    c.eq(StatsCopy.count(1, "lead"), "1 lead", "singular")
+    c.eq(StatsCopy.count(0, "lead"), "0 leads", "zero is plural")
+    c.eq(StatsCopy.count(2, "lead"), "2 leads", "plural")
+    c.eq(StatsCopy.points(29), "29 pts", "score with its unit")
+    c.eq(StatsCopy.spokenPoints(1), "1 point", "spoken singular")
+    // The stats DTOs have no public initializers (they only come off the wire), so build them
+    // from server-shaped JSON.
+    func decode<T: Decodable>(_ json: String) -> T {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return try! d.decode(T.self, from: Data(json.utf8))  // swiftlint:disable:this force_try
+    }
+    func standing(_ rank: Int, _ id: UUID = UUID(), score: Int, leads: Int = 3, scorable: Int = 3, notes: Int = 1) -> LeaderboardStanding {
+        decode(#"{"rank":\#(rank),"user_id":"\#(id.uuidString)","display_name":"Rep \#(rank)","total_leads":\#(leads),"#
+               + #""scorable_leads":\#(scorable),"leads_with_notes":\#(notes),"hot_leads":0,"#
+               + #""leads_with_custom_fields":0,"score":\#(score),"note_rate":null}"#)
+    }
+    func weights(_ s: Int, _ n: Int, _ h: Int, _ cu: Int) -> LeaderboardWeights {
+        decode(#"{"scorable":\#(s),"notes":\#(n),"hot":\#(h),"custom":\#(cu)}"#)
+    }
+    func bucket(_ hour: String, _ count: Int) -> LeadsOverTimeBucket {
+        decode(#"{"hour":"\#(hour)","count":\#(count)}"#)
+    }
+    // The screenshot board: 18, 16, 16 (tied #2), then me at #4 with 11.
+    let me = UUID()
+    let board = [standing(1, score: 18), standing(2, score: 16), standing(2, score: 16), standing(4, me, score: 11),
+                 standing(5, score: 6)]
+    c.ok(StatsCopy.isTied(board[1], in: board), "two reps on #2 are tied")
+    c.ok(!StatsCopy.isTied(board[0], in: board), "#1 alone is not tied")
+    c.eq(StatsCopy.rankAbove(4, in: board)?.rank, 2, "#4 chases #2, because no #3 exists after a tie")
+    c.eq(StatsCopy.chaseLine(me: me, board: board), "6 pts to catch #2.", "the gap to the nearest rank above")
+    c.eq(StatsCopy.chaseLine(me: board[0].userId, board: board), "2 pts ahead of #2. Keep it up!", "the lead")
+    let tiedTop = [standing(1, me, score: 9), standing(1, score: 9)]
+    c.eq(StatsCopy.chaseLine(me: me, board: tiedTop), "Tied for first. One more point takes the lead.", "tied leader")
+    let sameScore = [standing(1, score: 9, notes: 3), standing(2, me, score: 9, notes: 1)]
+    c.eq(StatsCopy.chaseLine(me: me, board: sameScore), "1 pt to catch #1.", "equal score behind on notes")
+    c.eq(StatsCopy.chaseLine(me: UUID(), board: board), "Capture leads to join the board.", "not on the board")
+    // The row reads the rep's primary leads (`total_leads`), the same number "Your event" shows,
+    // not the scorable subset the old row showed ("6 leads" above, "4 leads" below).
+    c.eq(StatsCopy.scoreDetail(standing(4, score: 11, leads: 6, scorable: 4, notes: 1)), "6 leads · 1 with notes",
+         "rows count every lead, like /stats/me")
+    c.eq(StatsCopy.scoreDetail(standing(4, score: 1, leads: 1, scorable: 1, notes: 0)), "1 lead · 0 with notes",
+         "one lead is singular")
+    c.eq(StatsCopy.pointsRule(weights(1, 2, 3, 2)),
+         "How points work: 1 for each lead with an email, or a name and company, 2 for each lead with notes, "
+            + "3 for each hot lead, 2 for each lead with an answered event question.",
+         "the server's four weighted terms, in plain words")
+    c.eq(StatsCopy.pointsRule(weights(1, 0, 3, 0)),
+         "How points work: 1 for each lead with an email, or a name and company, 3 for each hot lead.",
+         "a zero weight is left out")
+
+    print("LeadsOverTimeBucket.barLabel")
+    let oneDay = [bucket("2026-10-05T22:00:00", 1), bucket("2026-10-05T23:00:00", 2)]
+    let twoDays = oneDay + [bucket("2026-10-06T22:00:00", 3)]
+    c.ok(!LeadsOverTimeBucket.spansDays(oneDay), "one day")
+    c.ok(LeadsOverTimeBucket.spansDays(twoDays), "two days")
+    c.eq(oneDay.map { LeadsOverTimeBucket.barLabel($0.hour, multiDay: false) }, ["22", "23"], "one day: hours only")
+    let labels = twoDays.map { LeadsOverTimeBucket.barLabel($0.hour, multiDay: true) }
+    c.eq(labels, ["Oct 5, 22", "Oct 5, 23", "Oct 6, 22"], "two days: the day and the hour")
+    c.eq(Set(labels).count, labels.count, "the same hour on two days never shares a label (or a bar)")
+    let deviceZone = NSTimeZone.default
+    NSTimeZone.default = TimeZone(identifier: "Pacific/Kiritimati")!
+    c.eq(LeadsOverTimeBucket.dayLabel("2026-10-05T23:00:00"), "Oct 5", "the day does not move with the device zone")
+    NSTimeZone.default = deviceZone
+    do {
+        let fake = FakeAPI(statsMultiDay: true)
+        let event = try await fake.createEvent(EventCreate(name: "Days", timezone: "UTC", startsAt: "2026-05-04"))
+        let stats = try await fake.eventStats(eventId: event.id)
+        c.ok(LeadsOverTimeBucket.spansDays(stats.leadsOverTime), "FakeAPI multi-day stats span two days")
+        c.eq(stats.leadsOverTime.map(\.count).reduce(0, +), stats.totalLeads, "the buckets add up to the total")
+    } catch { c.ok(false, "multi-day stats threw: \(error)") }
+
+    print("CaptureOutcome")
+    let mineClient = UUID()
+    func lead(client: UUID = mineClient, email: String? = nil, first: String? = nil, dedup: String = "primary") -> LeadOut {
+        LeadOut(id: UUID(), clientUuid: client, eventId: UUID(), capturedBy: UUID(), email: email, firstName: first,
+                lastName: nil, company: nil, jobTitle: nil, country: nil, notes: nil, hotFlag: false, scorable: false,
+                sourceType: "photo", extractionState: "needs_review", needsReview: true,
+                consentBasis: "legitimate_interest", consentMethod: "event_default", dedupState: dedup,
+                capturedAt: "2026-05-04T09:00:00Z", createdAt: "2026-05-04T09:00:00Z")
+    }
+    func status(_ job: String?, _ state: String = "needs_review") -> ExtractionStatusOut {
+        ExtractionStatusOut(leadId: UUID(), extractionState: state, needsReview: true, jobState: job)
+    }
+    c.eq(CaptureOutcome.classify(lead: lead(), status: status("done"), localClientUUID: mineClient), .notABadge,
+         "a finished read with no contact field is not a badge")
+    c.eq(CaptureOutcome.classify(lead: lead(first: "Ada"), status: status("done"), localClientUUID: mineClient), .saved,
+         "a read with a name is a badge, even if it needs review")
+    c.eq(CaptureOutcome.classify(lead: lead(), status: status("refused"), localClientUUID: mineClient), .unreadable,
+         "a refused read is unreadable")
+    c.eq(CaptureOutcome.classify(lead: lead(), status: status("failed"), localClientUUID: mineClient), .unreadable,
+         "a failed read (no AI configured) is unreadable, never 'not a badge'")
+    c.eq(CaptureOutcome.classify(lead: lead(), status: status("running", "pending"), localClientUUID: mineClient), .saved,
+         "a read still running decides nothing")
+    c.eq(CaptureOutcome.classify(lead: lead(client: UUID(), email: "a@b.io"), status: nil, localClientUUID: mineClient),
+         .merged, "a manual capture answered with another client's lead was merged")
+    c.eq(CaptureOutcome.classify(lead: lead(dedup: "duplicate"), status: status("done"), localClientUUID: mineClient),
+         .merged, "a photo stored as a duplicate was merged, even with no fields")
+    c.eq(CaptureOutcome.classify(lead: lead(email: "a@b.io"), status: nil, localClientUUID: mineClient), .saved,
+         "a manual capture of its own is saved")
+    do {
+        let fake = FakeAPI(extractionNonBadge: true)
+        let event = try await fake.createEvent(EventCreate(name: "Mug", timezone: "UTC", startsAt: "2026-05-04"))
+        let client = UUID()
+        let created = try await fake.ingestLead(eventId: event.id, lead: LeadCreate(
+            clientUuid: client, capturedAt: "2026-05-04T10:00:00Z", sourceType: "photo", imageObjectKey: "mug.jpg"))
+        let read = try await fake.lead(created.id)
+        let st = try await fake.extractionStatus(leadId: created.id)
+        c.eq(CaptureOutcome.classify(lead: read, status: st, localClientUUID: client), .notABadge,
+             "FakeAPI non-badge mode reads as not a badge")
+    } catch { c.ok(false, "non-badge fake threw: \(error)") }
+    do {
+        let fake = FakeAPI(dedupByEmail: true)
+        let event = try await fake.createEvent(EventCreate(name: "Dupes", timezone: "UTC", startsAt: "2026-05-04"))
+        let first = UUID(), second = UUID()
+        _ = try await fake.ingestLead(eventId: event.id, lead: LeadCreate(
+            clientUuid: first, capturedAt: "2026-05-04T10:00:00Z", email: "ada@acme.io"))
+        let again = try await fake.ingestLead(eventId: event.id, lead: LeadCreate(
+            clientUuid: second, capturedAt: "2026-05-04T10:01:00Z", email: "Ada@acme.io"))
+        c.eq(CaptureOutcome.classify(lead: again, status: nil, localClientUUID: second), .merged,
+             "FakeAPI dedup: the same email comes back as the first lead")
+        c.eq(try await fake.listLeads(eventId: event.id).count, 1, "and the list counts the person once")
+        let p1 = try await fake.ingestLead(eventId: event.id, lead: LeadCreate(
+            clientUuid: UUID(), capturedAt: "2026-05-04T10:02:00Z", sourceType: "photo", imageObjectKey: "a.jpg"))
+        let p2Client = UUID()
+        let p2 = try await fake.ingestLead(eventId: event.id, lead: LeadCreate(
+            clientUuid: p2Client, capturedAt: "2026-05-04T10:03:00Z", sourceType: "photo", imageObjectKey: "b.jpg"))
+        c.eq(try await fake.lead(p1.id).dedupState, "primary", "the first photo of a badge is the primary")
+        c.eq(CaptureOutcome.classify(lead: try await fake.lead(p2.id), status: try await fake.extractionStatus(leadId: p2.id),
+                                     localClientUUID: p2Client), .merged, "a second photo of the same badge is merged")
+        c.eq(try await fake.listLeads(eventId: event.id).count, 2, "the duplicate photo is not listed")
+    } catch { c.ok(false, "dedup fake threw: \(error)") }
+
+    print("SyncErrorText")
+    c.eq(SyncErrorText.forRep("422: request failed"),
+         "This lead wasn't saved to the server. Some details weren't accepted. Open the lead, check the email and answers, then save.",
+         "a 422 reads as plain words")
+    c.ok(!SyncErrorText.forRep("422: request failed").contains("422"), "no status code is shown")
+    c.eq(SyncErrorText.forRep("edit not synced (409): email taken"),
+         "Your last edit wasn't saved to the server. Another lead at this event already uses this email. Open the lead and check it.",
+         "an edit 409")
+    c.eq(SyncErrorText.forRep(LeadRecordMessages.signIn), LeadRecordMessages.signIn, "an already plain message is kept")
+    c.eq(SyncErrorText.forRep("Re-uploading the saved original photo…"), "Re-uploading the saved original photo…",
+         "a progress note is kept")
+}
+/// The app's own plain messages (mirrored here: the app target is not importable from checks).
+enum LeadRecordMessages { static let signIn = "Sign-in expired — sign in again to sync." }
+await demoPolishChecks()
+
 c.summary()
