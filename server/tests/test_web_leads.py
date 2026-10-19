@@ -10,7 +10,6 @@ import re
 import uuid
 from datetime import datetime
 from urllib.parse import urlencode
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 
@@ -746,9 +745,12 @@ async def test_the_consent_decision_and_its_time_are_shown(browser, client):
             )
         )
     page = html.unescape((await browser.get(f"/admin/leads/{lead['id']}")).text)
-    timezone = re.search(r"<dt>Captured</dt><dd>[^(]*\(([^)]+)\)", page).group(1)
-    local = datetime.fromisoformat("2026-05-04T17:30:00+00:00").astimezone(ZoneInfo(timezone))
-    assert f"<dt>Consent</dt><dd>Declined, {local:%Y-%m-%d %H:%M} ({timezone})</dd>" in page
+    # The event is in America/Los_Angeles: human times in its zone, like the event pages.
+    assert (
+        "<dt>Consent</dt><dd>Declined, May 4, 2026, 10:30 AM Los Angeles time (PDT)</dd>" in page
+    )
+    assert "<dt>Captured</dt><dd>May 4, 2026, 10:00 AM Los Angeles time (PDT) by " in page
+    assert "(America/Los_Angeles)" not in page
     assert "<dt>Consent basis</dt>" in page
 
 

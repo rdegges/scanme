@@ -1676,8 +1676,9 @@ async def _lead_page(
         fields_order=_LEAD_FIELDS,
         captured_by_name=names.get(lead.captured_by, "Unknown"),
         updated_by_name=names.get(lead.updated_by) if lead.updated_by else None,
-        captured_local=_local(lead.captured_at, event.timezone),
-        updated_local=_local(lead.updated_at, event.timezone),
+        # Human times in the event's zone, like the event pages; the zone is in the text.
+        captured_local=_human_time(lead.captured_at, event.timezone) if lead.captured_at else "",
+        updated_local=_human_time(lead.updated_at, event.timezone) if lead.updated_at else "",
         expected_updated_at=corrections.iso((conflict or lead).updated_at),
         conflict=conflict,
         differs=differs,
@@ -1690,7 +1691,9 @@ async def _lead_page(
         and lead.image_object_key.rpartition(".")[2].lower() in ("jpg", "jpeg", "png", "webp"),
         extraction=_extraction_summary(lead, job),
         consent_decision=_CONSENT_DECISIONS.get(decision, decision.replace("_", " ")),
-        consent_local=_local(lead.consent_timestamp, event.timezone),
+        consent_local=(
+            _human_time(lead.consent_timestamp, event.timezone) if lead.consent_timestamp else ""
+        ),
         dirty=error is not None or conflict is not None,
         as_text=corrections.as_text,
         csrf_token=sessions.csrf_token(session_secret(request)),
