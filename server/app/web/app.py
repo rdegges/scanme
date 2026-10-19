@@ -78,6 +78,13 @@ async def _navigating_user(request: Request) -> User | None:
 
 @web.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException):
+    # Every page read that finds no live session lands here, so this is the one place that
+    # sends a signed-out browser to sign-in instead of a dead end (the sign-in page says the
+    # session ended). A form post keeps its 401 page: a redirect would drop what was typed.
+    if exc.status_code == 401 and request.method in ("GET", "HEAD"):
+        response = RedirectResponse("/admin/auth/sign-in?ended=1", status_code=303)
+        clear_cookie(response, sessions.SESSION_COOKIE)
+        return response
     # Do not reflect request values or provider exception messages. A signed-in manager keeps
     # the navigation; a session or sign-in failure (401, 400) is by definition signed out.
     user = None if exc.status_code in (400, 401) else await _navigating_user(request)
@@ -176,7 +183,7 @@ def session_secret(request: Request) -> str:
     return request.cookies.get(sessions.SESSION_COOKIE, "")
 
 
-def login_page(request: Request, secret: str, *, status_code=200, error=None):
+def login_page(request: Request, secret: str, *, status_code=200, error=None, notice=None):
     return page(
         request,
         "login.html",
@@ -185,6 +192,7 @@ def login_page(request: Request, secret: str, *, status_code=200, error=None):
         oidc_enabled=settings.web_oidc_enabled,
         email_enabled=settings.email_otp_enabled,
         error=error,
+        notice=notice,
     )
 
 
@@ -193,7 +201,10 @@ async def sign_in(request: Request, db: AsyncSession = Depends(get_db, scope="fu
     # A code this browser already asked for rides along, so "start again" cannot strand it.
     pending = await sessions.take_pending_email(db, transaction_secret(request))
     secret = await sessions.create_transaction(db, pending)
-    response = login_page(request, secret)
+    ended = request.query_params.get("ended") == "1"
+    response = login_page(
+        request, secret, notice="Your session ended. Sign in again." if ended else None
+    )
     set_cookie(response, sessions.TRANSACTION_COOKIE, secret, sessions.TRANSACTION_TTL)
     return response
 
@@ -487,7 +498,7 @@ def _company_page(
         timezones=_TIMEZONES,
         marketo_connection=marketo_connection,
         simulated=marketo_connection.provider == "stub",
-        first_seen_local=_local(marketo_connection.first_seen_at, current.default_timezone),
+        first_seen_local=_human(marketo_connection.first_seen_at, current.default_timezone),
     )
 
 
@@ -1365,9 +1376,27 @@ _FILTER_KEYS = ("review", "captured_by", "hot", "source", "from", "to", "show", 
 
 
 def _local(value: datetime | None, timezone: str) -> str:
+    """A moment for a table cell, whose column header names the zone (`_zone_place`):
+    "Oct 18, 11:41 PM", with the year only when it is not this year."""
     if value is None:
         return ""
-    return value.astimezone(ZoneInfo(timezone)).strftime("%Y-%m-%d %H:%M")
+    local = value.astimezone(ZoneInfo(timezone))
+    clock = local.strftime("%I:%M %p").lstrip("0")
+    year = "" if local.year == datetime.now(ZoneInfo(timezone)).year else f", {local.year}"
+    return f"{local:%b} {local.day}{year}, {clock}"
+
+
+def _human(value: datetime | None, timezone: str) -> str:
+    """`_human_time` for a moment that may be missing ("")."""
+    return "" if value is None else _human_time(value, timezone)
+
+
+def _zone_place(timezone: str) -> str:
+    """The zone for a column header over many days, for example "Los Angeles time": the
+    daylight-saving abbreviation can differ from row to row, so it is left out."""
+    if timezone.startswith("Etc/") or "/" not in timezone:
+        return _zone_name(timezone, date.today())  # a fixed offset, or UTC: no place to name
+    return f"{timezone.rsplit('/', 1)[-1].replace('_', ' ')} time"
 
 
 async def _session_and_manager(request: Request, db: AsyncSession):
@@ -1478,7 +1507,8 @@ async def event_leads(
         sources=corrections.SOURCES,
         query=_filter_query(params),
         next_query=_filter_query(params, cursor=result.next_cursor) if result.next_cursor else None,
-        refreshed_local=_local(result.refreshed_at, event.timezone),
+        refreshed_local=_human(result.refreshed_at, event.timezone),
+        zone_place=_zone_place(event.timezone),
         csrf_token=sessions.csrf_token(session_secret(request)),
         deleted=params.get("deleted") == "1",
     )
@@ -1667,6 +1697,8 @@ def _lookup_card(view: LeadEnrichmentOut | None) -> dict | None:
     elif view.state in ("done", "no_change"):
         if view.written and view.email:
             label, tone, candidate = "Found and saved", "ok", True
+            if view.reason == "providers_agree":
+                reason = None  # the card's footnote already says the sources agreed
         elif view.email:
             label, tone, candidate = "Needs your review", "review", True
             if view.reason == "providers_agree":
@@ -1772,6 +1804,7 @@ async def _lead_page(
         user=user,
         event=event,
         lead=lead,
+        lead_name=_lead_name(lead),
         values=shown,
         answers=shown_answers,
         active=active,
@@ -1807,10 +1840,10 @@ async def _lead_page(
         marketo_shown=pipeline is not None or event.marketo_enabled,
         pipeline=pipeline,
         pipeline_local={
-            "last_attempt": _local(pipeline.last_attempt_at, event.timezone) if pipeline else "",
-            "updated": _local(pipeline.updated_at, event.timezone) if pipeline else "",
+            "last_attempt": _human(pipeline.last_attempt_at, event.timezone) if pipeline else "",
+            "updated": _human(pipeline.updated_at, event.timezone) if pipeline else "",
             "warnings": [
-                (code, _local(as_of, event.timezone)) for code, as_of in pipeline.warnings
+                (code, _human(as_of, event.timezone)) for code, as_of in pipeline.warnings
             ]
             if pipeline
             else [],
@@ -2081,7 +2114,7 @@ async def event_export_page(
         user=user,
         event=event,
         counts=counts,
-        refreshed_local=_local(counts.refreshed_at, event.timezone),
+        refreshed_local=_human(counts.refreshed_at, event.timezone),
         csrf_token=sessions.csrf_token(session_secret(request)),
     )
 
@@ -2133,9 +2166,8 @@ async def storage_page(request: Request, db: AsyncSession = Depends(get_db, scop
         bucket_bytes=storage_usage.bucket_bytes,
         human_bytes=storage_usage.human_bytes,
         batch=storage_usage.batch_size(),
-        measured_local=_local(usage.measured_at, zone) if usage.measured_at else None,
-        error_local=_local(usage.last_error_at, zone) if usage.last_error_at else None,
-        zone=zone,
+        measured_local=_human(usage.measured_at, zone) if usage.measured_at else None,
+        error_local=_human(usage.last_error_at, zone) if usage.last_error_at else None,
     )
 
 
@@ -2191,7 +2223,8 @@ async def _cleanup_page(
         ],
         error=error,
         human_bytes=storage_usage.human_bytes,
-        expires_local=_local(op.expires_at, zone) if op is not None else None,
+        expires_local=_human(op.expires_at, zone) if op is not None else None,
+        zone_place=_zone_place(zone),
         csrf_token=sessions.csrf_token(session_secret(request)),
     )
 
@@ -2328,7 +2361,23 @@ _HOLD_HELP = {
         "lead’s email or the other lead’s to continue."
     ),
 }
-_PHASES = {None: "Not sent", "upserted": "Upserted", "complete": "Complete"}
+# A row's outcome in plain words. Marketo's codes stay only on a failure, where support needs
+# them; the row note beside it carries the code's sentence.
+_PHASES = {
+    None: "Not sent yet",
+    "upserted": "In Marketo; program status not set yet",
+    "complete": "Sent",
+}
+_UPSERT_TEXT = {
+    "created": "Added to Marketo",
+    "updated": "Updated in Marketo",
+    "failed": "Marketo did not accept the person",
+}
+_MEMBERSHIP_TEXT = {
+    "applied": "added to the program",
+    "already_at_or_past": "already at this program status or further",
+    "failed": "program status not set",
+}
 # Marketo's standard REST names, as the preview shows them; custom ones come from settings.
 _MARKETO_FIELD_LABELS = {
     "firstName": "First name",
@@ -2374,16 +2423,39 @@ def _lead_name(lead: Lead) -> str:
 
 
 def _outcome(row) -> str:
-    parts = [_PHASES.get(row.phase, row.phase)]
-    if row.upsert_outcome:
-        code = f" ({row.upsert_code})" if row.upsert_code is not None else ""
-        parts.append(f"upsert {row.upsert_outcome}{code}")
-    if row.membership_outcome:
-        code = f" ({row.membership_code})" if row.membership_code is not None else ""
-        parts.append(f"membership {row.membership_outcome.replace('_', ' ')}{code}")
+    def said(table, outcome, code):
+        text = table.get(outcome, str(outcome).replace("_", " "))
+        return f"{text} (Marketo {code})" if outcome == "failed" and code is not None else text
+
+    upsert = row.upsert_outcome and said(_UPSERT_TEXT, row.upsert_outcome, row.upsert_code)
+    member = row.membership_outcome and said(
+        _MEMBERSHIP_TEXT, row.membership_outcome, row.membership_code
+    )
+    if (row.upsert_outcome, row.membership_outcome) == ("created", "applied"):
+        text = "Added to Marketo and to the program"
+    elif upsert and member:
+        text = f"{upsert}, {member}"
+    elif upsert:
+        pending = row.phase == "upserted" and row.upsert_outcome != "failed"
+        text = f"{upsert}; program status not set yet" if pending else upsert
+    elif member:
+        text = member[0].upper() + member[1:]
+    else:
+        text = _PHASES.get(row.phase, row.phase)
     if row.sent_mode == "dry_run":
-        parts.append("dry run")
-    return " · ".join(parts)
+        if upsert or member:  # a dry run keeps the facts of an earlier real send
+            return f"Dry run, nothing sent. Before that: {text}"
+        return "Dry run, nothing sent"
+    return text
+
+
+def _attempts(row) -> int | None:
+    """Tries spent on the current send, or None when there is nothing to count. The worker
+    resets the count to 0 when a send finishes, so a synced lead's 0 does not mean that
+    nothing was tried."""
+    if row.state in ("queued", "running", "failed") and row.attempts:
+        return row.attempts
+    return None
 
 
 def _marketo_values(event: Event) -> dict:
@@ -2416,7 +2488,7 @@ async def _marketo_page(
     error: str | None = None,
     conflict: Event | None = None,
     notice: str | None = None,
-    check_notice: str | None = None,
+    just_checked: bool = False,
     check_error: str | None = None,
     retry_notice: str | None = None,
 ):
@@ -2439,7 +2511,8 @@ async def _marketo_page(
         or await marketo_sync.disabled_by_connection_change(db, event),
         # The box is offered once a Check for these settings passed, or to switch it off.
         can_enable=check_current or event.marketo_enabled,
-        checked_local=_local(event.marketo_checked_at, event.timezone),
+        checked_local=_human(event.marketo_checked_at, event.timezone),
+        zone_place=_zone_place(event.timezone),
         values=shown,
         expected_revision=(
             event.configuration_revision if expected_revision is None else expected_revision
@@ -2452,6 +2525,7 @@ async def _marketo_page(
                 "name": _lead_name(lead),
                 "outcome": _outcome(row),
                 "help": _HOLD_HELP.get(row.hold_reason),
+                "attempts": _attempts(row),
                 "last_attempt": _local(row.last_attempt_at, event.timezone),
             }
             for row, lead in rows
@@ -2466,7 +2540,7 @@ async def _marketo_page(
         # Armed only when the form holds refused entries, never by a refusal that kept none.
         dirty=(error is not None and values is not None) or conflict is not None,
         notice=notice,
-        check_notice=check_notice,
+        just_checked=just_checked,
         check_error=check_error,
         retry_notice=retry_notice,
         csrf_token=sessions.csrf_token(session_secret(request)),
@@ -2485,16 +2559,15 @@ async def event_marketo(
     state = params.get("state") or None
     if state is not None and state not in marketo_sync.STATES:
         raise HTTPException(422)
-    # Saved and Check passed name the revision or check time they report, so a stale or forged
-    # link shows nothing. The retried count and a refused Check's code are display-only and not
-    # bound; a code maps to a fixed sentence, never to text from the URL.
-    notice = check_notice = check_error = retry_notice = None
-    if params.get("saved") == str(event.configuration_revision):
+    # Saved and Check passed are short flags, so the address bar shows no revision or check
+    # time. A replayed `saved=1` can at most repeat "saved"; Check passed shows only while a
+    # Check for the current settings and connection stands, so it is never false. The retried
+    # count and a refused Check's code are display-only; a code maps to a fixed sentence,
+    # never to text from the URL.
+    notice = check_error = retry_notice = None
+    if params.get("saved") == "1":
         notice = "Marketo settings saved."
-    if event.marketo_checked_at is not None and params.get("checked") == corrections.iso(
-        event.marketo_checked_at
-    ):
-        check_notice = "Check passed."
+    just_checked = params.get("checked") == "1" and marketo_sync.check_current(event)
     failed = params.get("check_failed", "")
     if failed in _CHECK_REFUSALS:
         check_error = _CHECK_REFUSALS[failed]
@@ -2515,7 +2588,7 @@ async def event_marketo(
         event,
         state=state,
         notice=notice,
-        check_notice=check_notice,
+        just_checked=just_checked,
         check_error=check_error,
         retry_notice=retry_notice,
     )
@@ -2553,7 +2626,7 @@ async def event_marketo_save(
     }
     try:
         try:
-            updated = await marketo_sync.set_marketo_settings(
+            await marketo_sync.set_marketo_settings(
                 db,
                 actor=CurrentUser(id=user.id, role=user.role),
                 request_id=request_id,
@@ -2599,7 +2672,7 @@ async def event_marketo_save(
             )
         ) from None
     return RedirectResponse(
-        f"/admin/events/{event.id}/marketo?saved={updated.configuration_revision}",
+        f"/admin/events/{event.id}/marketo?saved=1",
         status_code=303,
     )
 
@@ -2635,7 +2708,7 @@ async def event_marketo_check(
         return _check_refused(event_id, "off")
     client = marketo.get_marketo_client()
     try:
-        result = await marketo_sync.check_event(
+        await marketo_sync.check_event(
             client, actor=actor, request_id=request_id, event_id=event_id,
             expected_revision=expected,
         )
@@ -2654,7 +2727,7 @@ async def event_marketo_check(
     finally:
         await client.aclose()
     return RedirectResponse(
-        f"/admin/events/{event_id}/marketo?checked={corrections.iso(result.checked_at)}#check",
+        f"/admin/events/{event_id}/marketo?checked=1#check",
         status_code=303,
     )
 
@@ -2862,7 +2935,7 @@ async def activity_page(
             }
             for r in rows
         ],
-        zone=zone,
+        zone=_zone_place(zone),
         next_query=f"?cursor={next_cursor}&limit={limit}" if next_cursor else None,
         retention_days=settings.admin_activity_retention_days,
     )

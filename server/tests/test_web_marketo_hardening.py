@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import event as sa_event
 
 from app.config import settings
+from app.core import leads as corrections
 from app.core import marketo_sync
 from app.database import engine
 from app.web import app as web_app
@@ -92,6 +93,7 @@ async def test_forged_saved_and_checked_flashes_show_nothing(browser, marketo_on
         {"saved": str(event.configuration_revision + 1)},
         {"saved": "abc"},
         {"checked": "2020-01-01T00:00:00+00:00"},
+        {"checked": corrections.iso(event.marketo_checked_at)},  # the old, long form
     ):
         r = await browser.get(path, params=params)
         assert r.status_code == 200, params
@@ -411,7 +413,7 @@ async def test_a_dry_run_row_says_so_and_blank_settings_clear_the_program(
     )
     page = await browser.get(f"/admin/events/{event_id}/marketo")
     [row] = _body_rows(page.text)
-    assert "Dry run recorded" in row and "Complete · dry run" in row
+    assert "Dry run recorded" in row and "Dry run, nothing sent" in row
     assert "Push: <strong>On, as a dry run</strong>" in page.text
     # Both fields blank: the program and the status are cleared, the push goes off.
     r = await _save(browser, event_id, page, program_id="  ", member_status="")
@@ -455,23 +457,19 @@ async def test_a_forged_check_result_link_shows_no_free_text(browser, marketo_on
 
 async def test_saved_and_check_passed_notices_can_both_show(browser, marketo_on, stub):
     """Saved and Check passed now live in separate cards; a link carrying both must show both,
-    each only when it matches the event's current revision and check time."""
-    from app.core import leads as corrections
-
+    each only for its own short flag."""
     _, event_id = await _signed_in(browser, marketo_on)  # enabled and checked
-    event = await _get(event_id)
-    checked = corrections.iso(event.marketo_checked_at)
     page = await browser.get(
-        f"/admin/events/{event_id}/marketo",
-        params={"saved": str(event.configuration_revision), "checked": checked},
+        f"/admin/events/{event_id}/marketo", params={"saved": "1", "checked": "1"}
     )
-    assert "Marketo settings saved." in page.text and "Check passed." in page.text
+    passed = '<p class="status" role="status">Check passed at'
+    assert "Marketo settings saved." in page.text and passed in page.text
     assert page.text.index("Marketo settings saved.") < page.text.index('id="check-title"')
-    assert page.text.index('id="check-title"') < page.text.index("Check passed.")
+    assert page.text.index('id="check-title"') < page.text.index(passed)
     page = await browser.get(
         f"/admin/events/{event_id}/marketo", params={"saved": "999", "checked": "2000-01-01"}
     )
-    assert "Marketo settings saved." not in page.text and "Check passed." not in page.text
+    assert "Marketo settings saved." not in page.text and passed not in page.text
 
 
 async def test_check_with_marketo_unavailable_redirects_to_the_off_message(

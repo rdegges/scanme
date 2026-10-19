@@ -20,8 +20,8 @@
     <div><dt>Shared objects</dt><dd>{{ usage.shared_keys }} — one photo referenced by more than one lead; counted once here, listed under each event below.</dd></div>
     <div><dt>Missing from storage</dt><dd>{{ usage.missing }} — a lead references the photo but storage returned nothing for it; the worker checks again on its next run.</dd></div>
     <div><dt>Unmeasured</dt><dd>{{ usage.unmeasured }}{% if usage.unmeasured %} (the worker measures {{ batch }} every 10 minutes; sizes show as Unknown until then){% endif %}</dd></div>
-    <div><dt>Last successful measurement</dt><dd>{% if measured_local %}{{ measured_local }} ({{ zone }}) — older than about eight days means the worker is not running{% else %}Never{% endif %}</dd></div>
-    <div><dt>Last storage failure</dt><dd>{% if usage.last_error %}<span class="error-inline">{{ usage.last_error }}</span> at {{ error_local }} ({{ zone }}); a measurement or deletion did not succeed, earlier sizes are kept and may be stale, and the worker retries{% else %}None recorded{% endif %}</dd></div>
+    <div><dt>Last successful measurement</dt><dd>{% if measured_local %}{{ measured_local }} — older than about eight days means the worker is not running{% else %}Never{% endif %}</dd></div>
+    <div><dt>Last storage failure</dt><dd>{% if usage.last_error %}<span class="error-inline">{{ usage.last_error }}</span> at {{ error_local }}; a measurement or deletion did not succeed, earlier sizes are kept and may be stale, and the worker retries{% else %}None recorded{% endif %}</dd></div>
   </dl>
 </section>
 

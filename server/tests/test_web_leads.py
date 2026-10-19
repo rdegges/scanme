@@ -892,7 +892,9 @@ async def test_the_list_shows_capture_time_in_the_event_time_zone(browser, clien
     await web_login(browser, "owner@example.com")
     await _ingest(client, o, ev, captured_at="2026-05-04T23:30:00+00:00", email="a@x.com")
     listed = await browser.get(f"/admin/events/{ev}/leads")
-    assert "2026-05-05 08:30" in listed.text  # 23:30 UTC is the next morning in Tokyo
+    # 23:30 UTC is the next morning in Tokyo; the column header names the zone once.
+    assert re.search(r">May 5(, 2026)?, 8:30 AM<", listed.text), listed.text
+    assert '<th scope="col">Captured (Tokyo time)</th>' in listed.text
     # The date filter is read in the event's zone too.
     assert (
         "1 of 1 matching" in (await browser.get(f"/admin/events/{ev}/leads?from=2026-05-05")).text

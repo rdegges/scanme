@@ -25,7 +25,7 @@ from app.database import SessionLocal
 from app.models import AdminActivity
 from tests.helpers import auth, create_event, otp_login
 from tests.test_admin_activity import _dump, _ingest, _lead, _rows
-from tests.test_web_auth import ORIGIN, web_login
+from tests.test_web_auth import ORIGIN, signed_out, web_login
 
 # --- fixtures / helpers -------------------------------------------------------- #
 
@@ -168,7 +168,7 @@ async def test_deactivation_counts_the_sessions_and_tokens_it_actually_revoked(c
     row = (await _rows("user.deactivated"))[0]
     assert row.counts == {"web_sessions_revoked": 1, "refresh_tokens_revoked": 1}
     # The count describes something that happened: the browser session is really gone.
-    assert (await portal.get("/admin/")).status_code == 401
+    assert signed_out(await portal.get("/admin/"))
 
 
 async def test_ownership_transfer_is_recorded_once_against_the_new_owner(client):

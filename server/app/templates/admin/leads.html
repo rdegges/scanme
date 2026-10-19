@@ -23,7 +23,7 @@
     <button class="secondary" type="submit">Search</button>
     {% if search %}<button class="secondary" type="submit" name="clear" value="1">Clear search</button>{% endif %}
   </form>
-  <p class="field-help">The search term stays in your session; it is never part of the page address.</p>
+  <p class="field-help">Type part of a first name, last name, email, or company. Case does not matter.</p>
   <form action="/admin/events/{{ event.id }}/leads" method="get" class="filters" aria-label="Filters">
     <div class="field">
       <label for="review">Review</label>
@@ -74,12 +74,12 @@
 </section>
 
 <p class="counts" role="status">
-  Showing {{ rows | length }} of {{ result.matching }} matching {{ "duplicate record" if filters.duplicates else "lead" }}{{ "s" if result.matching != 1 }}{% if search %} for “{{ search }}”{% endif %} · {{ result.total_primary }} primary lead{{ "s" if result.total_primary != 1 }} in this event · as of {{ refreshed_local }} ({{ event.timezone }})
+  Showing {{ rows | length }} of {{ result.matching }} matching {{ "duplicate record" if filters.duplicates else "lead" }}{{ "s" if result.matching != 1 }}{% if search %} for “{{ search }}”{% endif %} · {{ result.total_primary }} primary lead{{ "s" if result.total_primary != 1 }} in this event · as of {{ refreshed_local }}
 </p>
 
 {% if rows %}
 <table class="data-table leads-table">
-  <thead><tr><th scope="col">Lead</th><th scope="col">Company</th><th scope="col">Email</th><th scope="col">Captured</th><th scope="col">Status</th></tr></thead>
+  <thead><tr><th scope="col">Lead</th><th scope="col">Company</th><th scope="col">Email</th><th scope="col">Captured ({{ zone_place }})</th><th scope="col">Status</th></tr></thead>
   <tbody>
   {% for r in rows %}
     <tr>

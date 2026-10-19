@@ -30,8 +30,9 @@ CHECKBOX = 'name="auto_enrich" type="checkbox"'
 HELP = {
     "waterfall": (
         "For new leads without an email, the server sends the first name, last name, and "
-        "company to Sumble and Anthropic, and the job title, city, state, country, and "
-        "LinkedIn URL to Anthropic only, as hints."
+        "company to Sumble and Claude (Anthropic), and the job title, city, state, country, "
+        "and LinkedIn URL to Claude only, as hints. An email is saved only when both sources "
+        "agree. Each lookup is a paid call."
     ),
     "sumble": (
         "For new leads without an email, the server sends the first name, last name, and "
@@ -144,6 +145,7 @@ async def test_the_help_says_when_nothing_is_sent(browser, client, monkeypatch, 
     assert shown is not None and shown.group(1) == HELP[provider]  # exactly one sentence
     if provider != "waterfall":
         assert "Anthropic" not in shown.group(1)  # only the waterfall sends anything to it
+        assert "Claude" not in shown.group(1) and "paid call" not in shown.group(1)
     assert "verif" not in text.lower()
 
 
@@ -224,8 +226,11 @@ async def test_every_card_state(browser, client, enrich_on):
     assert "<dt>Best match</dt><dd>pat.lane@fictionalco.example</dd>" in card
     assert "<dt>Confidence</dt><dd>93%</dd>" in card
     assert "<dt>Found by</dt><dd>Sumble and Claude</dd>" in card
-    assert "Sumble and Claude independently returned the same address." in card
+    # The footnote says why it was saved; the same reason is not repeated above it (AI-4124).
+    assert "Sumble and Claude independently returned the same address." not in card
     assert "<strong>Simulated</strong>" in card and WRITE_RULE in card
+    # One name per service on the card: Claude, never Anthropic (AI-4124).
+    assert "Nothing was sent to Sumble or Claude." in card and "Anthropic" not in card
 
     card = await card_of("review")
     assert '<span class="chip review">Needs your review</span>' in card

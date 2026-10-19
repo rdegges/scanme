@@ -4,6 +4,7 @@
 <h1>Sign in to manage<br>your events.</h1>
 <p class="intro">Use your company account. Management access is available to owners and administrators.</p>
 <section class="card" aria-label="Company sign-in">
+  {% if notice %}<p class="status" role="status">{{ notice }}</p>{% endif %}
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   {% if oidc_enabled %}
   <form action="/admin/auth/oidc/start" method="post">

@@ -33,6 +33,7 @@ from tests.test_web_auth import (
     WEB_CLIENT,
     csrf,
     finish_email,
+    signed_out,
     start_email,
     start_oidc,
     web_login,
@@ -223,7 +224,7 @@ async def test_admin_cookie_authorizes_no_native_route(browser, client):
 async def test_unknown_or_oversized_session_cookies_are_refused(browser, value):
     browser.cookies.set(sessions.SESSION_COOKIE, value, domain="portal.example.com", path="/admin")
     response = await browser.get("/admin/")
-    assert response.status_code == 401
+    assert signed_out(response)
     assert sessions.SESSION_COOKIE not in browser.cookies
 
 
@@ -372,7 +373,7 @@ async def test_page_request_blocked_by_account_wide_revocation_cannot_return_a_p
             assert not task.done(), "the page request did not wait for the user row lock"
             await writer.execute(update(WebSession).values(revoked_at=security.now()))
     response = await asyncio.wait_for(task, timeout=10)
-    assert response.status_code == 401
+    assert signed_out(response)
     assert sessions.SESSION_COOKIE not in browser.cookies
 
 
@@ -656,7 +657,7 @@ async def test_web_session_rows_are_deleted_with_their_user(browser, client):
     async with SessionLocal.begin() as db:
         await db.execute(text("DELETE FROM app_user WHERE id = :id"), {"id": uuid.UUID(who["id"])})
     assert await count(WebSession) == 0
-    assert (await browser.get("/admin/")).status_code == 401
+    assert signed_out(await browser.get("/admin/"))
 
 
 # --- worker wiring ------------------------------------------------------------------------- #
@@ -716,7 +717,7 @@ async def test_signing_in_as_another_admin_revokes_the_previous_session(browser,
     browser.cookies.set(
         sessions.SESSION_COOKIE, replaced, domain="portal.example.com", path="/admin"
     )
-    assert (await browser.get("/admin/")).status_code == 401
+    assert signed_out(await browser.get("/admin/"))
 
 
 async def test_cors_never_applies_to_the_admin_surface(monkeypatch):

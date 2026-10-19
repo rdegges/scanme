@@ -21,6 +21,7 @@ from app.core.marketo import MarketoError, StubMarketoClient, connection_fingerp
 from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.models import AdminActivity, Event, MarketoSync, User
+from app.web.app import _human_time
 from app.worker import sweep_marketo_eligibility
 from tests.helpers import otp_login
 from tests.test_marketo_controls import _open_transactions
@@ -184,9 +185,7 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
     )
     assert r.status_code == 303, r.text
     event = await _get(event_id)
-    assert r.headers["location"] == (
-        f"/admin/events/{event_id}/marketo?saved={event.configuration_revision}"
-    )
+    assert r.headers["location"] == f"/admin/events/{event_id}/marketo?saved=1"
     assert (event.marketo_program_id, event.marketo_member_status) == (PROGRAM, STATUS)
     page = await browser.get(r.headers["location"])
     assert "Marketo settings saved." in page.text and "disabled" in _enable_box(page)
@@ -209,7 +208,7 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
     assert stub.calls == ["check"] and stub.closes == 1
     assert r.headers["location"].endswith("#check")  # lands on the Check card
     page = await browser.get(r.headers["location"])
-    assert "Check passed." in page.text
+    assert '<p class="status" role="status">Check passed at' in page.text
     assert "disabled" not in _enable_box(page)
 
     r = await _save(
@@ -562,7 +561,8 @@ async def test_counts_holds_and_the_per_lead_table(browser, marketo_on, stub):
     # https://snyksec.atlassian.net/browse/AI-4108.
     assert "Correct this lead’s email" in page.text
     assert "Use existing person" not in page.text
-    assert "membership failed (1013)" in page.text and "Marketo 1013" in page.text
+    assert "Added to Marketo, program status not set (Marketo 1013)" in page.text
+    assert "Marketo 1013: unrecognized Marketo error" in page.text
     assert f'/admin/events/{event_id}/marketo/leads/{ids["failing"]}' in page.text
     assert stub.calls == []
 
@@ -661,10 +661,12 @@ async def test_the_preview_is_rendered_live_and_never_stored(browser, marketo_on
     assert "firstName" in page.text and "Preview" in page.text
     assert "company" in page.text and "Fictional Preview Co" in page.text
     assert "listUploadOptIn__c" in page.text
-    assert "Rendered now from the lead as it is. scanme does not store this preview." in page.text
     # Plain words first; Marketo's API names, the request type, and sizes only in the
     # technical disclosure (AI-4124).
     plain, technical = page.text.split("<summary>Technical details</summary>")
+    assert "builds this preview from the lead when you open the page and does not store" in (
+        technical
+    )
     assert "<dt>First name</dt><dd>Preview</dd>" in plain
     assert "<dt>Company</dt><dd>Fictional Preview Co</dd>" in plain
     assert "<dt>List upload opt-in</dt><dd>Yes</dd>" in plain
@@ -712,7 +714,7 @@ async def test_company_page_reports_the_connection_and_never_its_credentials(
         ).scalar_one()
     page = await browser.get("/admin/company")
     assert "Not used yet" not in page.text
-    assert seen.astimezone(UTC).strftime("%Y-%m-%d %H:%M") in page.text
+    assert _human_time(seen, "UTC") in page.text
 
 
 async def test_company_page_with_marketo_off(browser):
@@ -736,7 +738,7 @@ async def test_lead_detail_shows_the_state_and_the_suppression_as_of(browser, ma
     assert page.status_code == 200
     assert "Marketo" in page.text and BANNER in page.text
     assert "Unsubscribed or suspended in Marketo" in page.text
-    assert "as of 2026-05-04 18:30 (UTC)" in page.text
+    assert "as of May 4, 2026, 6:30 PM UTC." in page.text
     assert f"/admin/events/{event_id}/marketo/leads/{lead_id}" in page.text
 
 

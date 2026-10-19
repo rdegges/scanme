@@ -150,7 +150,7 @@ def test_a_written_address_only_reads_as_saved_while_it_is_there(state):
         _view(state, email="a@b.example", written=True, reason="providers_agree", confidence=0.9)
     )
     assert (saved["label"], saved["tone"]) == ("Found and saved", "ok")
-    assert saved["reason"] == _LOOKUP_REASONS["providers_agree"]
+    assert saved["reason"] is None  # the approved footnote says it; no near-repeat above it
     # written without an address to show (it was hidden) is not a "saved" claim
     hidden = _lookup_card(_view(state, written=True, reason="consumer_mail"))
     assert hidden["label"] != "Found and saved"
