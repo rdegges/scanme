@@ -300,6 +300,30 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         sync.wipeLocalData()  // stop the lookup watcher before the store goes
     }
 
+    /// A Save on a stalled lead re-queues its edit and clears the error, but the phone cannot store
+    /// it (out of space). The failed save must leave the lead exactly as it was: still stalled,
+    /// still showing why, with the same dirty fields.
+    func testFailedSaveOfAStalledLeadRestoresItsErrorAndQueueState() throws {
+        let lead = LeadRecord(eventID: UUID(), notes: "Call Tuesday")
+        lead.status = .synced
+        container.mainContext.insert(lead)
+        lead.markDirty(.notes)
+        lead.pendingEditSync = false
+        lead.lastError = "edit not synced (409): lead changed"
+        let before = (lead.lastError, lead.pendingEditSync, lead.dirtyFieldsJSON)
+
+        XCTAssertThrowsError(try CapturePersistence.update(
+            lead, in: container.mainContext, persist: { _ in throw CocoaError(.fileWriteOutOfSpace) }
+        ) {
+            LeadDetailView.commit(text: [:], hotFlag: nil, answers: [:], fields: [], to: lead)
+            XCTAssertTrue(lead.pendingEditSync, "precondition: the Save re-queued the stalled edit")
+        })
+
+        XCTAssertEqual(lead.lastError, before.0, "the stall's error is back")
+        XCTAssertEqual(lead.pendingEditSync, before.1)
+        XCTAssertEqual(lead.dirtyFieldsJSON, before.2)
+    }
+
     // MARK: Item 2 — opening a lead applies the server's corrections
 
     /// A teammate replaced the company and email, wrote a note, flagged it hot, and answered a
