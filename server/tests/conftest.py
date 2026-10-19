@@ -31,8 +31,9 @@ for _name in ("MARKETO_MAX_TRIES", "MARKETO_LEASE_SECONDS"):
 # Nor Sumble or Anthropic for enrichment: tests that want a provider build it with fakes (or
 # select the stub) themselves.
 os.environ["ENRICHMENT_PROVIDER"] = "disabled"
-os.environ["SUMBLE_API_KEY"] = ""
 for _name in (
+    "SUMBLE_API_KEY",
+    "ANTHROPIC_API_KEY",
     "SUMBLE_BASE_URL",
     "ENRICHMENT_MODEL_ID",
     "ENRICHMENT_DAILY_CAP",
@@ -65,6 +66,25 @@ import asyncpg  # noqa: E402
 import httpx  # noqa: E402
 import pytest  # noqa: E402
 from sqlalchemy import text  # noqa: E402
+
+from app import config as _config  # noqa: E402
+
+# A developer's server/.env (real provider keys included) must never reach a test: neither the
+# suite's settings nor a Settings() that a test builds reads it. Nothing has imported the
+# settings yet, so rebuilding them here is what every later import sees.
+_config.Settings.model_config["env_file"] = None
+_config.get_settings.cache_clear()
+_config.settings = _config.get_settings()
+
+_PROVIDER_KEYS = ("SUMBLE_API_KEY", "ANTHROPIC_API_KEY")
+
+
+@pytest.fixture(autouse=True)
+def no_provider_keys(monkeypatch):
+    """No test starts with a provider key in its environment, whatever a previous test or the
+    container set; a test that needs one passes a fake."""
+    for name in _PROVIDER_KEYS:
+        monkeypatch.delenv(name, raising=False)
 
 
 async def _recreate_test_db() -> None:
