@@ -43,12 +43,24 @@ final class SyncService {
     /// is false again as soon as the next account signs in, so neither can tell a response
     /// that outlived the sign-out from a live one.
     private var sessionGeneration = 0
+    /// Server email lookups being watched, by server lead id: at most one watcher per lead. The
+    /// token lets a finished watcher remove only its own entry.
+    private var enrichmentWatches: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
+    /// Leads whose watch ran out of time. Only a relaunch watches them again; pulls still update them.
+    private var enrichmentWatchExpired: Set<UUID> = []
+    private let enrichmentPollInterval: Duration
+    private let enrichmentWatchLimit: Duration
     /// Called when auth is fatally expired (a 401 the single token refresh couldn't fix). The app
     /// wires this to sign-out / re-auth. Leads are left `pending` so they drain after re-sign-in.
 
-    init(api: any ScanmeAPI, context: ModelContext) {
+    init(
+        api: any ScanmeAPI, context: ModelContext,
+        enrichmentPollInterval: Duration = .seconds(4), enrichmentWatchLimit: Duration = .seconds(360)
+    ) {
         self.api = api
         self.context = context
+        self.enrichmentPollInterval = enrichmentPollInterval
+        self.enrichmentWatchLimit = enrichmentWatchLimit
         // A process killed during upload/ingest leaves a durable "syncing" state. No request
         // from that process is still running; retry its original idempotency key on launch.
         let interrupted = SyncStatus.syncing.rawValue
@@ -133,6 +145,8 @@ final class SyncService {
                record.extractionState == .pending {
                 await pollAndMerge(record, serverId: id, maxAttempts: 2)
             }
+            // Resume an email lookup that was still running when the app last stopped.
+            watchEnrichment(record)
         }
 
         // Push any rep edits to already-synced leads (PATCH, not re-ingest).
@@ -265,12 +279,18 @@ final class SyncService {
         let complete = response.count == response.leads.count
         // Images come off disk only after the rows that pointed at them are durably gone.
         var imagesToDelete: [String] = []
+        var applied: [LeadRecord] = []
         for action in LeadReconciler.plan(local: snapshots, server: response.leads, complete: complete) {
             switch action {
             case .update(let clientUUID, let lead, let preserving):
-                byClient[clientUUID]?.apply(lead, preserving: preserving)
+                if let record = byClient[clientUUID] {
+                    record.apply(lead, preserving: preserving)
+                    applied.append(record)
+                }
             case .create(let lead):
-                context.insert(LeadRecord.from(lead))
+                let record = LeadRecord.from(lead)
+                context.insert(record)
+                applied.append(record)
             case .remove(let clientUUID):
                 guard knownToServer.contains(clientUUID) else { continue }
                 if let record = byClient[clientUUID] {
@@ -296,6 +316,7 @@ final class SyncService {
         if (try? context.save()) != nil {
             imagesToDelete.forEach { ImageStore.delete(path: $0) }
         }
+        applied.filter { !$0.isDeleted }.forEach(watchEnrichment)
         refreshPendingCount()
     }
 
@@ -339,6 +360,7 @@ final class SyncService {
         // PATCH for) — the rep's edit owns the cleared state until it syncs.
         if !record.pendingEditSync { record.needsReview = lead.needsReview }
         try? context.save()
+        watchEnrichment(record)
     }
 
     private func send(_ record: LeadRecord) async {
@@ -382,7 +404,10 @@ final class SyncService {
             }
             record.serverUpdatedAt = out.updatedAt
             record.needsReview = out.needsReview
+            // A lead sent without an email may have its lookup queued with it.
+            record.enrichment = out.enrichment
             try? context.save()
+            watchEnrichment(record)
             // Extraction is async; the caller (sync/syncPending) polls + merges it.
             // An edit made while the ingest was in flight now has a server id to PATCH against.
             if record.pendingEditSync { await syncEdit(record) }
@@ -433,6 +458,8 @@ final class SyncService {
                     guard let lead = try? await api.lead(serverId) else { return }  // retry later
                     guard isLive(record, since: generation) else { return }
                     mergeExtracted(lead, into: record)
+                    // An extraction that found no email may have queued a lookup.
+                    watchEnrichment(record)
                 }
                 let resolved = ExtractionState(rawValue: state) ?? .done
                 record.extractionState = resolved
@@ -479,6 +506,51 @@ final class SyncService {
         record.updatedBy = lead.updatedBy
         record.updatedByName = lead.updatedByName
         record.serverUpdatedAt = lead.updatedAt
+        record.enrichment = lead.enrichment
+    }
+
+    /// Follow the server's email lookup for a synced lead until it ends, so its result reaches the
+    /// list and an open lead screen with no refresh. One watcher per server lead: it reads the lead
+    /// every `enrichmentPollInterval` and applies it like a pull (`apply(preserving:)`), so a field
+    /// the rep changed here and has not synced, the email included, is never overwritten. It stops
+    /// when the lookup ends, after `enrichmentWatchLimit`, or on a wipe.
+    func watchEnrichment(_ record: LeadRecord) {
+        guard !sealed, !record.isDeleted, record.status == .synced, let id = record.serverLeadID,
+              record.enrichment?.isInFlight == true, enrichmentWatches[id] == nil,
+              !enrichmentWatchExpired.contains(id) else { return }
+        let generation = sessionGeneration
+        let token = UUID()
+        let task = Task { [weak self] in
+            await self?.followEnrichment(record, serverId: id, since: generation)
+            if self?.enrichmentWatches[id]?.token == token { self?.enrichmentWatches[id] = nil }
+        }
+        enrichmentWatches[id] = (token, task)
+    }
+
+    /// The running watcher for a server lead, if any (tests await it).
+    func enrichmentWatch(for serverLeadID: UUID) -> Task<Void, Never>? {
+        enrichmentWatches[serverLeadID]?.task
+    }
+
+    private func followEnrichment(_ record: LeadRecord, serverId: UUID, since generation: Int) async {
+        let deadline = ContinuousClock.now.advanced(by: enrichmentWatchLimit)
+        while ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: enrichmentPollInterval) } catch { return }  // a wipe cancelled it
+            guard isLive(record, since: generation) else { return }
+            let lead: LeadOut
+            do {
+                lead = try await api.lead(serverId)
+            } catch let error as APIError where error.status == 401 || error.status == 404 {
+                return  // the session ended, or the lead is gone; a pull reconciles it
+            } catch {
+                continue  // transient: ask again on the next tick
+            }
+            guard isLive(record, since: generation) else { return }
+            record.apply(lead, preserving: record.dirtyFields)
+            try? context.save()
+            if record.enrichment?.isInFlight != true { return }
+        }
+        enrichmentWatchExpired.insert(serverId)
     }
 
     // Originals remain available for review, including offline. Local deletion belongs to
@@ -494,6 +566,9 @@ final class SyncService {
         sealed = true
         sessionGeneration += 1  // every in-flight send, edit, pull, poll, and refresh drops its response
         pullAgain.removeAll()
+        enrichmentWatches.values.forEach { $0.task.cancel() }
+        enrichmentWatches.removeAll()
+        enrichmentWatchExpired.removeAll()
         var ok = true
         do {
             try context.delete(model: LeadRecord.self)
