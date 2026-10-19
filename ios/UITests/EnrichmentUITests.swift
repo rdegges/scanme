@@ -56,6 +56,12 @@ final class EnrichmentUITests: XCTestCase {
             == .completed
     }
 
+    /// Email sits above the lookup section; scroll back up the form until it can be tapped.
+    private func scrollDownToHittable(_ element: XCUIElement) {
+        var swipes = 0
+        while !(element.exists && element.isHittable), swipes < 4 { app.swipeDown(); swipes += 1 }
+    }
+
     func testWrittenEmailAppearsInTheOpenLeadScreen() {
         launch(enrichment: "written", delay: 12)
         openGrace()
@@ -109,6 +115,7 @@ final class EnrichmentUITests: XCTestCase {
         XCTAssertTrue(use.waitForExistence(timeout: 5))
 
         let email = app.textFields["lead.email"]
+        scrollDownToHittable(email)  // scroll: reaching the lookup section can leave Email under the nav bar
         email.tapWhenHittable()
         email.typeOnceFocused("  GRACE.Hopper@USNAVY.example ")
         XCTAssertTrue(use.waitForNonExistence(timeout: 5), "the form already holds this email, so there is nothing to use")
@@ -121,6 +128,7 @@ final class EnrichmentUITests: XCTestCase {
         XCTAssertTrue(waitForLabel(title, "Possible match, 86 percent confidence", timeout: 10), "got \(title.label)")
 
         let email = app.textFields["lead.email"]
+        scrollDownToHittable(email)  // scroll: reaching the lookup section can leave Email under the nav bar
         email.tapWhenHittable()
         email.typeOnceFocused("not-an-email")
         app.buttons["lead.save"].tap()
@@ -218,7 +226,8 @@ final class EnrichmentLayoutUITests: XCTestCase {
     }
 
     func testLookingUpThenFoundAtTheLargestTextSize() throws {
-        launch(enrichment: "written", delay: 15, largestText: true)
+        // timing: at this text size reaching the section takes 10-25 s, so the lookup must run longer
+        launch(enrichment: "written", delay: 45, largestText: true)
         let title = app.staticTexts["lead.enrichment.title"]
         reveal(title)
         XCTAssertEqual(title.label, "Looking up a work email")
@@ -226,7 +235,8 @@ final class EnrichmentLayoutUITests: XCTestCase {
         assertInsideWindow(parts)
         shot("enrichment-ax5-looking-up")
 
-        XCTAssertTrue(waitForLabel(title, "Found by Sumble and Claude, 93 percent confidence", timeout: 40),
+        // timing: the longer lookup above lands later, so wait longer for it
+        XCTAssertTrue(waitForLabel(title, "Found by Sumble and Claude, 93 percent confidence", timeout: 70),
                       "got \(title.label)")
         reveal(app.staticTexts["lead.enrichment.email"])
         reveal(app.descendants(matching: .any)["lead.enrichment.simulated"].firstMatch)
