@@ -111,13 +111,16 @@ final class AppEnvironment {
             let methods = Set((uiEnv["UITEST_AUTH_METHODS"] ?? "otp").split(separator: ",").map(String.init))
             // UITEST_TEAMMATE: "present" seeds another rep's lead in every event; "vanishes" shows it
             // on the first list and removes it afterwards (the teammate deleted it);
-            // "vanishesAfter:N" shows it on the first N lists of an event and removes it after.
+            // "vanishesAfter:N" shows it on the first N lists of an event and removes it after;
+            // "joinsAfter:N" adds a second teammate's capture from list N + 1 on.
             let teammateMode = uiEnv["UITEST_TEAMMATE"] ?? ""
             let teammate: FakeAPI.Teammate = switch teammateMode {
             case "present": .present
             case "vanishes": .vanishes
             case _ where teammateMode.hasPrefix("vanishesAfter:"):
                 .vanishesAfter(Int(teammateMode.dropFirst("vanishesAfter:".count)) ?? 1)
+            case _ where teammateMode.hasPrefix("joinsAfter:"):
+                .joinsAfter(Int(teammateMode.dropFirst("joinsAfter:".count)) ?? 1)
             default: .none
             }
             // Local-data seams: UITEST_AUTH_FAULT=disabled|expired (every call 401s after the first
@@ -144,6 +147,8 @@ final class AppEnvironment {
             // UITEST_EXTRACTION=non_badge reads every photo as having no contact details;
             // UITEST_DEDUP=1 applies the server's one-lead-per-email rule; UITEST_STATS_MULTIDAY=1
             // serves leads over two event days.
+            // UITEST_LIST_FAILS=<skip>:<fail> fails the lead-list and stats reads after <skip> good
+            // ones, <fail> times each, then lets them through (a refresh failure, then recovery).
             // UITEST_ENRICHMENT=written|review runs the server's email lookup on leads without an
             // email; UITEST_ENRICHMENT_DELAY=<seconds> keeps it running that long.
             let enrichment: FakeAPI.Enrichment = switch uiEnv["UITEST_ENRICHMENT"] {
@@ -163,6 +168,7 @@ final class AppEnvironment {
                 extractionNonBadge: uiEnv["UITEST_EXTRACTION"] == "non_badge",
                 dedupByEmail: uiEnv["UITEST_DEDUP"] == "1",
                 statsMultiDay: uiEnv["UITEST_STATS_MULTIDAY"] == "1",
+                readFaults: Self.readFaults(uiEnv["UITEST_LIST_FAILS"]),
                 enrichment: enrichment,
                 enrichmentDelay: .seconds(uiEnv["UITEST_ENRICHMENT_DELAY"].flatMap(Double.init) ?? 0)
             )
@@ -283,6 +289,12 @@ final class AppEnvironment {
     func accountDisabled() {
         let wiped = onAccountDisabled?() ?? true
         signOut(notice: wiped ? Self.deactivatedNotice : Self.wipeFailedNotice)
+    }
+
+    /// `UITEST_LIST_FAILS` as `<skip>:<fail>`; nil when unset or malformed.
+    private static func readFaults(_ value: String?) -> FakeAPI.ReadFaults? {
+        guard let parts = value?.split(separator: ":").compactMap({ Int($0) }), parts.count == 2 else { return nil }
+        return FakeAPI.ReadFaults(skip: parts[0], fail: parts[1])
     }
 
     /// The camera doesn't exist in the Simulator (or under UI tests), so fall back to the

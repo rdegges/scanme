@@ -263,6 +263,61 @@ struct ScanmeErrorState: View {
     }
 }
 
+/// A refresh failed while the screen still shows what it had: say so above those rows, with when
+/// they were last current and a Retry. One shape for every screen that reads the team's data.
+/// `id` prefixes the identifiers: `<id>.refreshFailed` for the notice, `<id>.refreshRetry` for Retry.
+struct RefreshFailedNotice: View {
+    let message: String
+    let lastRefreshed: Date?
+    let isLoading: Bool
+    let id: String
+    let retry: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        // At accessibility sizes the message needs the full width, so Retry goes below it.
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) { icon; text }
+                    retryButton
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) { icon; text; retryButton }
+            }
+        }
+        .font(Theme.Typography.caption)
+        .padding(.horizontal, Theme.Spacing.md)
+        .padding(.vertical, Theme.Spacing.xs)
+        .background(Theme.Palette.warning.opacity(0.12))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("\(id).refreshFailed")
+    }
+
+    private var icon: some View {
+        Image(systemName: "exclamationmark.icloud")
+            .foregroundStyle(Theme.Palette.warning)
+            .accessibilityHidden(true)
+    }
+
+    private var text: some View {
+        let since = lastRefreshed.map { " Last updated \($0.formatted(date: .omitted, time: .shortened))." } ?? ""
+        return Text(message + since)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var retryButton: some View {
+        Button("Retry", action: retry)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(Theme.Palette.accent)
+            .disabled(isLoading)
+            .accessibilityIdentifier("\(id).refreshRetry")
+    }
+}
+
 /// A load in progress with nothing to show yet. One shape for every screen.
 struct ScanmeLoadingState: View {
     let label: String

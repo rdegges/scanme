@@ -15,6 +15,7 @@ struct EventDetailView: View {
     @Environment(EventsModel.self) private var eventsModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Query private var leads: [LeadRecord]
     @State private var model = Model()
     @State private var showingEdit = false
@@ -32,6 +33,13 @@ struct EventDetailView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: Theme.Spacing.md) {
+                if let state = sync.pullStates[event.id], state.failed {
+                    RefreshFailedNotice(
+                        message: "Couldn't refresh the team's leads. These counts are what's on this phone.",
+                        lastRefreshed: state.lastRefreshed, isLoading: state.isLoading, id: "event"
+                    ) { Task { await sync.pullLeads(eventID: event.id) } }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
                 // The system large title is one line, so long names ("KubeCon NA 2026 Booth Review")
                 // were cut off. The full name wraps here instead; the bar shows it once this scrolls away.
                 Text(event.name)
@@ -46,6 +54,7 @@ struct EventDetailView: View {
             }
             .padding(Theme.Spacing.md)
         }
+        .refreshable { await sync.pullLeads(eventID: event.id) }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top > 56
         } action: { _, scrolled in
@@ -54,12 +63,18 @@ struct EventDetailView: View {
         .background(Theme.Palette.background)
         .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "Event" : event.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            // The strip reads the local store, so its pull need not wait for the event fetch.
-            async let loaded: Void = model.load(eventID: event.id, api: env.api)
-            await sync.pullLeads(eventID: event.id)
-            await loaded
+        .task { await model.load(eventID: event.id, api: env.api) }
+        // The strip reads the local store; this keeps it the team's. Read the event's leads on
+        // appear, then every few seconds while the screen is visible and the app is in front, and
+        // after a local sync. SwiftUI cancels the loop when the screen goes or the app leaves.
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await sync.pullLeads(eventID: event.id)
+                do { try await Task.sleep(for: SyncService.teamRefreshInterval) } catch { return }
+            }
         }
+        .onChange(of: sync.completedSyncs) { Task { await sync.pullLeads(eventID: event.id) } }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 // The name is already on screen in full; repeat it in the bar only once it scrolls off.

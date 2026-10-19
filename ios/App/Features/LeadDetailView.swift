@@ -23,6 +23,11 @@ struct LeadDetailView: View {
     @State private var photoForReview: CapturePhotoSelection?
     @State private var hotFlag: Bool
     @State private var customValues: [UUID: String]
+    // The record's hot flag and answers as last seen here. A value that differs from these is
+    // one the rep changed; only those are saved, so a teammate's change that lands while the
+    // screen is open is shown, not reverted.
+    @State private var hotBaseline: Bool
+    @State private var answerBaseline: [UUID: String]
     @State private var emailInvalid = false
     @State private var customFields: [CustomFieldOut] = []
     @State private var fieldsUnavailable = false
@@ -39,9 +44,9 @@ struct LeadDetailView: View {
         self.presentedAsSheet = presentedAsSheet
         _draft = State(initialValue: LeadTextDraft(record: Self.text(of: lead)))
         _hotFlag = State(initialValue: lead.hotFlag)
-        _customValues = State(initialValue: Dictionary(
-            uniqueKeysWithValues: lead.customValues.map { ($0.fieldId, $0.value?.displayString ?? "") }
-        ))
+        _hotBaseline = State(initialValue: lead.hotFlag)
+        _customValues = State(initialValue: Self.answers(of: lead))
+        _answerBaseline = State(initialValue: Self.answers(of: lead))
     }
 
     var body: some View {
@@ -184,6 +189,12 @@ struct LeadDetailView: View {
         // fields the rep has not edited here. Rep edits win.
         .onChange(of: Self.text(of: lead), initial: true) { _, record in
             draft.absorb(record: record)
+        }
+        .onChange(of: lead.hotFlag) { _, latest in
+            Self.absorb(hotFlag: latest, into: &hotFlag, baseline: &hotBaseline)
+        }
+        .onChange(of: lead.customValuesJSON) { _, _ in
+            Self.absorb(answers: Self.answers(of: lead), into: &customValues, baseline: &answerBaseline)
         }
         .toolbar {
             if hasChanges || presentedAsSheet {
@@ -399,11 +410,17 @@ struct LeadDetailView: View {
         }
         let edited = Self.textFields.map { clean(draft[$0.field]) }
         let saved = Self.textFields.map { clean(lead[keyPath: $0.keyPath]) }
-        let savedAnswers = Dictionary(uniqueKeysWithValues: lead.customValues.map {
-            ($0.fieldId, $0.value?.displayString ?? "")
-        }).filter { !$0.value.isEmpty }
-        return edited != saved || hotFlag != lead.hotFlag
-            || customValues.filter { !$0.value.isEmpty } != savedAnswers
+        return edited != saved || hotFlag != hotBaseline || !editedAnswers.isEmpty
+    }
+
+    /// The answers the rep changed here, by field id ("" for one the rep cleared).
+    private var editedAnswers: [UUID: String] {
+        var out: [UUID: String] = [:]
+        for id in Set(customValues.keys).union(answerBaseline.keys)
+        where (customValues[id] ?? "") != (answerBaseline[id] ?? "") {
+            out[id] = customValues[id] ?? ""
+        }
+        return out
     }
 
     /// Catch obvious bad emails client-side so we don't queue a PATCH the server will 422 forever.
@@ -433,39 +450,10 @@ struct LeadDetailView: View {
             focusedField = .email
             return
         }
-        let edits = draft.edits
+        let edits = draft.edits, hot = hotFlag != hotBaseline ? hotFlag : nil, answers = editedAnswers
         do {
             try CapturePersistence.update(lead, in: context) {
-                // Only the fields the rep changed are written and marked dirty, so the PATCH carries exactly
-                // them: a teammate's concurrent edits and a late extraction in other fields survive.
-                @MainActor
-                func set<T: Equatable>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
-                    guard lead[keyPath: keyPath] != value else { return }
-                    lead[keyPath: keyPath] = value
-                    lead.markDirty(field)
-                }
-                for (field, keyPath) in Self.textFields {
-                    if let value = edits[field] { set(field, keyPath, value) }
-                }
-                set(.hotFlag, \.hotFlag, hotFlag)
-                set(.needsReview, \.needsReview, false)
-                // Event questions: an answer the rep did not touch keeps its stored value and type (a
-                // teammate's boolean stays a boolean); only edited answers become the form's text.
-                let stored = Dictionary(uniqueKeysWithValues: lead.customValues.map { ($0.fieldId, $0) })
-                let answers = customFields.compactMap { field -> LeadCustomValueIn? in
-                    let raw = customValues[field.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if let kept = stored[field.id], (kept.value?.displayString ?? "") == raw { return kept }
-                    return raw.isEmpty ? nil : LeadCustomValueIn(fieldId: field.id, key: field.key, value: raw)
-                }
-                let changed = Set(answers.map(\.fieldId)) != Set(stored.keys)
-                    || answers.contains { stored[$0.fieldId] != $0 }
-                if !customFields.isEmpty, changed {
-                    lead.customValues = answers
-                    lead.markDirty(.customValues)
-                }
-                // Queue the PATCH; it is a no-op until the lead has a server id (the pending ingest carries
-                // these values), and sends only the dirty fields once it does.
-                lead.pendingEditSync = true
+                Self.commit(text: edits, hotFlag: hot, answers: answers, fields: customFields, to: lead)
             }
         } catch {
             saveError = CapturePersistence.failureMessage
@@ -473,7 +461,68 @@ struct LeadDetailView: View {
         }
         Haptics.capture()
         dismiss()
-        Task { await sync.syncEdit(lead) }
+        // With no change and no stalled edit, nothing is queued and nothing is sent.
+        if lead.pendingEditSync { Task { await sync.syncEdit(lead) } }
+    }
+
+    /// The record's hot flag changed while the screen is open (a refresh, a pull): take it unless
+    /// the rep has toggled the flag here, and move the baseline so Save compares with it.
+    static func absorb(hotFlag latest: Bool, into value: inout Bool, baseline: inout Bool) {
+        if value == baseline { value = latest }
+        baseline = latest
+    }
+
+    /// The record's answers changed while the screen is open: each answer the rep has not edited
+    /// here takes the latest value (a teammate's answer shows); an edited one keeps the rep's text.
+    /// The baseline moves either way, so only the rep's own edits count as changes on Save.
+    static func absorb(answers latest: [UUID: String], into values: inout [UUID: String], baseline: inout [UUID: String]) {
+        for id in Set(latest.keys).union(baseline.keys) where (values[id] ?? "") == (baseline[id] ?? "") {
+            values[id] = latest[id]
+        }
+        baseline = latest
+    }
+
+    /// Write what the rep changed on this screen to the record, marking exactly those fields dirty
+    /// so the PATCH carries only them: a teammate's concurrent edits, a late extraction, and any
+    /// server-written value in other fields survive. `hotFlag` is nil and `answers` empty when the
+    /// rep left them alone. Save also completes review. With no change, nothing is marked and no
+    /// PATCH is queued. (`markDirty` queues it; it waits for a server id when the ingest is pending.)
+    /// A stalled edit (a PATCH the server rejected keeps its fields dirty but stops retrying) is
+    /// queued again by any Save, with no new field marked: that is how the rep retries it.
+    static func commit(
+        text edits: [LeadField: String?], hotFlag: Bool?, answers edited: [UUID: String],
+        fields: [CustomFieldOut], to lead: LeadRecord
+    ) {
+        if !lead.dirtyFields.isEmpty, !lead.pendingEditSync {
+            lead.pendingEditSync = true
+            lead.lastError = nil
+        }
+        func set<T: Equatable>(_ field: LeadField, _ keyPath: ReferenceWritableKeyPath<LeadRecord, T>, _ value: T) {
+            guard lead[keyPath: keyPath] != value else { return }
+            lead[keyPath: keyPath] = value
+            lead.markDirty(field)
+        }
+        for (field, keyPath) in textFields {
+            if let value = edits[field] { set(field, keyPath, value) }
+        }
+        if let hotFlag { set(.hotFlag, \.hotFlag, hotFlag) }
+        set(.needsReview, \.needsReview, false)
+        // Event questions: the server replaces the answer set as a whole, so the set sent is the
+        // record's current answers (the team's latest, as refreshed) with only the rep's edits
+        // applied. An answer the rep did not touch keeps its stored value and type.
+        let changedFields = fields.filter { edited[$0.id] != nil }
+        guard !changedFields.isEmpty else { return }
+        var answers = lead.customValues.filter { edited[$0.fieldId] == nil }
+        for field in changedFields {
+            let raw = edited[field.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !raw.isEmpty { answers.append(LeadCustomValueIn(fieldId: field.id, key: field.key, value: raw)) }
+        }
+        let before = Dictionary(lead.customValues.map { ($0.fieldId, $0) }, uniquingKeysWith: { a, _ in a })
+        let after = Dictionary(answers.map { ($0.fieldId, $0) }, uniquingKeysWith: { a, _ in a })
+        if after.mapValues({ $0.value?.displayString ?? "" }) != before.mapValues({ $0.value?.displayString ?? "" }) {
+            lead.customValues = answers
+            lead.markDirty(.customValues)
+        }
     }
 
     /// The record's text fields the form edits, in form order.
@@ -484,6 +533,10 @@ struct LeadDetailView: View {
 
     private static func text(of lead: LeadRecord) -> [LeadField: String?] {
         Dictionary(uniqueKeysWithValues: textFields.map { ($0.field, lead[keyPath: $0.keyPath]) })
+    }
+
+    private static func answers(of lead: LeadRecord) -> [UUID: String] {
+        Dictionary(lead.customValues.map { ($0.fieldId, $0.value?.displayString ?? "") }, uniquingKeysWith: { a, _ in a })
     }
 
     private func deleteLead() async {

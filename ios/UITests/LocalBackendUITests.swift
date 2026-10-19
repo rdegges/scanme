@@ -154,9 +154,9 @@ final class LocalBackendUITests: XCTestCase {
 
         app.buttons["event.export"].tap()
         XCTAssertTrue(app.staticTexts["export.footer"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["export.footer"].label.contains("3 of 3"))
         app.buttons["export.prepare"].tap()
         XCTAssertTrue(app.buttons["export.share"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["export.footer"].label.contains("This file holds 3 leads."))
         XCTAssertTrue(app.buttons["export.share"].label.hasSuffix(".csv"))
         let csv = String(decoding: try await request("/v1/events/\(eventID)/export?format=csv"), as: UTF8.self)
         XCTAssertTrue(csv.contains(contactEmail))
