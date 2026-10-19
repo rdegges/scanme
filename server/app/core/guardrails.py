@@ -9,7 +9,7 @@ processes use (`integration_violations`): Render gives the worker no JWT secret 
 settings, so the API's checks would refuse every hosted worker.
 
 What green proves: the values below are set to non-default, non-development values, no
-hosted process runs the Marketo stub, and a live Marketo client has its credentials and a
+hosted process runs the Marketo stub or any enrichment provider, and a live Marketo client has its credentials and a
 base URL that parses as https with a host and no credentials, query, or fragment.
 It does not prove that S3, Anthropic, Marketo, or the identity provider work.
 """
@@ -93,6 +93,13 @@ def integration_violations(s: Settings) -> list[str]:
         problems += live_marketo_problems(s)
     elif s.marketo_provider == "stub" and is_hosted(s):
         problems.append("MARKETO_PROVIDER=stub is for tests and local development; use disabled")
+    # Enrichment sends attendee names to Sumble and Anthropic; hosted use waits on the data
+    # processing review (spec ENR-1 U4), so every hosted process refuses it.
+    if s.enrichment_provider != "disabled" and is_hosted(s):
+        problems.append(
+            f"ENRICHMENT_PROVIDER={s.enrichment_provider} is for local and self-hosted "
+            "deployments only; use disabled"
+        )
     return problems
 
 
