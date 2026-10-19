@@ -129,9 +129,11 @@ public enum Normalize {
                 kk += base
             }
             bias = kk + (base - tMin + 1) * delta / (delta + skew)
+            // Bound the code point before adding: a long digit run would overflow `n` and trap.
+            guard i / count <= 0x10FFFF - n else { return nil }
             n += i / count
             i %= count
-            guard n <= 0x10FFFF, let scalar = Unicode.Scalar(n) else { return nil }
+            guard let scalar = Unicode.Scalar(n) else { return nil }
             output.insert(scalar, at: i)
             i += 1
         }

@@ -1205,6 +1205,8 @@ func demoPolishChecks() async {
     c.ok(Normalize.isPlausibleEmail("alex@acme.c"), "a one-letter top-level name passes, as on the server")
     c.ok(Normalize.isPlausibleEmail("ana@xn--mnchen-3ya.de"), "a valid punycode label (münchen) passes")
     c.ok(Normalize.isPlausibleEmail("ana@xn--caf-dma.fr"), "a valid punycode label (café) passes")
+    c.ok(!Normalize.isPlausibleEmail("a@xn--nx767205604493046e.com"),
+         "punycode whose code point overflows is rejected, not a crash")
     let tiedScore = [standing(1, me, score: 9, notes: 3), standing(2, score: 9, notes: 1)]
     c.eq(StatsCopy.chaseLine(me: me, board: tiedScore), "Ahead of #2 on notes. Keep it up!",
          "a leader on equal points leads on notes")
