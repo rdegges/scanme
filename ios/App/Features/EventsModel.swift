@@ -44,8 +44,9 @@ final class EventsModel {
         }
     }
 
-    /// Create an event, then reload so the new row appears with server-assigned fields.
-    /// Returns `true` on success so the View can dismiss its create sheet.
+    /// Create an event, show the server's copy at once, then reload the list. Returns `true`
+    /// once the event exists so the View dismisses its create sheet: a failed reload after that
+    /// is a separate problem, and leaving the sheet open would invite a duplicate event.
     func create(
         event: EventCreate,
         api: any ScanmeAPI
@@ -54,11 +55,16 @@ final class EventsModel {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            _ = try await api.createEvent(event)
-            events = try await api.listEvents()
-            showingCached = false
+            let created = try await api.createEvent(event)
+            events.removeAll { $0.id == created.id }
+            events.insert(created, at: 0)
             EventsCache.save(events)
             scope = .active  // the new event is active; do not hide it behind Past
+            if let fresh = try? await api.listEvents() {
+                events = fresh
+                showingCached = false
+                EventsCache.save(events)
+            }
             return true
         } catch let e as APIError {
             errorMessage = e.message
