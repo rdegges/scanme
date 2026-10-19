@@ -492,6 +492,25 @@ async def test_a_claude_only_candidate_above_the_threshold_is_not_written(enrich
     assert (await _lead_row(lead_id)).email is None
 
 
+async def test_a_decision_outside_the_contract_fails_without_a_retry(enrich_on):
+    class Unknown:
+        name, version = "stub", "unknown-1"
+
+        def enrich(self, query, *, deadline_seconds=200.0):
+            result = _agreed()
+            result.decision = "maybe"
+            return result
+
+    lead_id = await _queued_lead()
+    assert (await enrichment_jobs.run_due(Unknown())).outcomes == ("failed",)
+    job = await _job(lead_id)
+    assert (job.state, job.reason, job.attempts, job.claim_token) == (
+        "failed", "provider_error", 1, None,
+    )
+    assert (job.candidates, job.decision) == ([], None)
+    assert (await _lead_row(lead_id)).email is None
+
+
 async def test_nobody_found_is_not_found(enrich_on):
     lead_id = await _queued_lead(company="Nobody Labs")
     assert (await enrichment_jobs.run_due()).outcomes == ("not_found",)
