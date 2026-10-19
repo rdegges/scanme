@@ -6,8 +6,11 @@ and Claude web research side by side (`waterfall`), or Sumble alone (`sumble`). 
 pure: it takes an `EnrichmentQuery` and returns an `EnrichmentResult`; it never touches the
 database. The enrichment job owns persistence, the quota, and the write-back.
 
-Only the query's three fields leave the deployment. A result never carries source URLs or
-provider payloads: the decision runs on them in memory and keeps only the ranked candidates.
+Only the query's fields leave the deployment: the badge name and company always, and the
+optional badge details (job title, city, state, country, LinkedIn URL) as hints for Claude's
+research. Phone, email, notes, answers, and other rep-entered context never leave. A result
+never carries source URLs or provider payloads: the decision runs on them in memory and keeps
+only the ranked candidates.
 
 `is_writable` is the one rule for writing an email to a lead: both providers independently
 returned the same mailbox, at or above the threshold, on an address that is not consumer
@@ -52,22 +55,56 @@ REASON_ERROR = "provider_error"
 
 @dataclass(frozen=True)
 class EnrichmentQuery:
-    """Everything a provider may send out of the deployment: the badge name and company."""
+    """Everything a provider may send out of the deployment. The name and company are
+    required. The optional details are disambiguation hints only: they help pick the right
+    person and never raise confidence or change the decision by themselves."""
 
     first_name: str
     last_name: str
     company: str
+    job_title: str | None = None
+    city: str | None = None
+    state: str | None = None
+    country: str | None = None
+    linkedin_url: str | None = None
 
     @classmethod
     def build(
-        cls, first_name: str | None, last_name: str | None, company: str | None
+        cls,
+        first_name: str | None,
+        last_name: str | None,
+        company: str | None,
+        *,
+        job_title: str | None = None,
+        city: str | None = None,
+        state: str | None = None,
+        country: str | None = None,
+        linkedin_url: str | None = None,
     ) -> EnrichmentQuery | None:
-        """The query for a lead, or None when a field is missing (the job is then skipped
-        with reason insufficient_input)."""
+        """The query for a lead, or None when a required field is missing (the job is then
+        skipped with reason insufficient_input). Blank optional details become None."""
         parts = [" ".join((v or "").split()) for v in (first_name, last_name, company)]
         if not all(parts):
             return None
-        return cls(*parts)
+        hints = {
+            k: " ".join((v or "").split()) or None
+            for k, v in (
+                ("job_title", job_title),
+                ("city", city),
+                ("state", state),
+                ("country", country),
+                ("linkedin_url", linkedin_url),
+            )
+        }
+        return cls(*parts, **hints)
+
+    def hints(self) -> dict[str, str]:
+        """The optional details that are present, in a fixed order."""
+        return {
+            k: v
+            for k in ("job_title", "city", "state", "country", "linkedin_url")
+            if (v := getattr(self, k))
+        }
 
 
 @dataclass(frozen=True)
