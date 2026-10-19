@@ -9,9 +9,10 @@ processes use (`integration_violations`): Render gives the worker no JWT secret 
 settings, so the API's checks would refuse every hosted worker.
 
 What green proves: the values below are set to non-default, non-development values, no
-hosted process runs the Marketo stub, and a live Marketo client has its credentials and a
-base URL that parses as https with a host and no credentials, query, or fragment, and an
-enrichment provider has a daily attempt cap of zero or more. It does not prove that S3, Anthropic, Marketo, or the identity provider work.
+hosted process runs the Marketo stub, a live Marketo client has its credentials and a base
+URL that parses as https with a host and no credentials, query, or fragment, and an enrichment
+provider has a daily attempt cap of zero or more. It does not prove that S3, Anthropic,
+Marketo, Sumble, or the identity provider work.
 """
 
 from __future__ import annotations

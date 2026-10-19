@@ -1,8 +1,8 @@
 """Build the API view of a lead: the row plus its custom values, the names of the reps who
-captured and last edited it, its consent warnings, and its Marketo pipeline status. One
-batched query per relation, so a list of N leads costs a fixed number of queries, not N+1. Id
-sets are bound as one Postgres array (`= ANY(...)`), not one parameter per id, so a large event
-cannot hit asyncpg's 32767-parameter limit."""
+captured and last edited it, its consent warnings, its Marketo pipeline status, and its email
+lookup. One batched query per relation, so a list of N leads costs a fixed number of queries,
+not N+1. Id sets are bound as one Postgres array (`= ANY(...)`), not one parameter per id, so a
+large event cannot hit asyncpg's 32767-parameter limit."""
 
 from __future__ import annotations
 
@@ -64,15 +64,17 @@ def _pipeline_fields(pipeline) -> dict:
 
 
 async def lead_outs(db: AsyncSession, leads: list[Lead]) -> list[LeadOut]:
-    # Imported here: app.core.consent imports app.core.leads, which imports this module, and
-    # app.core.marketo_sync imports this module.
+    # Imported here: app.core.consent imports app.core.leads, which imports this module,
+    # app.core.marketo_sync imports this module, and app.core.enrichment_jobs imports both.
     from app.core import consent
+    from app.core.enrichment_jobs import lead_enrichments
     from app.core.marketo_sync import lead_pipelines
 
     custom = await custom_values_by_lead(db, (lead.id for lead in leads))
     names = await user_names(db, [u for lead in leads for u in (lead.captured_by, lead.updated_by)])
     warnings = await consent.lead_warnings(db, leads)
     pipelines = await lead_pipelines(db, [lead.id for lead in leads])
+    enrichments = await lead_enrichments(db, leads)
     return [
         LeadOut.model_validate(lead).model_copy(
             update={
@@ -89,6 +91,7 @@ async def lead_outs(db: AsyncSession, leads: list[Lead]) -> list[LeadOut]:
                 )[1],
                 "consent_decided_at": lead.consent_timestamp,
                 **_pipeline_fields(pipelines.get(lead.id)),
+                "enrichment": enrichments.get(lead.id),
                 # Consent warnings first, then the Marketo ones: one list, one shape.
                 "warnings": [
                     LeadWarning(code=code, as_of=as_of)
