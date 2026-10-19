@@ -35,7 +35,10 @@ public enum StatsCopy {
         if mine.rank == 1 {
             if isTied(mine, in: board) { return "Tied for first. One more point takes the lead." }
             guard let next = board.first(where: { $0.rank > 1 }) else { return "Top of the board. Keep it up!" }
-            return "\(points(mine.score - next.score)) ahead of #\(next.rank). Keep it up!"
+            // The server breaks an equal score by notes, so the lead can be notes alone.
+            let gap = mine.score - next.score
+            if gap <= 0 { return "Ahead of #\(next.rank) on notes. Keep it up!" }
+            return "\(points(gap)) ahead of #\(next.rank). Keep it up!"
         }
         guard let above = rankAbove(mine.rank, in: board) else { return "Keep capturing to climb the board." }
         // The server breaks equal scores by notes, so an equal score still needs one more point.

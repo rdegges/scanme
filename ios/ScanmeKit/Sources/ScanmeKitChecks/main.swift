@@ -1202,6 +1202,13 @@ func demoPolishChecks() async {
     c.eq(CaptureOutcome.current(.merged, localHasContact: true), .merged, "merged stays merged")
     c.eq(CaptureOutcome.current(nil, localHasContact: false), .saved, "not asked yet: a normal capture")
 
+    c.ok(Normalize.isPlausibleEmail("alex@acme.c"), "a one-letter top-level name passes, as on the server")
+    c.ok(Normalize.isPlausibleEmail("ana@xn--mnchen-3ya.de"), "a valid punycode label (münchen) passes")
+    c.ok(Normalize.isPlausibleEmail("ana@xn--caf-dma.fr"), "a valid punycode label (café) passes")
+    let tiedScore = [standing(1, me, score: 9, notes: 3), standing(2, score: 9, notes: 1)]
+    c.eq(StatsCopy.chaseLine(me: me, board: tiedScore), "Ahead of #2 on notes. Keep it up!",
+         "a leader on equal points leads on notes")
+
     print("SyncErrorText")
     c.eq(SyncErrorText.forRep("422: request failed"),
          "This lead wasn't saved to the server. Some details weren't accepted. Open the lead, check the email and answers, then save.",
@@ -1213,6 +1220,15 @@ func demoPolishChecks() async {
     c.eq(SyncErrorText.forRep(LeadRecordMessages.signIn), LeadRecordMessages.signIn, "an already plain message is kept")
     c.eq(SyncErrorText.forRep("Re-uploading the saved original photo…"), "Re-uploading the saved original photo…",
          "a progress note is kept")
+    c.eq(SyncErrorText.forRep("-1: no HTTP response"), "Couldn't reach the server. Swipe left and tap Retry.",
+         "no HTTP status reads as unreachable")
+    c.eq(SyncErrorText.forRep("503: server unavailable"),
+         "This lead wasn't saved to the server. The server is busy. Swipe left and tap Retry.",
+         "a red 5xx row says to retry by hand")
+    c.eq(SyncErrorText.forRep("409: request already in flight"),
+         "This lead wasn't saved to the server. Swipe left and tap Retry.",
+         "an in-flight 409 is not called a duplicate email")
+    c.ok(SyncErrorText.forRep("409: duplicate lead").contains("already uses this email"), "a real conflict names the email")
 }
 /// The app's own plain messages (mirrored here: the app target is not importable from checks).
 enum LeadRecordMessages { static let signIn = "Sign-in expired — sign in again to sync." }
