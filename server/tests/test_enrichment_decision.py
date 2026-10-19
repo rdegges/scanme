@@ -686,3 +686,42 @@ def test_mailbox_edges(value, want):
 
 def test_unparseable_source_urls_cite_nothing():
     assert independent([["https://[bad"], ["http://[::1"]]) == 0
+
+
+def _live_module():
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[1] / "eval" / "enrichment_live.py"
+    spec = importlib.util.spec_from_file_location("enrichment_live_under_test", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+@pytest.mark.parametrize("empty_leg", ["sumble", "claude"])
+def test_live_check_fails_when_a_leg_finds_no_address(empty_leg, monkeypatch, capsys):
+    live = _live_module()
+    monkeypatch.setenv("SUMBLE_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
+    # The researcher below gets a fake client; this stops the real one from being built.
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kwargs: object())
+    if empty_leg == "sumble":
+        sumble_fake = SumbleFake(search=hits("Bob Smith", "Snyk"))
+        claude_fake = FakeAnthropic(*claude_replies("randall@snyk.io", 0.9))
+    else:
+        sumble_fake = SumbleFake(
+            search=hits("Randall Degges", "Snyk"), reveal=revealed("r@snyk.io")
+        )
+        claude_fake = FakeAnthropic(message(stop_reason="refusal"))
+    monkeypatch.setattr(
+        live,
+        "SumbleClient",
+        lambda key, url: SumbleClient(key, url, transport=sumble_fake.transport()),
+    )
+    monkeypatch.setattr(
+        live, "ClaudeResearcher", lambda model, client: ClaudeResearcher(model, client=claude_fake)
+    )
+    assert live.main() == 1
+    out = capsys.readouterr().out
+    assert f"{empty_leg}: FAILED no address for the owner's badge" in out
+    assert "PASS" not in out
