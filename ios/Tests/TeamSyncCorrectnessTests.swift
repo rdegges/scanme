@@ -332,6 +332,27 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         XCTAssertEqual(sync.completedSyncs, 1)
     }
 
+    /// An edit whose PATCH fails with a 503 sent nothing the team screens could read, so the
+    /// drain must not tell them to read again.
+    func testAFailedEditDoesNotSignalTheTeamScreens() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "No signal")
+        let lead = LeadRecord(eventID: eventID, email: "ada@example.com")
+        container.mainContext.insert(lead)
+        await sync.sync(lead)
+        let before = sync.completedSyncs
+        await api.setPatchError(APIError(status: 503, message: "unavailable"))
+        LeadDetailView.commit(text: [.notes: "later"], hotFlag: nil, answers: [:], fields: [], to: lead)
+
+        await sync.syncPending()
+
+        let patches = await api.patches
+        XCTAssertEqual(patches.count, 1, "the PATCH was tried")
+        XCTAssertTrue(lead.pendingEditSync, "and stays queued")
+        XCTAssertEqual(sync.completedSyncs, before, "nothing reached the server, so no signal")
+    }
+
     /// A refresh while the stats are on screen keeps them, and a failed one says so instead of
     /// swapping the board for a full-screen error (the first load still shows one).
     func testStatsRefreshFailureKeepsTheNumbersOnScreen() async throws {

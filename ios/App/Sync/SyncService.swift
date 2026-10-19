@@ -139,7 +139,8 @@ final class SyncService {
         for record in due {
             await send(record)
         }
-        var sentSomething = !due.isEmpty
+        // Only a send the server accepted changes what the team screens would read.
+        var sentSomething = due.contains { $0.status == .synced }
 
         // Resume extraction for leads that synced but whose extraction was still pending (poll
         // timeout, or a just-drained offline photo lead). Fetch synced leads + filter in Swift: a
@@ -158,8 +159,7 @@ final class SyncService {
             predicate: #Predicate { $0.statusRaw == synced && $0.pendingEditSync == true }
         )
         for record in (try? context.fetch(edited)) ?? [] {
-            sentSomething = true
-            await syncEdit(record)
+            if await syncEdit(record) { sentSomething = true }
         }
         refreshPendingCount()
         if sentSomething { completedSyncs += 1 }
@@ -180,12 +180,14 @@ final class SyncService {
 
     /// PATCH an already-synced lead the rep edited. No-op if it never synced (the pending ingest
     /// carries the edits). Sends the dirty fields, round after round, until none are left or a
-    /// request fails; leaves the flag set to retry a transient failure.
-    func syncEdit(_ lead: LeadRecord) async {
-        guard !sealed else { return }
-        guard lead.pendingEditSync, let serverId = lead.serverLeadID else { return }
+    /// request fails; leaves the flag set to retry a transient failure. Returns true when at least
+    /// one PATCH succeeded.
+    @discardableResult
+    func syncEdit(_ lead: LeadRecord) async -> Bool {
+        guard !sealed else { return false }
+        guard lead.pendingEditSync, let serverId = lead.serverLeadID else { return false }
         let generation = sessionGeneration
-        guard !editsInFlight.contains(lead.clientUUID) else { return }
+        guard !editsInFlight.contains(lead.clientUUID) else { return false }
         editsInFlight.insert(lead.clientUUID)
         defer { editsInFlight.remove(lead.clientUUID) }
         // The flag without a dirty field names nothing to send: a store written before per-field
@@ -195,8 +197,9 @@ final class SyncService {
         guard !lead.dirtyFields.isEmpty else {
             lead.pendingEditSync = false
             try? context.save()
-            return
+            return false
         }
+        var patched = false
         while lead.pendingEditSync, !lead.isDeleted {
             let sent = lead.dirtyFields
             let before = lead.toLeadCreate(), beforeNeedsReview = lead.needsReview
@@ -204,7 +207,8 @@ final class SyncService {
                 let updated = try await api.patchLead(
                     serverId, LeadPatch(before, needsReview: beforeNeedsReview, dirty: sent)
                 )
-                guard isLive(lead, since: generation) else { return }
+                guard isLive(lead, since: generation) else { return false }
+                patched = true
                 // Only fields still holding the value we sent become clean; one edited again while
                 // the request was in flight stays dirty and goes out in the next round.
                 let clean = LeadPatch.unchanged(
@@ -217,7 +221,7 @@ final class SyncService {
                 lead.lastError = nil
                 try? context.save()
             } catch let error as APIError where error.status == 401 {
-                return  // I2: auth-fatal; the client reported it, the edit stays queued for after re-auth
+                return patched  // I2: auth-fatal; the client reported it, the edit stays queued for after re-auth
             } catch let error as APIError where (400..<500).contains(error.status) && error.status != 429 {
                 // Non-retryable (a 422, or a 409 the server will keep rejecting). Stop retrying, but
                 // keep the fields dirty so a pull does not overwrite the rep's edit; saving the lead
@@ -225,11 +229,12 @@ final class SyncService {
                 lead.pendingEditSync = false
                 lead.lastError = "edit not synced (\(error.status)): \(error.message)"
                 try? context.save()
-                return
+                return patched
             } catch {
-                return  // Transient (5xx / network / 429): pendingEditSync stays set; syncPending retries.
+                return patched  // Transient (5xx / network / 429): pendingEditSync stays set; syncPending retries.
             }
         }
+        return patched
     }
 
     /// Pull the event's full lead list and reconcile it into the local store: teammates' leads
