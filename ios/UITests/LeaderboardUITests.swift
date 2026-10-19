@@ -35,7 +35,7 @@ final class LeaderboardUITests: XCTestCase {
     func testPodiumLeadsWithEachBoardsMeasure() {
         launch()
         openStats()
-        expectStanding(1, "Rank 1, Grace Hopper, score 29")
+        expectStanding(1, "Rank 1, Grace Hopper, 29 points")
         select("Best Notes")
         expectStanding(1, "Rank 1, Grace Hopper, note rate 83%")
         expectStanding(2, "Rank 2, QA Rep (you), note rate 60%")
@@ -59,7 +59,7 @@ final class LeaderboardUITests: XCTestCase {
         launch(tiedBoard: true)
         openStats()
         select("Best Notes")
-        expectStandings(1, ["Rank 1, Grace Hopper, note rate 83%", "Rank 1, Ada Lovelace, note rate 83%"])
+        expectStandings(1, ["Tied for rank 1, Grace Hopper, note rate 83%", "Tied for rank 1, Ada Lovelace, note rate 83%"])
         expectStanding(3, "Rank 3, QA Rep (you), note rate 60%")
         expectStanding(4, "Rank 4, Alan Turing, note rate 25%, 1 of 4 leads have notes")
     }
@@ -70,7 +70,7 @@ final class LeaderboardUITests: XCTestCase {
         launch(tiedBoard: true)
         openStats()
         select("Best Notes")
-        expectStandings(1, ["Rank 1, Grace Hopper, note rate 83%", "Rank 1, Ada Lovelace, note rate 83%"])
+        expectStandings(1, ["Tied for rank 1, Grace Hopper, note rate 83%", "Tied for rank 1, Ada Lovelace, note rate 83%"])
         let firsts = app.descendants(matching: .any).matching(identifier: "standing.1").allElementsBoundByIndex
             .map(\.frame).sorted { $0.minX < $1.minX }
         let third = anyElement("standing.3").frame
@@ -88,26 +88,27 @@ final class LeaderboardUITests: XCTestCase {
         launch(tiedBoard: true, largestText: true)
         openStats()
         select("Best Notes")
-        expectStandings(1, ["Rank 1, Grace Hopper, note rate 83%, 5 of 6 leads have notes",
-                            "Rank 1, Ada Lovelace, note rate 83%, 5 of 6 leads have notes"])
+        expectStandings(1, ["Tied for rank 1, Grace Hopper, note rate 83%, 5 of 6 leads have notes",
+                            "Tied for rank 1, Ada Lovelace, note rate 83%, 5 of 6 leads have notes"])
         expectStanding(3, "Rank 3, QA Rep (you), note rate 60%, 3 of 5 leads have notes")
         expectStanding(4, "Rank 4, Alan Turing, note rate 25%, 1 of 4 leads have notes")
     }
 
-    /// The score formula explains the Most Leads number only; the other boards no longer show a score,
-    /// so the formula must leave with it and come back when Most Leads is picked again.
-    func testScoreFormulaShowsOnlyOnMostLeads() {
+    /// The points rule explains the Top Score number only; the other boards show no points, so the
+    /// rule must leave with them and come back when Top Score is picked again.
+    func testPointsRuleShowsOnlyOnTopScore() {
         launch()
         openStats()
-        let formula = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Score = scorable")).firstMatch
-        XCTAssertTrue(formula.waitForExistence(timeout: 5), "Most Leads lost its score formula.")
-        XCTAssertEqual(formula.label, "Score = scorable + 2×notes + 3×hot + 2×custom fields.")
+        let formula = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "How points work")).firstMatch
+        XCTAssertTrue(formula.waitForExistence(timeout: 5), "Top Score lost its points rule.")
+        XCTAssertEqual(formula.label, "How points work: 1 for each lead with an email, or a name and company, "
+                       + "2 for each lead with notes, 3 for each hot lead, 2 for each lead with an answered event question.")
         for board in ["Best Notes", "Most Hot"] {
             select(board)
-            expectGone(formula, "\(board) still shows the score formula.")
+            expectGone(formula, "\(board) still shows the points rule.")
         }
-        select("Most Leads")
-        XCTAssertTrue(formula.waitForExistence(timeout: 5), "The score formula did not come back on Most Leads.")
+        select("Top Score")
+        XCTAssertTrue(formula.waitForExistence(timeout: 5), "The points rule did not come back on Top Score.")
     }
 
     /// The empty state is the whole leaderboard card on an empty board, so audit it for contrast,
@@ -118,7 +119,7 @@ final class LeaderboardUITests: XCTestCase {
         for dark in [false, true] {
             launch(emptyBoard: true, dark: dark)
             openStats()
-            for board in ["Most Leads", "Best Notes", "Most Hot"] {
+            for board in ["Top Score", "Best Notes", "Most Hot"] {
                 select(board)
                 let empty = anyElement("leaderboard.empty")
                 reveal(empty)

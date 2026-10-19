@@ -56,7 +56,10 @@ final class MidExtractionReviewUITests: XCTestCase {
         app.buttons["capture.done"].tapWhenHittable()
         openLeads()
         expectSavedLead(company: "Northwind", "after Save")
-        XCTAssertTrue(app.staticTexts["Sync status: Synced"].waitForExistence(timeout: 10), "The edit should sync.")
+        // A synced row shows no chip; Synced is the moment the last chip goes away.
+        let chip = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Sync status: ")).firstMatch
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: chip)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 10), .completed, "The edit should sync.")
         pullToRefresh()
         expectSavedLead(company: "Northwind", "in the server's copy")
     }

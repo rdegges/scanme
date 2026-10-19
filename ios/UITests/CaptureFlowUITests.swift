@@ -138,12 +138,13 @@ final class CaptureFlowUITests: XCTestCase {
             app.images["Hot lead"].waitForExistence(timeout: 5),
             "Hot-lead flame should show on the captured lead."
         )
-        // The status chip overrides its label via `.accessibilityLabel("Sync status: …")`.
-        let synced = app.staticTexts["Sync status: Synced"]
-        if !synced.waitForExistence(timeout: 10) {
+        // The status chip overrides its label via `.accessibilityLabel("Sync status: …")`. A synced
+        // row shows no chip, so Synced is the moment the last chip goes away.
+        let synced = expectNoSyncChip(timeout: 10)
+        if !synced {
             print("=== UI HIERARCHY (lead not Synced) ===\n\(app.debugDescription)")
         }
-        XCTAssertTrue(synced.exists, "Lead should reach Synced state against the in-memory backend.")
+        XCTAssertTrue(synced, "Lead should reach Synced state against the in-memory backend.")
     }
 
     /// The photo wedge: scan a badge (the Simulator uses the bundled sample badge), and confirm
@@ -194,10 +195,7 @@ final class CaptureFlowUITests: XCTestCase {
             app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 12),
             "Extracted lead name should appear after the simulated extraction merges."
         )
-        XCTAssertTrue(
-            app.staticTexts["Sync status: Synced"].waitForExistence(timeout: 12),
-            "Photo lead should reach Synced."
-        )
+        XCTAssertTrue(expectNoSyncChip(timeout: 12), "Photo lead should reach Synced.")
     }
 
     /// A badge that extracts to the server's `needs_review` state (a required answer is missing or
@@ -359,7 +357,7 @@ final class CaptureFlowUITests: XCTestCase {
         leadsLink.tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 10),
                       "The saved lead lost its extracted name.")
-        XCTAssertTrue(app.staticTexts["Sync status: Synced"].waitForExistence(timeout: 10), "The edit should sync.")
+        XCTAssertTrue(expectNoSyncChip(timeout: 10), "The edit should sync.")
 
         // The server keeps it too: a pull after the PATCH landed shows the server's copy.
         pullToRefresh()
@@ -376,6 +374,13 @@ final class CaptureFlowUITests: XCTestCase {
         let list = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.tables.firstMatch
         let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         start.press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+    }
+
+    /// True once no lead row shows a sync chip (Queued, Syncing, Failed): synced rows carry none.
+    private func expectNoSyncChip(timeout: TimeInterval) -> Bool {
+        let chip = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Sync status: ")).firstMatch
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: chip)
+        return XCTWaiter().wait(for: [gone], timeout: timeout) == .completed
     }
 
     private func attachScreenshot(_ name: String) {
