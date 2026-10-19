@@ -481,6 +481,32 @@ def test_sumble_base_url_must_be_https():
             Settings(sumble_base_url=bad)
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://api.sumble.com:abc/v9",  # does not parse: the port is not a number
+        "https://[::1/v9",  # does not parse: an unclosed IPv6 host
+        "https://api.sum\x00ble.com/v9",  # does not parse: a control character
+        "ftp://api.sumble.com/v9",  # another scheme
+        "HTTP://api.sumble.com/v9",  # plain http in any case
+        "https:///v9",  # no host
+        "https://user:pass@api.sumble.com/v9",  # userinfo
+        "https://user@api.sumble.com/v9",  # userinfo without a password
+        "https://api.sumble.com/v9?key=x",  # query
+        "https://api.sumble.com/v9#frag",  # fragment
+    ],
+)
+def test_sumble_base_url_rejects(bad):
+    with pytest.raises(ValidationError, match="SUMBLE_BASE_URL"):
+        Settings(sumble_base_url=bad)
+
+
+def test_sumble_base_url_accepts_a_port_and_a_path():
+    assert Settings(sumble_base_url=" https://sumble.example:8443/v9/ ").sumble_base_url == (
+        "https://sumble.example:8443/v9"
+    )
+
+
 def test_enrichment_provider_values():
     assert Settings().enrichment_provider == "disabled"
     for v in ("disabled", "stub", "waterfall", "sumble"):
