@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// A team read that fails is said, not hidden: the event screen, the lead list, and the stats each
@@ -11,9 +12,13 @@ final class RefreshFailedUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launch(listFails: String) {
+    private func launch(listFails: String, largestText: Bool = false) {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
+        if largestText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",
+                                    UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue]
+        }
         app.launchEnvironment["UITEST_TEAMMATE"] = "present"
         app.launchEnvironment["UITEST_LIST_FAILS"] = listFails
         app.launch()
@@ -57,6 +62,37 @@ final class RefreshFailedUITests: XCTestCase {
             _ = gone(notice(id), timeout: 3)
         }
         XCTAssertTrue(gone(notice(id)), "a read that succeeds removes the notice")
+    }
+
+    /// At the largest accessibility text size the message keeps the full width and Retry sits
+    /// below it, on the event screen and on the lead list.
+    func testNoticePutsRetryBelowTheMessageAtAccessibilitySizes() {
+        launch(listFails: "0:100", largestText: true)
+        openEvent("AX Notice")
+        XCTAssertTrue(notice("event").waitForExistence(timeout: 10))
+        assertRetryBelowMessage("event")
+        shot("refresh-failed-notice-event-ax5")
+
+        let leads = app.buttons["event.viewLeads"]
+        for _ in 0..<6 where !leads.isHittable { app.swipeUp() }
+        leads.tapWhenHittable()
+        XCTAssertTrue(notice("leads").waitForExistence(timeout: 10))
+        assertRetryBelowMessage("leads")
+        shot("refresh-failed-notice-leads-ax5")
+    }
+
+    private func assertRetryBelowMessage(_ id: String) {
+        let message = notice(id).staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Couldn't refresh")).firstMatch
+        let retry = app.buttons["\(id).refreshRetry"]
+        XCTAssertTrue(message.exists && retry.exists)
+        XCTAssertGreaterThanOrEqual(retry.frame.minY, message.frame.maxY - 1, "Retry is below the message")
+    }
+
+    private func shot(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     func testEventScreenSaysItsRefreshFailedAndRecovers() {

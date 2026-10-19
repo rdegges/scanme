@@ -270,22 +270,19 @@ struct RefreshFailedNotice: View {
     let isLoading: Bool
     let id: String
     let retry: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let since = lastRefreshed.map { " Last updated \($0.formatted(date: .omitted, time: .shortened))." } ?? ""
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
-            Image(systemName: "exclamationmark.icloud")
-                .foregroundStyle(Theme.Palette.warning)
-                .accessibilityHidden(true)
-            Text(message + since)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Retry", action: retry)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(Theme.Palette.accent)
-                .disabled(isLoading)
-                .accessibilityIdentifier("\(id).refreshRetry")
+        // At accessibility sizes the message needs the full width, so Retry goes below it.
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) { icon; text }
+                    retryButton
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) { icon; text; retryButton }
+            }
         }
         .font(Theme.Typography.caption)
         .padding(.horizontal, Theme.Spacing.md)
@@ -293,6 +290,29 @@ struct RefreshFailedNotice: View {
         .background(Theme.Palette.warning.opacity(0.12))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("\(id).refreshFailed")
+    }
+
+    private var icon: some View {
+        Image(systemName: "exclamationmark.icloud")
+            .foregroundStyle(Theme.Palette.warning)
+            .accessibilityHidden(true)
+    }
+
+    private var text: some View {
+        let since = lastRefreshed.map { " Last updated \($0.formatted(date: .omitted, time: .shortened))." } ?? ""
+        return Text(message + since)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var retryButton: some View {
+        Button("Retry", action: retry)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(Theme.Palette.accent)
+            .disabled(isLoading)
+            .accessibilityIdentifier("\(id).refreshRetry")
     }
 }
 
