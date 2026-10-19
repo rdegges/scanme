@@ -5,7 +5,7 @@ import hmac
 import logging
 import math
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 from urllib.parse import parse_qsl, urlencode
 from zoneinfo import ZoneInfo, available_timezones
 
@@ -692,6 +692,33 @@ def _event_form(
     )
 
 
+def _event_dates(event: Event) -> str:
+    """Calendar days as people write them: "May 3, 2027", "May 3–5, 2027"."""
+    start, end = event.starts_at, event.ends_at
+    if end is None or end == start:
+        return f"{start:%b} {start.day}, {start.year}"
+    if (start.year, start.month) == (end.year, end.month):
+        return f"{start:%b} {start.day}–{end.day}, {start.year}"
+    if start.year == end.year:
+        return f"{start:%b} {start.day} – {end:%b} {end.day}, {start.year}"
+    return f"{start:%b} {start.day}, {start.year} – {end:%b} {end.day}, {end.year}"
+
+
+def _zone_name(timezone: str, on: date) -> str:
+    """An IANA zone as people say it, for example "Los Angeles time (PDT)" on that day."""
+    abbreviation = datetime.combine(on, time(12), ZoneInfo(timezone)).strftime("%Z")
+    city = timezone.rsplit("/", 1)[-1].replace("_", " ")
+    return abbreviation if city == abbreviation else f"{city} time ({abbreviation})"
+
+
+def _human_time(value: datetime, timezone: str) -> str:
+    """A moment in the event's zone: "May 4, 2027, 10:05 AM Los Angeles time (PDT)"."""
+    local = value.astimezone(ZoneInfo(timezone))
+    clock = local.strftime("%I:%M %p").lstrip("0")
+    zone = _zone_name(timezone, local.date())
+    return f"{local:%b} {local.day}, {local.year}, {clock} {zone}"
+
+
 def _event_values(event: Event) -> dict:
     return {
         "name": event.name,
@@ -720,6 +747,8 @@ async def events_page(request: Request, db: AsyncSession = Depends(get_db, scope
         active=[e for e in rows if e.status == "active"],
         archived=[e for e in rows if e.status == "archived"],
         reviews=reviews,
+        event_dates=_event_dates,
+        zone_name=_zone_name,
         saved={"archived": "Event archived.", "restored": "Event restored."}.get(
             request.query_params.get("saved", "")
         ),
@@ -805,6 +834,9 @@ async def event_overview(
         "event_overview.html",
         user=user,
         event=event,
+        dates=_event_dates(event),
+        zone=_zone_name(event.timezone, event.starts_at),
+        counted=_human_time(summary.computed_at, event.timezone),
         summary=summary,
         review_count=await configuration.review_count(db, event.id),
         fields=fields,

@@ -16,7 +16,7 @@
   {% for e in rows %}
   <tr>
     <td data-label="Event"><a class="person-name" href="/admin/events/{{ e.id }}">{{ e.name }}</a>{% if e.campaign_name %}<span class="person-email">{{ e.campaign_name }}</span>{% endif %}</td>
-    <td data-label="Dates" class="nowrap">{{ e.starts_at.isoformat() }}{% if e.ends_at and e.ends_at != e.starts_at %} → {{ e.ends_at.isoformat() }}{% endif %}<span class="person-email">{{ e.timezone }}</span></td>
+    <td data-label="Dates" class="nowrap">{{ event_dates(e) }}<span class="person-email">{{ zone_name(e.timezone, e.starts_at) }}</span></td>
     <td data-label="Location">{{ e.location or "—" }}</td>
     <td data-label="To review">{% if reviews[e.id] %}<a href="/admin/events/{{ e.id }}">{{ reviews[e.id] }} lead{{ "s" if reviews[e.id] != 1 }}</a>{% else %}0{% endif %}</td>
     <td data-label="Actions" class="row-actions"><a class="secondary small button-link" href="/admin/events/{{ e.id }}/settings">Settings</a></td>
