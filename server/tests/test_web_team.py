@@ -34,7 +34,8 @@ async def test_the_sign_in_policy_reads_plainly_without_a_domain_list(browser, m
     text = html.unescape(page.text)
     assert "Anyone with an email address can sign in." in text
     assert "ask the person who runs this server to set your email domains" in text
-    assert "remove their access on this page at any time" in text
+    assert "scanme does not email them, so tell them yourself." in text
+    assert "at any time" not in text  # the owner's row and your own have no controls
     for alarm in ("no domain restriction", "becomes a member automatically", "invite-only"):
         assert alarm not in text, alarm
 

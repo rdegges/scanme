@@ -12,7 +12,7 @@
   <p>
     {% if policy.domains %}People with an email address at {{ policy.domains | join(", ") }} can sign in. They join the team as members the first time they sign in.{% else %}Anyone with an email address can sign in. They join the team as a member the first time they sign in. To allow only your company’s email addresses, ask the person who runs this server to set your email domains.{% endif %}
   </p>
-  <p>Add a teammate below to set their name and role before they first sign in. scanme does not email them, so tell them yourself. You can change anyone’s role or remove their access on this page at any time.</p>
+  <p>Add a teammate below to set their name and role before they first sign in. scanme does not email them, so tell them yourself.</p>
   {# A portal with no sign-in method never starts (configuration_problems), so there is always at least one. #}
   <p>Sign-in methods: {{ policy.methods | join(" and ") }}.</p>
 </section>
