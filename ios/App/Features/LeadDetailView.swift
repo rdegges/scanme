@@ -186,16 +186,10 @@ struct LeadDetailView: View {
             draft.absorb(record: record)
         }
         .onChange(of: lead.hotFlag) { _, latest in
-            if hotFlag == hotBaseline { hotFlag = latest }
-            hotBaseline = latest
+            Self.absorb(hotFlag: latest, into: &hotFlag, baseline: &hotBaseline)
         }
         .onChange(of: lead.customValuesJSON) { _, _ in
-            let latest = Self.answers(of: lead)
-            for id in Set(latest.keys).union(answerBaseline.keys)
-            where (customValues[id] ?? "") == (answerBaseline[id] ?? "") {
-                customValues[id] = latest[id]
-            }
-            answerBaseline = latest
+            Self.absorb(answers: Self.answers(of: lead), into: &customValues, baseline: &answerBaseline)
         }
         .toolbar {
             if hasChanges || presentedAsSheet {
@@ -381,6 +375,23 @@ struct LeadDetailView: View {
         dismiss()
         // With no change and no stalled edit, nothing is queued and nothing is sent.
         if lead.pendingEditSync { Task { await sync.syncEdit(lead) } }
+    }
+
+    /// The record's hot flag changed while the screen is open (a refresh, a pull): take it unless
+    /// the rep has toggled the flag here, and move the baseline so Save compares with it.
+    static func absorb(hotFlag latest: Bool, into value: inout Bool, baseline: inout Bool) {
+        if value == baseline { value = latest }
+        baseline = latest
+    }
+
+    /// The record's answers changed while the screen is open: each answer the rep has not edited
+    /// here takes the latest value (a teammate's answer shows); an edited one keeps the rep's text.
+    /// The baseline moves either way, so only the rep's own edits count as changes on Save.
+    static func absorb(answers latest: [UUID: String], into values: inout [UUID: String], baseline: inout [UUID: String]) {
+        for id in Set(latest.keys).union(baseline.keys) where (values[id] ?? "") == (baseline[id] ?? "") {
+            values[id] = latest[id]
+        }
+        baseline = latest
     }
 
     /// Write what the rep changed on this screen to the record, marking exactly those fields dirty

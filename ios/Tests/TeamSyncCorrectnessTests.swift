@@ -521,6 +521,42 @@ final class TeamSyncCorrectnessTests: XCTestCase {
 
     // MARK: Item 7 — an answer edit keeps the other answers current
 
+    /// A teammate's answers land while the lead screen is open. The answer the rep has not touched
+    /// takes the teammate's value, the one the rep is editing keeps the rep's text, and the
+    /// baseline moves, so Save sends only the rep's own edit.
+    func testAnswersThatLandWhileTheScreenIsOpenFillOnlyUntouchedAnswers() throws {
+        let role = UUID(), next = UUID(), budget = UUID()
+        var baseline: [UUID: String] = [role: "", next: "Demo"]
+        var values: [UUID: String] = [role: "", next: "Book a call"]  // the rep is editing `next`
+        let latest: [UUID: String] = [role: "CISO", next: "Send pricing", budget: "Q3"]
+
+        LeadDetailView.absorb(answers: latest, into: &values, baseline: &baseline)
+
+        XCTAssertEqual(values[role], "CISO", "an untouched answer takes the teammate's value")
+        XCTAssertEqual(values[budget], "Q3", "a new answer appears")
+        XCTAssertEqual(values[next], "Book a call", "the answer the rep is editing keeps the rep's text")
+        XCTAssertEqual(baseline, latest, "the baseline is the record's latest answers")
+        let edited = Set(values.keys).union(baseline.keys).filter { (values[$0] ?? "") != (baseline[$0] ?? "") }
+        XCTAssertEqual(edited, [next], "so Save sends only the rep's edit")
+    }
+
+    func testHotFlagThatLandsWhileTheScreenIsOpenRespectsTheRepsToggle() {
+        var value = false, baseline = false
+        LeadDetailView.absorb(hotFlag: true, into: &value, baseline: &baseline)
+        XCTAssertTrue(value, "untouched: the teammate's flag shows")
+        XCTAssertTrue(baseline)
+
+        value = false  // the rep turns it off
+        LeadDetailView.absorb(hotFlag: false, into: &value, baseline: &baseline)
+        XCTAssertFalse(value)
+        XCTAssertFalse(baseline, "the server now agrees, so the rep's toggle is no longer a change")
+
+        value = true  // the rep turns it on; then a teammate's refresh says off again
+        LeadDetailView.absorb(hotFlag: false, into: &value, baseline: &baseline)
+        XCTAssertTrue(value, "the rep's toggle wins on screen")
+        XCTAssertFalse(baseline)
+    }
+
     /// The teammate answered "role" after this screen opened (the refresh put it on the record);
     /// the rep then answers "next step". The answer set sent keeps the teammate's answer.
     func testEditingOneAnswerKeepsTheTeammatesOtherAnswer() throws {
