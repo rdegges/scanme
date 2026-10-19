@@ -345,8 +345,14 @@ final class DemoPolishUITests: XCTestCase {
         let photos = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
         XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 15), "The photo picker did not open.")
         guard photos.count >= 2 else { return XCTFail("The simulator library needs two photos.") }
-        for index in 0..<2 {
-            photos.element(boundBy: index).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // Tap two different photos by their labels: the grid can re-lay out after the first tap
+        // (it did on hosted CI), and a second tap by index then landed on the same photo.
+        let labels = (0..<2).map { photos.element(boundBy: $0).label }
+        XCTAssertNotEqual(labels[0], labels[1], "The first two photos must be different: \(labels)")
+        for label in labels {
+            let photo = app.images.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            XCTAssertTrue(photo.waitForExistence(timeout: 5), "\(label) is gone from the picker")
+            photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
         let add = app.buttons["Add"]
         XCTAssertTrue(add.waitForExistence(timeout: 5), "A multi-photo picker confirms with Add.")
