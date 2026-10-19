@@ -13,9 +13,9 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.demo import cli, data
-from app.demo.api import DemoAPI
+from app.demo.api import DemoAPI, DemoError
 from app.demo.seed import backlog_window, seed_demo
-from app.demo.simulator import Simulator
+from app.demo.simulator import Simulator, run
 from app.models import Event, ExtractionJob, Lead, User
 from tests.helpers import auth
 
@@ -222,3 +222,26 @@ async def test_restarted_simulator_keeps_badges_spent_while_extracting(api):
     # Extraction has not run, so the photo lead has no name or email yet.
     again = await Simulator.connect(api, rng=random.Random(6), out=lambda _: None)
     assert again.used_badges == {spent}
+
+
+async def test_run_skips_a_failed_action_and_keeps_going(api, db_session):
+    lines: list[str] = []
+    sim = await _simulator(api, photo_share=0.0)
+    sim.out = lines.append
+    real_tick, calls = sim.tick, []
+
+    async def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise DemoError("POST /v1/events/x/leads -> 503: down")
+        await real_tick()
+
+    sim.tick = flaky
+    before = await _counts(db_session)
+    await run(sim, interval=0.05, duration=0.5)  # returns normally at the deadline
+    assert len(calls) >= 2
+    assert any("error, skipping this action: POST /v1/events/x/leads -> 503" in line
+               for line in lines)
+    made = (await _counts(db_session))[2] - before[2]
+    assert made == sim.captured == len(calls) - 1
+    assert f"stopped after {made} new lead" in lines[-1]
