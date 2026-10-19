@@ -1218,4 +1218,94 @@ func demoPolishChecks() async {
 enum LeadRecordMessages { static let signIn = "Sign-in expired — sign in again to sync." }
 await demoPolishChecks()
 
+// MARK: - Demo polish, edge cases: server parity of the email check, leader copy, unmapped errors
+@MainActor
+func demoPolishEdgeChecks() {
+    // The email check exists so a lead the server would reject with a 422 never leaves the form.
+    // So every address it lets through must pass the server's validator (`EmailStr` on LeadCreate,
+    // pydantic + email_validator). Verdicts below were read from the scanme-api image on 2026-10-18
+    // (`TypeAdapter(EmailStr).validate_python`); re-read them if the server's validator changes.
+    print("Normalize.isPlausibleEmail: server parity")
+    let label64 = String(repeating: "b", count: 64), label63 = String(repeating: "b", count: 63)
+    let overlong = String(repeating: "a", count: 64) + "@"
+        + Array(repeating: String(repeating: "d", count: 63), count: 3).joined(separator: ".") + ".com"  // 260 chars
+    let serverRejects = [
+        // Special-use domains email_validator refuses even without a deliverability check.
+        "alex@acme.local", "alex@acme.test", "alex@acme.invalid", "alex@host.localhost", "alex@acme.onion",
+        "alex@1.in-addr.arpa",
+        // Characters outside an unquoted local part: a comma or semicolon is an easy phone-keyboard typo.
+        "alex,b@acme.com", "alex;b@acme.com", "a(b)@acme.com", "a<b@acme.com", "a\"b@acme.com", "a\\b@acme.com",
+        "a[b]@acme.com",
+        "alex@acme.co1", "alex@xn--bad.com", "alex@acme.com.", "alex@acme.co.uk.", "alex@a_b.com", "alex@1.2.3.4",
+        "alex@\(label64).com", overlong,
+    ]
+    for bad in serverRejects {
+        c.ok(!Normalize.isPlausibleEmail(bad), "the server rejects \(bad.prefix(48)), so Save must not accept it")
+    }
+    let serverAccepts = [
+        "alex@acme.com", "ALEX@ACME.COM", "josé@acme.com", "😀@acme.com", "a!#$%&*+/=?^_`{|}~-@acme.com",
+        "alex@ácme.com", "alex@acme.xn--p1ai", "alex@123.com", "alex@acme.123a", "alex@acme.example",
+        "alex@\(label63).com",
+    ]
+    for good in serverAccepts {
+        c.ok(Normalize.isPlausibleEmail(good), "the server accepts \(good.prefix(48)), so Save must too")
+    }
+
+    print("StatsCopy.chaseLine edges")
+    func standing(_ rank: Int, _ id: UUID = UUID(), score: Int, notes: Int) -> LeaderboardStanding {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        let json = #"{"rank":\#(rank),"user_id":"\#(id.uuidString)","display_name":"Rep \#(rank)","total_leads":3,"#
+            + #""scorable_leads":3,"leads_with_notes":\#(notes),"hot_leads":0,"leads_with_custom_fields":0,"#
+            + #""score":\#(score),"note_rate":null}"#
+        return try! d.decode(LeaderboardStanding.self, from: Data(json.utf8))  // swiftlint:disable:this force_try
+    }
+    // The server ranks by (score, notes), so a leader can share #2's score and lead on notes alone.
+    let me = UUID()
+    let aheadOnNotes = [standing(1, me, score: 9, notes: 3), standing(2, score: 9, notes: 1)]
+    let line = StatsCopy.chaseLine(me: me, board: aheadOnNotes)
+    c.ok(!line.hasPrefix("0 pts ahead"), "a leader who is ahead on notes is not '0 pts ahead' (got \(line))")
+    c.eq(StatsCopy.chaseLine(me: me, board: [standing(1, me, score: 4, notes: 0)]), "Top of the board. Keep it up!",
+         "alone on the board")
+    c.eq(StatsCopy.chaseLine(me: me, board: [standing(1, score: 5, notes: 0), standing(2, me, score: 4, notes: 0)]),
+         "2 pts to catch #1.", "one point behind needs two to pass, since an equal score still loses on notes")
+    c.eq(StatsCopy.chaseLine(me: me, board: []), "Capture leads to join the board.", "an empty board")
+    c.eq(StatsCopy.chaseLine(me: nil, board: aheadOnNotes), "Capture leads to join the board.", "no signed-in user")
+    c.eq(StatsCopy.chaseLine(me: me, board: [standing(2, me, score: 4, notes: 0)]), "Keep capturing to climb the board.",
+         "a board with no rank above mine (a partial page) still has a line")
+    let zero = try! JSONDecoder().decode(LeaderboardWeights.self,  // swiftlint:disable:this force_try
+                                         from: Data(#"{"scorable":0,"notes":0,"hot":0,"custom":0}"#.utf8))
+    c.eq(StatsCopy.pointsRule(zero), "Points are turned off for this event.", "every weight zero")
+    let blank = LeadOut(id: UUID(), clientUuid: me, eventId: UUID(), capturedBy: UUID(), email: nil, firstName: nil,
+                        lastName: nil, company: nil, jobTitle: nil, country: nil, notes: nil, hotFlag: false,
+                        scorable: false, sourceType: "photo", extractionState: "needs_review", needsReview: true,
+                        consentBasis: "legitimate_interest", consentMethod: "event_default", dedupState: "primary",
+                        capturedAt: "2026-05-04T09:00:00Z", createdAt: "2026-05-04T09:00:00Z")
+    for job in [nil, "queued", "running"] as [String?] {
+        let st = ExtractionStatusOut(leadId: UUID(), extractionState: "needs_review", needsReview: true, jobState: job)
+        c.eq(CaptureOutcome.classify(lead: blank, status: st, localClientUUID: me), .saved,
+             "a job that has not finished (\(job ?? "no job")) decides nothing, even with an empty lead")
+    }
+    c.eq(LeadsOverTimeBucket.spansDays([]), false, "an empty chart spans no days")
+    c.eq(LeadsOverTimeBucket.dayLabel("not a date"), "not a date", "an unparseable hour falls back to its text")
+
+    print("SyncErrorText edges")
+    // `SyncService` stores "-1: <message>" for a send with no HTTP status (no response, a bad upload
+    // URL). Once the retry budget is spent the row shows it in red, through `forRep`.
+    for raw in ["-1: no HTTP response", "-1: no HTTP response from object store", "-1: bad upload URL"] {
+        let text = SyncErrorText.forRep(raw)
+        c.ok(!text.hasPrefix("-1"), "no raw status code reaches the rep for \(raw) (got \(text))")
+    }
+    for raw in ["edit not synced (abc): x", "edit not synced (", "99: x", "600: x", "", ":", "no colon here"] {
+        c.eq(SyncErrorText.forRep(raw), raw, "an unrecognised \(raw.isEmpty ? "empty string" : raw) is kept as is")
+    }
+    for status in [400, 401, 403, 404, 409, 413, 422, 429, 500, 503, 599] {
+        let text = SyncErrorText.forRep("\(status): zq-server-detail")
+        c.ok(!text.contains("\(status)") && !text.contains("zq-server-detail"), "\(status) reads as plain words: \(text)")
+        let edit = SyncErrorText.forRep("edit not synced (\(status)): zq-server-detail")
+        c.ok(edit.hasPrefix("Your last edit wasn't saved"), "an edit \(status) says it was the edit")
+    }
+}
+demoPolishEdgeChecks()
+
 c.summary()
