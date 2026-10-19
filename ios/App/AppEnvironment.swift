@@ -141,6 +141,9 @@ final class AppEnvironment {
             // UITEST_EXTRACTION_DELAY=<seconds> keeps photo extraction pending that long after ingest.
             // UITEST_LEADERBOARD_EMPTY=1 serves a leaderboard with no one on any board;
             // UITEST_LEADERBOARD_TIED=1 serves one with two reps tied for first on Best Notes.
+            // UITEST_EXTRACTION=non_badge reads every photo as having no contact details;
+            // UITEST_DEDUP=1 applies the server's one-lead-per-email rule; UITEST_STATS_MULTIDAY=1
+            // serves leads over two event days.
             let fake = FakeAPI(
                 authMethods: methods, teammate: teammate, role: uiEnv["UITEST_ROLE"] ?? "owner", authFault: fault,
                 eventsOffline: uiEnv["UITEST_EVENTS_OFFLINE"] == "1",
@@ -149,7 +152,10 @@ final class AppEnvironment {
                 extractionNeedsReview: uiEnv["UITEST_EXTRACTION"] == "needs_review",
                 extractionDelay: .seconds(uiEnv["UITEST_EXTRACTION_DELAY"].flatMap(Double.init) ?? 0),
                 leaderboardEmpty: uiEnv["UITEST_LEADERBOARD_EMPTY"] == "1",
-                leaderboardTied: uiEnv["UITEST_LEADERBOARD_TIED"] == "1"
+                leaderboardTied: uiEnv["UITEST_LEADERBOARD_TIED"] == "1",
+                extractionNonBadge: uiEnv["UITEST_EXTRACTION"] == "non_badge",
+                dedupByEmail: uiEnv["UITEST_DEDUP"] == "1",
+                statsMultiDay: uiEnv["UITEST_STATS_MULTIDAY"] == "1"
             )
             // UITEST_APPEARANCE=dark renders the whole app in dark mode for the screenshot tour.
             forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil

@@ -69,6 +69,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didBootstrap = false
+    @AppStorage(HowItWorksTour.seenKey) private var tourSeen = false
+    @State private var showingTour = false
 
     var body: some View {
         Group {
@@ -79,6 +81,14 @@ struct RootView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { OfflineBanner() }
+        // The first-run tour, once the rep reaches the events home.
+        // Swiping it away counts as skipping it.
+        .sheet(isPresented: $showingTour, onDismiss: { tourSeen = true }) {
+            HowItWorksView()
+        }
+        .onChange(of: env.session.isSignedIn, initial: true) { _, signedIn in
+            if signedIn, HowItWorksTour.shouldShow(isUITest: env.isUITest, seen: tourSeen) { showingTour = true }
+        }
         .preferredColorScheme(env.forcedColorScheme)
         .tint(Theme.Palette.accent)  // brand-teal accent app-wide (links, share, disclosure, chevrons)
         .animation(reduceMotion ? nil : .default, value: env.session.isSignedIn)

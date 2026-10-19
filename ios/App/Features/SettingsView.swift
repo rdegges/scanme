@@ -16,6 +16,7 @@ struct SettingsView: View {
     @State private var urlError: String?
     @State private var urlSaved = false
     @State private var privacyPolicyURL: URL?
+    @State private var showingHowItWorks = false
 
     var body: some View {
         NavigationStack {
@@ -23,6 +24,7 @@ struct SettingsView: View {
                 accountSection
                 if env.session.me != nil { deviceSection }
                 serverSection
+                helpSection
                 aboutSection
                 // Sign-out only makes sense once credentials exist — this screen is also reachable
                 // pre-auth (from the sign-in screen) so a self-hoster can point at their backend
@@ -76,6 +78,18 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .sheet(isPresented: $showingHowItWorks) { HowItWorksView() }
+        }
+    }
+
+    private var helpSection: some View {
+        Section("Help") {
+            Button {
+                showingHowItWorks = true
+            } label: {
+                Label("How scanme works", systemImage: "questionmark.circle")
+            }
+            .accessibilityIdentifier("settings.howItWorks")
         }
     }
 
