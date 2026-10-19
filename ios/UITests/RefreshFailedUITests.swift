@@ -1,0 +1,96 @@
+import XCTest
+
+/// A team read that fails is said, not hidden: the event screen, the lead list, and the stats each
+/// show the same notice above what they already have, keep it (and its Retry) while reads keep
+/// failing, and drop it when one succeeds. `UITEST_LIST_FAILS=<skip>:<fail>` drives `FakeAPI`.
+@MainActor
+final class RefreshFailedUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func launch(listFails: String) {
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST"] = "1"
+        app.launchEnvironment["UITEST_TEAMMATE"] = "present"
+        app.launchEnvironment["UITEST_LIST_FAILS"] = listFails
+        app.launch()
+    }
+
+    private func openEvent(_ eventName: String) {
+        let create = app.buttons["events.empty.create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        create.tap()
+        let name = app.textFields["createEvent.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeOnceFocused(eventName)
+        app.buttons["createEvent.submit"].tap()
+        let row = app.staticTexts[eventName]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tapWhenHittable()
+    }
+
+    private func notice(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "\(id).refreshFailed").firstMatch
+    }
+
+    private func gone(_ element: XCUIElement, timeout: TimeInterval = 10) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    /// Retry while the reads still fail keeps the notice and its Retry; the next Retry recovers.
+    private func retryThroughOneFailureToRecovery(_ id: String) {
+        let retry = app.buttons["\(id).refreshRetry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        retry.tap()
+        sleep(2)  // the failing read lands
+        XCTAssertTrue(notice(id).exists, "still failing: the notice stays")
+        XCTAssertTrue(retry.exists, "and Retry is still offered")
+        retry.tap()
+        XCTAssertTrue(gone(notice(id)), "a read that succeeds removes the notice")
+    }
+
+    func testEventScreenSaysItsRefreshFailedAndRecovers() {
+        launch(listFails: "0:2")
+        openEvent("Patchy Event")
+        XCTAssertTrue(notice("event").waitForExistence(timeout: 10), "read 1 failed")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "event-refresh-failed-notice"
+        shot.lifetime = .keepAlways
+        add(shot)
+        retryThroughOneFailureToRecovery("event")
+        let captured = app.descendants(matching: .any).matching(identifier: "event.count").firstMatch
+        XCTAssertEqual(captured.label, "Captured: 1", "the recovered read brought the teammate's lead")
+    }
+
+    func testLeadListSaysItsRefreshFailedAndRecovers() {
+        launch(listFails: "1:2")
+        openEvent("Patchy List")
+        let leads = app.buttons["event.viewLeads"]
+        XCTAssertTrue(leads.waitForExistence(timeout: 5))
+        XCTAssertFalse(notice("event").exists, "read 1, the event screen's, succeeded")
+        leads.tap()
+        XCTAssertTrue(notice("leads").waitForExistence(timeout: 10), "read 2, the list's, failed")
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].exists, "the cached row stays below the notice")
+        retryThroughOneFailureToRecovery("leads")
+    }
+
+    func testStatsSayTheirRefreshFailedAndRecover() {
+        launch(listFails: "1:2")
+        openEvent("Patchy Stats")
+        let stats = app.buttons["event.stats"]
+        XCTAssertTrue(stats.waitForExistence(timeout: 5))
+        stats.tapWhenHittable()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "leaderboard.myRank").firstMatch.waitForExistence(timeout: 10), "stats read 1 loaded")
+        let scroll = app.scrollViews.firstMatch
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            .press(forDuration: 0.1, thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        XCTAssertTrue(notice("stats").waitForExistence(timeout: 10), "stats read 2, the pull to refresh, failed")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "leaderboard.myRank").firstMatch.exists, "the last numbers stay")
+        retryThroughOneFailureToRecovery("stats")
+    }
+}

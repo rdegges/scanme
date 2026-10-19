@@ -144,6 +144,8 @@ final class AppEnvironment {
             // UITEST_EXTRACTION_DELAY=<seconds> keeps photo extraction pending that long after ingest.
             // UITEST_LEADERBOARD_EMPTY=1 serves a leaderboard with no one on any board;
             // UITEST_LEADERBOARD_TIED=1 serves one with two reps tied for first on Best Notes.
+            // UITEST_LIST_FAILS=<skip>:<fail> fails the lead-list and stats reads after <skip> good
+            // ones, <fail> times each, then lets them through (a refresh failure, then recovery).
             let fake = FakeAPI(
                 authMethods: methods, teammate: teammate, role: uiEnv["UITEST_ROLE"] ?? "owner", authFault: fault,
                 eventsOffline: uiEnv["UITEST_EVENTS_OFFLINE"] == "1",
@@ -152,7 +154,8 @@ final class AppEnvironment {
                 extractionNeedsReview: uiEnv["UITEST_EXTRACTION"] == "needs_review",
                 extractionDelay: .seconds(uiEnv["UITEST_EXTRACTION_DELAY"].flatMap(Double.init) ?? 0),
                 leaderboardEmpty: uiEnv["UITEST_LEADERBOARD_EMPTY"] == "1",
-                leaderboardTied: uiEnv["UITEST_LEADERBOARD_TIED"] == "1"
+                leaderboardTied: uiEnv["UITEST_LEADERBOARD_TIED"] == "1",
+                readFaults: Self.readFaults(uiEnv["UITEST_LIST_FAILS"])
             )
             // UITEST_APPEARANCE=dark renders the whole app in dark mode for the screenshot tour.
             forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil
@@ -271,6 +274,12 @@ final class AppEnvironment {
     func accountDisabled() {
         let wiped = onAccountDisabled?() ?? true
         signOut(notice: wiped ? Self.deactivatedNotice : Self.wipeFailedNotice)
+    }
+
+    /// `UITEST_LIST_FAILS` as `<skip>:<fail>`; nil when unset or malformed.
+    private static func readFaults(_ value: String?) -> FakeAPI.ReadFaults? {
+        guard let parts = value?.split(separator: ":").compactMap({ Int($0) }), parts.count == 2 else { return nil }
+        return FakeAPI.ReadFaults(skip: parts[0], fail: parts[1])
     }
 
     /// The camera doesn't exist in the Simulator (or under UI tests), so fall back to the

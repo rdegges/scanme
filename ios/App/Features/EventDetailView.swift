@@ -30,6 +30,13 @@ struct EventDetailView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: Theme.Spacing.md) {
+                if let state = sync.pullStates[event.id], state.failed {
+                    RefreshFailedNotice(
+                        message: "Couldn't refresh the team's leads. These counts are what's on this phone.",
+                        lastRefreshed: state.lastRefreshed, isLoading: state.isLoading, id: "event"
+                    ) { Task { await sync.pullLeads(eventID: event.id) } }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
                 if dynamicTypeSize.isAccessibilitySize {
                     Text(event.name)
                         .font(.title.bold())

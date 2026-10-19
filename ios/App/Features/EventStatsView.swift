@@ -66,11 +66,11 @@ struct EventStatsView: View {
             } else {
                 VStack(spacing: Theme.Spacing.md) {
                     if model.refreshFailed {
-                        Text("Couldn't refresh. Showing the last numbers. Pull down to try again.")
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityIdentifier("stats.refreshFailed")
+                        RefreshFailedNotice(
+                            message: "Couldn't refresh the stats. Showing the last numbers.",
+                            lastRefreshed: model.lastLoaded, isLoading: model.isRefreshing, id: "stats"
+                        ) { Task { await model.load(eventID: eventID, api: env.api) } }
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                     heroRankCard
                     personalCard
@@ -528,6 +528,9 @@ extension EventStatsView {
         var errorMessage: String?
         /// A refresh failed while numbers were on screen; they stay, with a note.
         var refreshFailed = false
+        /// When a load last succeeded, and whether a refresh behind the numbers is running.
+        var lastLoaded: Date?
+        var isRefreshing = false
 
         /// Only the first load shows the spinner or the full-screen error. A refresh keeps the
         /// numbers on screen (no flicker) and swaps them in one step when the answer lands.
@@ -536,14 +539,17 @@ extension EventStatsView {
             if !showing {
                 isLoading = true
                 errorMessage = nil
+            } else {
+                isRefreshing = true
             }
-            defer { isLoading = false }
+            defer { isLoading = false; isRefreshing = false }
             do {
                 async let s = api.eventStats(eventId: eventID)
                 async let p = api.myStats(eventId: eventID)
                 async let b = api.leaderboard(eventId: eventID)
                 (stats, personal, board) = try await (s, p, b)
                 refreshFailed = false
+                lastLoaded = .now
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }  // the screen went away
                 if showing {

@@ -110,6 +110,17 @@ public actor FakeAPI: ScanmeAPI {
     private let leaderboardEmpty: Bool
     /// A fourth rep ties Grace on Best Notes, which the server ranks 1, 1, 3, 4.
     private let leaderboardTied: Bool
+    /// Team reads that fail, as at a booth whose Wi-Fi comes and goes: after `skip` good reads,
+    /// the next `fail` lead-list reads (and, counted apart, `fail` event-stats reads) throw a
+    /// network error; later ones succeed. A test taps Retry through the failures to recovery.
+    public struct ReadFaults: Sendable, Equatable {
+        public let skip: Int, fail: Int
+        public init(skip: Int, fail: Int) { self.skip = skip; self.fail = fail }
+        func fails(call: Int) -> Bool { call > skip && call <= skip + fail }
+    }
+    private let readFaults: ReadFaults?
+    private var leadListReads = 0
+    private var statsReads = 0
     private var signedInAsOther = false
     private let otherUserId = UUID()
 
@@ -117,7 +128,8 @@ public actor FakeAPI: ScanmeAPI {
         authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFault: IngestFault = .none,
         otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false,
-        extractionDelay: Duration = .zero, leaderboardEmpty: Bool = false, leaderboardTied: Bool = false
+        extractionDelay: Duration = .zero, leaderboardEmpty: Bool = false, leaderboardTied: Bool = false,
+        readFaults: ReadFaults? = nil
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
@@ -142,6 +154,7 @@ public actor FakeAPI: ScanmeAPI {
         self.extractionDelay = extractionDelay
         self.leaderboardEmpty = leaderboardEmpty
         self.leaderboardTied = leaderboardTied
+        self.readFaults = readFaults
     }
 
     private var onUnauthorized: (@Sendable (APIError) -> Void)?
@@ -429,6 +442,8 @@ public actor FakeAPI: ScanmeAPI {
 
     public func listLeads(eventId: UUID) async throws -> LeadListResponse {
         try checkAuth()
+        leadListReads += 1
+        if readFaults?.fails(call: leadListReads) == true { throw URLError(.notConnectedToInternet) }
         guard events.contains(where: { $0.id == eventId }) else {
             throw APIError(status: 404, message: "event not found")  // matches the backend's _get_event
         }
@@ -632,6 +647,8 @@ public actor FakeAPI: ScanmeAPI {
 
     public func eventStats(eventId: UUID) async throws -> EventStatsOut {
         try requireEvent(eventId)
+        statsReads += 1
+        if readFaults?.fails(call: statsReads) == true { throw URLError(.notConnectedToInternet) }
         let reps = demoReps()
         return EventStatsOut(
             eventId: eventId, totalLeads: 15, uniqueReps: reps.count, hotLeads: 6,

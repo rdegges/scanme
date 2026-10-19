@@ -91,7 +91,14 @@ struct LeadListView: View {
         }
         .onChange(of: sync.completedSyncs) { Task { await sync.pullLeads(eventID: eventID) } }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if sync.pullStates[eventID]?.failed == true { refreshFailedNotice }
+            if let state = sync.pullStates[eventID], state.failed {
+                // A failed read keeps the rows this phone has. Say so, instead of letting old rows
+                // (or "No leads yet") pass for the team's current list.
+                RefreshFailedNotice(
+                    message: "Couldn't refresh the team's leads. Showing what's on this phone.",
+                    lastRefreshed: state.lastRefreshed, isLoading: state.isLoading, id: "leads"
+                ) { Task { await sync.pullLeads(eventID: eventID) } }
+            }
         }
         .refreshable {
             await sync.syncPending()
@@ -99,27 +106,6 @@ struct LeadListView: View {
         }
     }
 
-    /// A failed read keeps the rows this phone has. Say so, instead of letting old rows (or "No
-    /// leads yet") pass for the team's current list.
-    private var refreshFailedNotice: some View {
-        let state = sync.pullStates[eventID]
-        let since = state?.lastRefreshed.map { " Last updated \($0.formatted(date: .omitted, time: .shortened))." } ?? ""
-        return HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
-            Image(systemName: "exclamationmark.icloud").accessibilityHidden(true)
-            Text("Couldn't refresh the team's leads. Showing what's on this phone.\(since)")
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Retry") { Task { await sync.pullLeads(eventID: eventID) } }
-                .disabled(state?.isLoading == true)
-                .accessibilityIdentifier("leads.refreshRetry")
-        }
-        .font(Theme.Typography.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, Theme.Spacing.md)
-        .padding(.vertical, Theme.Spacing.xs)
-        .background(Theme.Palette.warning.opacity(0.12))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("leads.refreshFailed")
-    }
 
     @ViewBuilder
     private var filterPicker: some View {
