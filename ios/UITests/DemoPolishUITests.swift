@@ -124,6 +124,7 @@ final class DemoPolishUITests: XCTestCase {
         var previous = (first, "Ada")
         for (key, value) in values {
             let field = app.textFields["capture." + key]
+            dismissSlideToTypeTip()
             field.typeAfterMovingFocus(with: next, value)
             if previous.0.exists { XCTAssertEqual(previous.0.value as? String, previous.1, "\(previous.0) lost its text") }
             XCTAssertEqual(field.value as? String, value, "\(key) did not take the typed text")
@@ -460,6 +461,13 @@ final class DemoPolishUITests: XCTestCase {
         let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element)
         XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: 5), .completed,
                        "Expected \(identifier) to read “\(label)”; got “\(element.label)”.")
+    }
+
+    /// A fresh simulator can replace the keyboard with the system's one-time "slide to type" tip
+    /// after a few words (seen on hosted CI). It is not part of the app; close it and go on.
+    private func dismissSlideToTypeTip() {
+        let tip = app.buttons["Continue"]
+        if tip.waitForExistence(timeout: 1), tip.isHittable { tip.tap() }
     }
 
     /// Form rows are built only near the screen, so drag the form (in its right margin, above
