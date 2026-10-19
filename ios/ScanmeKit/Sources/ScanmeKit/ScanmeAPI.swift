@@ -109,6 +109,15 @@ public actor FakeAPI: ScanmeAPI {
     private let leaderboardEmpty: Bool
     /// A fourth rep ties Grace on Best Notes, which the server ranks 1, 1, 3, 4.
     private let leaderboardTied: Bool
+    /// The server's email lookup: `.none` (default) runs none; `.written` writes an email both
+    /// providers agree on; `.review` finds one candidate the rep must check. It covers the
+    /// teammate's lead (then seeded without an email) and every lead ingested with neither an
+    /// email nor a photo, and reads as running until `enrichmentDelay` has passed.
+    public enum Enrichment: Sendable, Equatable { case none, written, review }
+    private let enrichment: Enrichment
+    private let enrichmentDelay: Duration
+    /// When each looked-up lead's result lands; the entry goes once the result is stored.
+    private var enrichmentLandsAt: [UUID: ContinuousClock.Instant] = [:]
     private var signedInAsOther = false
     private let otherUserId = UUID()
 
@@ -116,7 +125,8 @@ public actor FakeAPI: ScanmeAPI {
         authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFault: IngestFault = .none,
         otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false,
-        extractionDelay: Duration = .zero, leaderboardEmpty: Bool = false, leaderboardTied: Bool = false
+        extractionDelay: Duration = .zero, leaderboardEmpty: Bool = false, leaderboardTied: Bool = false,
+        enrichment: Enrichment = .none, enrichmentDelay: Duration = .zero
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
@@ -141,6 +151,8 @@ public actor FakeAPI: ScanmeAPI {
         self.extractionDelay = extractionDelay
         self.leaderboardEmpty = leaderboardEmpty
         self.leaderboardTied = leaderboardTied
+        self.enrichment = enrichment
+        self.enrichmentDelay = enrichmentDelay
     }
 
     private var onUnauthorized: (@Sendable (APIError) -> Void)?
@@ -199,7 +211,7 @@ public actor FakeAPI: ScanmeAPI {
         var lead = LeadOut(
             id: UUID(), clientUuid: UUID(),
             eventId: eventId, capturedBy: Self.teammateId,
-            email: "grace@example.com", firstName: "Grace", lastName: "Hopper",
+            email: enrichment == .none ? "grace@example.com" : nil, firstName: "Grace", lastName: "Hopper",
             company: "US Navy", jobTitle: "Rear Admiral", country: "United States",
             notes: "Wants a demo of the badge scanner", hotFlag: true, scorable: true,
             sourceType: "manual", extractionState: nil, needsReview: false,
@@ -423,7 +435,12 @@ public actor FakeAPI: ScanmeAPI {
             extractionLandsAt[out.id] = .now + extractionDelay
         }
         if authFault != .none { faultArmed = true }  // the next call finds the account gone or the token dead
-        return out
+        guard enrichment != .none, !present(lead.email), lead.imageObjectKey == nil else { return out }
+        // Queued in the same transaction as the lead, as on the server.
+        enrichmentLandsAt[out.id] = .now + enrichmentDelay
+        var queued = out
+        queued.enrichment = LeadEnrichment(state: "queued", simulated: true)
+        return queued
     }
 
     public func listLeads(eventId: UUID) async throws -> LeadListResponse {
@@ -439,6 +456,7 @@ public actor FakeAPI: ScanmeAPI {
             leadsByEvent[eventId, default: []].insert(lead, at: 0)
             listedEvents.insert(eventId)
             teammateLeadIds[eventId] = lead.id
+            if enrichment != .none { enrichmentLandsAt[lead.id] = .now + enrichmentDelay }
             if teammate == .vanishes {
                 // Gone by the next list call: the teammate deleted it server-side.
                 let leads = (leadsByEvent[eventId] ?? []).map(withSimulatedExtraction)
@@ -453,7 +471,8 @@ public actor FakeAPI: ScanmeAPI {
                 leadsByEvent[eventId]?.removeAll { $0.id == id }  // the teammate deleted it server-side
             }
         }
-        let leads = (leadsByEvent[eventId] ?? []).map(withSimulatedExtraction)
+        (leadsByEvent[eventId] ?? []).forEach { landEnrichment($0.id) }
+        let leads = (leadsByEvent[eventId] ?? []).map { withEnrichmentInFlight(withSimulatedExtraction($0)) }
         return LeadListResponse(leads: leads, count: leads.count)
     }
 
@@ -483,8 +502,51 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     public func lead(_ id: UUID) async throws -> LeadOut {
+        landEnrichment(id)
         guard let base = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
-        return withSimulatedExtraction(base)
+        return withEnrichmentInFlight(withSimulatedExtraction(base))
+    }
+
+    /// A lookup that has not landed reads as running.
+    private func withEnrichmentInFlight(_ lead: LeadOut) -> LeadOut {
+        guard enrichmentLandsAt[lead.id] != nil else { return lead }
+        var running = lead
+        running.enrichment = LeadEnrichment(state: "running", simulated: true)
+        return running
+    }
+
+    /// Store a lookup's result once its time has come. `.written` fills the email only while the
+    /// lead still has none (a rep's email wins, as on the server); otherwise it is a candidate.
+    private func landEnrichment(_ id: UUID) {
+        guard let landsAt = enrichmentLandsAt[id], landsAt <= .now, let base = leadsById[id] else { return }
+        enrichmentLandsAt[id] = nil
+        let slug: (String?) -> String = { ($0 ?? "").lowercased().filter { $0.isLetter || $0.isNumber } }
+        let candidate = "\(slug(base.firstName)).\(slug(base.lastName))@\(slug(base.company)).example"
+        let write = enrichment == .written && (base.email ?? "").isEmpty
+        let stamp = ISO8601DateFormatter().string(from: .now)
+        var lead = LeadOut(
+            id: base.id, clientUuid: base.clientUuid, eventId: base.eventId, capturedBy: base.capturedBy,
+            email: write ? candidate : base.email, firstName: base.firstName, lastName: base.lastName,
+            company: base.company, jobTitle: base.jobTitle, country: base.country, notes: base.notes,
+            hotFlag: base.hotFlag, scorable: base.scorable || write, sourceType: base.sourceType,
+            extractionState: base.extractionState, needsReview: base.needsReview, consentBasis: base.consentBasis,
+            consentMethod: base.consentMethod, dedupState: base.dedupState, capturedAt: base.capturedAt,
+            createdAt: base.createdAt, phoneRaw: base.phoneRaw, linkedinUrl: base.linkedinUrl,
+            updatedAt: write ? stamp : base.updatedAt, updatedBy: base.updatedBy,
+            capturedByName: base.capturedByName, updatedByName: base.updatedByName,
+            customValues: base.customValues, hasCaptureImage: base.hasCaptureImage
+        )
+        lead.enrichment = write
+            ? LeadEnrichment(state: "done", decision: "agreed", email: candidate, confidence: 0.93,
+                             providers: ["sumble", "claude"], reason: "providers_agree", written: true,
+                             simulated: true, finishedAt: stamp)
+            : LeadEnrichment(state: "done", decision: "single", email: candidate, confidence: 0.86,
+                             providers: ["claude"], reason: "unconfirmed_domain", written: false,
+                             simulated: true, finishedAt: stamp)
+        leadsById[id] = lead
+        if let idx = leadsByEvent[lead.eventId]?.firstIndex(where: { $0.id == id }) {
+            leadsByEvent[lead.eventId]?[idx] = lead
+        }
     }
 
     private func hasExtracted(_ id: UUID) -> Bool {
@@ -521,12 +583,14 @@ public actor FakeAPI: ScanmeAPI {
         }
         leadsByEvent[lead.eventId]?.removeAll { $0.id == id }
         extractable.remove(id)
+        enrichmentLandsAt[id] = nil
         if let key = imageKeys.removeValue(forKey: id), !imageKeys.values.contains(key) {
             uploadedImages.removeValue(forKey: key)
         }
     }
 
     public func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
+        landEnrichment(id)
         // The teammate's lead is stored like any other, so it is editable too (shared list).
         guard let stored = leadsById[id] else { throw APIError(status: 404, message: "lead not found") }
         // Materialize the extraction before applying edits. Otherwise a hot-only PATCH used
@@ -550,6 +614,7 @@ public actor FakeAPI: ScanmeAPI {
             phoneRaw: apply(patch.phoneRaw, base.phoneRaw), linkedinUrl: apply(patch.linkedinUrl, base.linkedinUrl)
         )
         updated.capturedByName = base.capturedByName
+        updated.enrichment = base.enrichment
         updated.updatedBy = userId
         updated.updatedByName = "QA Rep"
         updated.updatedAt = ISO8601DateFormatter().string(from: .now)
@@ -560,7 +625,7 @@ public actor FakeAPI: ScanmeAPI {
         }
         // Reviewed/edited — stop simulating extraction for it. One still running lands later, as on the server.
         if hasExtracted(id) { extractable.remove(id) }
-        return updated
+        return withEnrichmentInFlight(updated)
     }
 
     // MARK: - Stats & leaderboard (canned, deterministic — like the extraction stub above)
