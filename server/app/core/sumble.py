@@ -383,6 +383,10 @@ class SumbleClient:
                 ans.credits += credits
             status = data.get("status")
             if status in (None, "", "succeeded"):
+                # A finished job always lists people (maybe none). Without the list, a garbled
+                # answer would pass as a clean "not found" and never be retried.
+                if not isinstance(data.get("people"), list):
+                    raise SumbleError("sumble_bad_response", retryable=True)
                 return data
             if status == "failed":
                 raise SumbleError("sumble_job_failed", retryable=True)
