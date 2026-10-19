@@ -463,3 +463,37 @@ def test_portal_stylesheet_defines_every_custom_property_it_uses():
         name for name in re.findall(r"var\(\s*(--[a-z0-9-]+)\s*\)", source)
     }
     assert used_without_fallback - defined == set(), sorted(used_without_fallback - defined)
+
+
+# --- AI-4124: every refusal names its field in the form's own words ----------------------- #
+
+
+@pytest.mark.parametrize(
+    ("over", "label"),
+    [
+        ({"display_name": "x" * 201}, "company name"),
+        ({"display_name": "Acme\x00"}, "Company name"),
+        ({"privacy_policy_url": "https://"}, "privacy policy URL"),
+        ({"privacy_policy_url": "https://example.com/" + "a" * 2048}, "privacy policy URL"),
+        ({"privacy_policy_url": "https://exa mple.com"}, "privacy policy URL"),
+        ({"privacy_policy_url": "https://example.com/​"}, "Privacy policy URL"),
+        ({"support_email": "a@b.c; d@e.f"}, "support email"),
+        ({"support_email": "x" * 310 + "@example.com"}, "support email"),
+        ({"support_email": "help⁠@example.com"}, "Support email"),
+        ({"default_timezone": "UTC​"}, "Default time zone"),
+        ({"default_timezone": ""}, "time zone"),
+    ],
+)
+async def test_each_core_refusal_maps_to_a_field_message(browser, over, label):
+    """`_company_error` maps core's key-named messages by their first word. A core message the
+    table does not know would fall back to the generic "Check the form and try again." and
+    the admin would not learn which field to fix."""
+    await web_login(browser, "owner@example.com")
+    page = await browser.get("/admin/company")
+    r = await post(browser, form(page, 0, **over))
+    assert r.status_code == 422, (over, r.status_code)
+    alert = re.search(r'role="alert">([^<]*)</p>', r.text)
+    assert alert is not None, over
+    message = alert.group(1)
+    assert label in message, (over, message)
+    assert "_" not in message and "Check the form and try again." not in message, message
