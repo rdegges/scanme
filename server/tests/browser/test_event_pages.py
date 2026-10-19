@@ -364,6 +364,60 @@ async def test_an_event_form_holding_unsaved_entries_warns_before_it_is_abandone
     assert await page.evaluate(armed) is True, "the conflict re-render is not armed"
 
 
+async def test_a_one_button_form_after_a_refused_entry_submits_without_a_leave_prompt(
+    portal, browser_page
+):
+    """AI-4124: after a refused Add (the page starts armed to keep the typed entry), pressing
+    Move up, Retire, or Restore popped the browser's "Leave site?" dialog, because those small
+    forms carry no data-warn-unsaved and so never told the guard a submit was under way. The
+    same happened to Sign out after a Company error. A submit is never an accidental exit."""
+    page = browser_page
+    prompts = []
+
+    async def on_dialog(dialog):
+        prompts.append(dialog.type)
+        await dialog.accept()
+
+    page.on("dialog", on_dialog)
+    await otp_sign_in(page, portal, "owner@example.com")
+    event_id = await create_event_in_browser(page, portal, name="RSAC 2027")
+    await page.goto(portal + f"/admin/events/{event_id}/questions")
+    for label in ("Budget", "Interest"):
+        await page.get_by_label("Question", exact=True).fill(label)
+        await page.get_by_role("button", name="Add question").click()
+        await expect(page.get_by_role("status")).to_contain_text("Saved")
+
+    async def refuse_an_add():
+        await page.get_by_label("Question", exact=True).fill("???")
+        await page.get_by_role("button", name="Add question").click()
+        await expect(page.get_by_role("alert")).to_contain_text("Latin letter")
+        await page.wait_for_load_state("networkidle")
+
+    await refuse_an_add()
+    await page.get_by_role("button", name="Move Budget down").click()
+    await expect(page.get_by_role("status")).to_contain_text("Saved")
+    labels = await page.locator(".preview-label").all_inner_texts()
+    assert [t.split(" *")[0].strip() for t in labels] == ["Interest", "Budget"]
+
+    await refuse_an_add()
+    await page.get_by_role("button", name="Retire Interest").click()
+    await expect(page.get_by_role("heading", name="Retired")).to_be_visible()
+
+    await refuse_an_add()
+    await page.get_by_role("button", name="Restore").click()
+    await expect(page.get_by_role("status")).to_contain_text("Saved")
+    await expect(page.get_by_role("heading", name="Retired")).to_have_count(0)
+
+    await page.goto(portal + "/admin/company")
+    await page.get_by_label("Privacy policy URL", exact=False).fill("http://example.com")
+    await page.get_by_role("button", name="Save").click()
+    await expect(page.get_by_role("alert")).to_be_visible()
+    await page.wait_for_load_state("networkidle")
+    await page.get_by_role("button", name="Sign out").click()
+    await expect(page.get_by_role("button", name="Send sign-in code")).to_be_visible()
+    assert prompts == [], f"a submit raised a leave-page prompt: {prompts}"
+
+
 @pytest.mark.parametrize("javascript_enabled", [False])
 async def test_the_event_pages_work_with_scripting_switched_off(
     portal, browser_page, javascript_enabled
