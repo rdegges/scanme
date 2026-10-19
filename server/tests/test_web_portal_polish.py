@@ -204,3 +204,17 @@ async def test_the_preview_title_fits_a_lead_already_in_marketo(browser, marketo
     page = (await browser.get(f"/admin/events/{event_id}/marketo/leads/{lead_id}")).text
     assert "What scanme sends to Marketo for this lead" in page
     assert "What a push would send" not in page
+
+
+# --- 8. units ---------------------------------------------------------------------------- #
+
+
+async def test_the_preview_says_1_byte_and_2_bytes(browser, marketo_on, stub):
+    owner, event_id = await _signed_in(browser, marketo_on)
+    lead_id = await _lead(event_id, owner, email="units@example.com", country="X", company="Co")
+    await sweep_marketo_eligibility({})
+    page = (await browser.get(f"/admin/events/{event_id}/marketo/leads/{lead_id}")).text
+    technical = page.split("<summary>Technical details</summary>")[1]
+    assert re.search(r"<code>country</code>.*?>1 byte</td>", technical, re.S)
+    assert re.search(r"<code>company</code>.*?>2 bytes</td>", technical, re.S)
+    assert not re.search(r"\b1 bytes", page)
