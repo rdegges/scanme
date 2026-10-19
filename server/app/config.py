@@ -248,8 +248,10 @@ class Settings(BaseSettings):
     @field_validator("enrichment_confidence_threshold")
     @classmethod
     def _unit_threshold(cls, v: float) -> float:
-        if not 0 < v <= 1:
-            raise ValueError("ENRICHMENT_CONFIDENCE_THRESHOLD must be above 0 and at most 1")
+        # The approved contract writes an agreed address at 0.90 or more: the setting may raise
+        # that bar, never lower it.
+        if not 0.90 <= v <= 1:
+            raise ValueError("ENRICHMENT_CONFIDENCE_THRESHOLD must be at least 0.90 and at most 1")
         return v
 
     @field_validator("enrichment_max_tries", "enrichment_concurrency")

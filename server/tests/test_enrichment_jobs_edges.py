@@ -85,13 +85,13 @@ class _Answer:
 # --- the settings bounds ------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("bad", [0, -0.1, 1.0001, 2, math.nan])
+@pytest.mark.parametrize("bad", [0, 0.01, -0.1, 1.0001, 2, math.nan])
 def test_a_threshold_outside_zero_to_one_is_refused(bad):
     with pytest.raises(ValidationError, match="ENRICHMENT_CONFIDENCE_THRESHOLD"):
         Settings(enrichment_confidence_threshold=bad)
 
 
-@pytest.mark.parametrize("good", [0.01, 0.9, 1])
+@pytest.mark.parametrize("good", [0.9, 1])
 def test_a_threshold_inside_zero_to_one_is_kept(good):
     assert Settings(enrichment_confidence_threshold=good).enrichment_confidence_threshold == good
 
