@@ -274,7 +274,7 @@ struct EventStatsView: View {
                     row("Hot leads", "\(s.hotLeads)")
                     row("Note rate", Self.percent(s.noteRate))
                     // The event screen's "Captured" counts this phone's copy, so say what this counts.
-                    Text("Counts leads on the server. Each person counts once, even if scanned twice. "
+                    Text("Counts leads on the server. Two scans with the same email count as one person. "
                          + "Leads still on a phone count after they sync. As of \(Self.asOf(s.computedAt)).")
                         .font(Theme.Typography.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

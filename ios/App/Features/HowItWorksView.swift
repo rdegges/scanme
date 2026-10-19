@@ -37,9 +37,9 @@ struct HowItWorksView: View {
              noteIcon: "trophy",
              note: "The leaderboard gives points for complete leads, notes, and hot leads."),
         Step(id: 3, icon: "paperplane.fill", title: "Leads reach Marketo",
-             message: "When your admins connect Marketo, the server sends each lead there. Admins can also export a Marketo-ready file at any time.",
+             message: "When your admins connect Marketo, the server sends ready leads there. Admins can also export a Marketo-ready file at any time.",
              noteIcon: "person.crop.circle.badge.checkmark",
-             note: "Each person counts once, even when two reps scan the same badge."),
+             note: "Two scans with the same email count as one person."),
     ]
 
     private var isLast: Bool { page == Self.steps.count - 1 }
@@ -101,6 +101,9 @@ struct HowItWorksView: View {
 private struct StepCard: View {
     let step: HowItWorksView.Step
     let total: Int
+    /// The page indicator with its backing capsule, plus its gap to the bottom of the pager. It does
+    /// not grow with Dynamic Type.
+    static let pageDotsHeight: CGFloat = 44
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -141,8 +144,11 @@ private struct StepCard: View {
             }
             .padding(.horizontal, Theme.Spacing.lg)
             // Room for the page dots, which sit over the bottom of the card.
-            .padding(.bottom, Theme.Spacing.xxl)
+            .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? Theme.Spacing.md : Theme.Spacing.xxl)
         }
+        // At accessibility sizes the copy scrolls; stop the scroll area above the page dots so
+        // they never sit on top of a line of text.
+        .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? Self.pageDotsHeight : 0)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("howItWorks.page.\(step.id + 1)")
     }

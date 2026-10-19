@@ -107,8 +107,12 @@ struct CaptureView: View {
                     }
                     .id(LeadEntryField.email)
                 if showEmailError, model.emailIsInvalid {
-                    Label("Check this email. It needs a name, an @, and a domain, like alex@example.com.",
-                          systemImage: "exclamationmark.circle.fill")
+                    // Verbatim, so the example address is plain text and not a mailto link.
+                    Label {
+                        Text(verbatim: "Check this email. It needs a name, an @, and a domain, like alex@example.com.")
+                    } icon: {
+                        Image(systemName: "exclamationmark.circle.fill")
+                    }
                         .font(Theme.Typography.caption)
                         .foregroundStyle(Theme.Palette.error)
                         .fixedSize(horizontal: false, vertical: true)
