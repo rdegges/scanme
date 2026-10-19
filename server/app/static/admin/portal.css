@@ -176,6 +176,9 @@ main.wide { max-width: 64rem; }
 .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: .5rem 1rem; margin: 0; }
 .meta-grid dt { color: var(--muted); font-size: .8rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
 .meta-grid dd { margin: 0; overflow-wrap: anywhere; }
+details.technical { margin-top: 1rem; }
+details.technical summary { cursor: pointer; font-weight: 650; }
+details.technical[open] summary { margin-bottom: .75rem; }
 .badge-photo { display: block; width: 100%; height: auto; max-height: 24rem; object-fit: contain; border-radius: .5rem; background: var(--background); }
 .checkbox-group { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
 .checkbox-group label { display: inline-flex; align-items: center; gap: .35rem; }

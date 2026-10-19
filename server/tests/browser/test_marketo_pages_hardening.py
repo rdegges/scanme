@@ -106,6 +106,10 @@ async def test_long_content_holds_and_the_connection_notice_fit(
     await expect(page.locator("section[aria-labelledby='marketo-title']")).to_be_visible()
     await assert_no_horizontal_overflow(page)
     await page.goto(f"{portal}/admin/events/{event_id}/marketo/leads/{failing}")
+    fields = page.locator("section[aria-labelledby='fields-title']")
+    await expect(fields.locator("dl").first).to_contain_text(LONG_EMAIL)
+    await assert_no_horizontal_overflow(page)
+    await page.get_by_text("Technical details").click()
     await expect(page.get_by_role("table")).to_contain_text(LONG_EMAIL)
     await page.screenshot(
         path=str(ARTIFACTS / f"marketo-preview-long-{width}-{theme}.png"), full_page=True

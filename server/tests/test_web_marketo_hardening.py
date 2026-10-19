@@ -273,9 +273,9 @@ async def test_retry_and_preview_never_reach_another_events_leads(browser, marke
     r = await _post(
         browser, f"/admin/events/{event_id}/marketo/retry", page, lead_id=str(other_lead)
     )
-    assert r.status_code == 303 and r.headers["location"].endswith("?retried=0")
+    assert r.status_code == 303 and r.headers["location"].endswith("?retried=0#leads")
     r = await _post(browser, f"/admin/events/{event_id}/marketo/retry", page)
-    assert r.headers["location"].endswith("?retried=0")
+    assert r.headers["location"].endswith("?retried=0#leads")
     row = await _row(other_lead)
     assert (row.state, row.attempts) == ("failed", 5)
     missing = uuid.uuid4()

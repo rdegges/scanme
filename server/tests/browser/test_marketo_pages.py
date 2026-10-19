@@ -155,11 +155,15 @@ async def test_check_unlocks_the_push_and_retry_resets_attempts(
     await retry_ada.focus()
     await expect(retry_ada).to_be_focused()
     await page.keyboard.press("Enter")
-    await expect(page.get_by_role("status")).to_have_text("Queued 1 lead again.")
+    await expect(page.get_by_role("status")).to_have_text(
+        "Queued 1 lead again. Reload this page to see their progress."
+    )
     rows = await _rows(event_id)
     assert rows[leads[0]] == ("queued", 0) and rows[leads[1]][0] == "failed"
     await page.get_by_role("button", name="Retry all failed (1)").click()
-    await expect(page.get_by_role("status")).to_have_text("Queued 1 lead again.")
+    await expect(page.get_by_role("status")).to_have_text(
+        "Queued 1 lead again. Reload this page to see their progress."
+    )
     rows = await _rows(event_id)
     assert rows[leads[1]] == ("queued", 0)
     await expect(page.get_by_role("button", name="Retry all failed", exact=False)).to_have_count(0)
@@ -169,6 +173,10 @@ async def test_check_unlocks_the_push_and_retry_resets_attempts(
     await page.get_by_role("link", name="Preview Linus").click()
     await expect(page.get_by_role("heading", name="Preview: Linus")).to_be_visible()
     await expect(page.get_by_role("note").filter(has_text=BANNER)).to_be_visible()
+    fields = page.locator("section[aria-labelledby='fields-title']")
+    await expect(fields.locator("dl").first).to_contain_text("First name")
+    await expect(page.get_by_role("table")).to_be_hidden()  # API names wait behind a disclosure
+    await page.get_by_text("Technical details").click()
     await expect(page.get_by_role("table")).to_contain_text("firstName")
     await page.screenshot(
         path=str(ARTIFACTS / f"marketo-preview-{width}-{theme}.png"), full_page=True
