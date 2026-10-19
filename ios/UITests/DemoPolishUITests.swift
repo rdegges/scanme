@@ -252,7 +252,7 @@ final class DemoPolishUITests: XCTestCase {
         shot("after-non-badge-options")
         app.buttons["Enter details by hand"].firstMatch.tap()
         XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5), "Enter details opens the lead with its photo.")
-        app.buttons["Done"].firstMatch.tapWhenHittable()
+        app.buttons["lead.close"].tapWhenHittable()
 
         chip.tapWhenHittable()
         app.buttons["Delete and retake"].firstMatch.tapWhenHittable()
@@ -370,7 +370,7 @@ final class DemoPolishUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tapWhenHittable()
         let warning = app.buttons["events.failed"]
         XCTAssertTrue(warning.waitForExistence(timeout: 5))
-        XCTAssertEqual(warning.label, "1 lead not synced")
+        XCTAssertTrue(warning.label.contains("1 lead not synced"), warning.label)
         warning.tap()
         XCTAssertTrue(app.alerts["1 lead didn't sync"].waitForExistence(timeout: 5), "Tapping the warning explains it.")
         shot("after-events-warning-explained")

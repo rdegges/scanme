@@ -173,22 +173,20 @@ struct EventsView: View {
             // said nothing. Tapping it says what it means and what to do.
             if sync.failedCount > 0 {
                 Button { explainingSync = true } label: {
-                    Label("\(sync.failedCount) not synced", systemImage: "exclamationmark.triangle")
+                    Label("\(StatsCopy.count(sync.failedCount, "lead")) not synced", systemImage: "exclamationmark.triangle")
                         .labelStyle(.titleAndIcon)
                         .font(Theme.Typography.caption.weight(.semibold))
                         .foregroundStyle(Theme.Palette.error)
                 }
-                .accessibilityLabel("\(StatsCopy.count(sync.failedCount, "lead")) not synced")
                 .accessibilityHint("Explains how to fix them")
                 .accessibilityIdentifier("events.failed")
             } else if sync.pendingCount > 0 {
                 Button { explainingSync = true } label: {
-                    Label("\(sync.pendingCount) waiting", systemImage: "arrow.triangle.2.circlepath")
+                    Label("\(StatsCopy.count(sync.pendingCount, "lead")) to sync", systemImage: "arrow.triangle.2.circlepath")
                         .labelStyle(.titleAndIcon)
                         .font(Theme.Typography.caption.weight(.semibold))
                         .foregroundStyle(Theme.Palette.warning)
                 }
-                .accessibilityLabel("\(StatsCopy.count(sync.pendingCount, "lead")) waiting to sync")
                 .accessibilityIdentifier("events.queued")
             }
         }
