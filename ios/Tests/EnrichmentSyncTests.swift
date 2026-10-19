@@ -10,13 +10,24 @@ private actor ScriptedLookupAPI: ScanmeAPI {
     private var script: [LeadOut] = []
     private(set) var leadCalls = 0
     private(set) var patches: [LeadPatch] = []
+    /// Errors thrown instead of an answer, by 0-based GET call number.
+    private var failures: [Int: any Error] = [:]
+    /// How long each GET takes to answer, so a test can act while one is in flight.
+    private var latency: Duration = .zero
 
     func play(_ answers: [LeadOut]) { script = answers }
+    func fail(call: Int, with error: any Error) { failures[call] = error }
+    func answerAfter(_ delay: Duration) { latency = delay }
 
     func lead(_ id: UUID) async throws -> LeadOut {
-        defer { leadCalls += 1 }
+        let call = leadCalls
+        leadCalls += 1
+        if latency > .zero { try? await Task.sleep(for: latency) }
+        if let error = failures[call] { throw error }
         guard !script.isEmpty else { throw APIError(status: 404, message: "lead not found") }
-        return script[min(leadCalls, script.count - 1)]
+        // Answers are consumed by successful reads only, so a failed read does not skip a step.
+        let served = (0..<call).filter { failures[$0] == nil }.count
+        return script[min(served, script.count - 1)]
     }
 
     func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
@@ -350,6 +361,137 @@ final class EnrichmentSyncTests: XCTestCase {
         XCTAssertEqual(record.enrichment, written, "an older snapshot does not bring the lookup back to running")
         XCTAssertEqual(record.email, writtenEmail)
         XCTAssertNil(sync.enrichmentWatch(for: id))
+    }
+
+    // MARK: - Watcher error paths and start conditions (tester additions)
+
+    func testTransientErrorsDoNotEndTheWatch() async throws {
+        let api = ScriptedLookupAPI()
+        let (record, id) = try seedLookup(container.mainContext)
+        await api.play(answers(record, id, [(writtenEmail, written, "2026-10-18T10:01:00Z")]))
+        await api.fail(call: 0, with: APIError(status: 503, message: "unavailable"))
+        await api.fail(call: 1, with: URLError(.notConnectedToInternet))
+        let sync = service(api)
+
+        sync.watchEnrichment(record)
+        await sync.enrichmentWatch(for: id)?.value
+
+        XCTAssertEqual(record.email, writtenEmail, "a 503 and an offline read are retried on the next tick")
+        let calls = await api.leadCalls
+        XCTAssertEqual(calls, 3, "two failed reads, then the one that lands")
+    }
+
+    func testUnauthorizedEndsTheWatchButAllowsANewOneAfterSignIn() async throws {
+        let api = ScriptedLookupAPI()
+        let (record, id) = try seedLookup(container.mainContext)
+        await api.play(answers(record, id, [(writtenEmail, written, "2026-10-18T10:01:00Z")]))
+        await api.fail(call: 0, with: APIError(status: 401, message: "token expired"))
+        let sync = service(api)
+
+        sync.watchEnrichment(record)
+        await sync.enrichmentWatch(for: id)?.value
+        XCTAssertNil(sync.enrichmentWatch(for: id), "a 401 ends the watch")
+        XCTAssertEqual(record.enrichment?.state, .queued, "nothing is applied from a rejected read")
+        XCTAssertNil(record.email)
+
+        // After re-auth the next sighting (a pull or refresh) watches it again: a 401 is not a timeout.
+        sync.watchEnrichment(record)
+        let again = try XCTUnwrap(sync.enrichmentWatch(for: id), "a 401 does not mark the lookup as expired")
+        await again.value
+        XCTAssertEqual(record.email, writtenEmail)
+    }
+
+    func testNotFoundEndsTheWatchWithoutTouchingTheRecord() async throws {
+        let api = ScriptedLookupAPI()
+        let (record, id) = try seedLookup(container.mainContext)
+        await api.play([])  // every read answers 404
+        let sync = service(api)
+
+        sync.watchEnrichment(record)
+        await sync.enrichmentWatch(for: id)?.value
+        let calls = await api.leadCalls
+        XCTAssertEqual(calls, 1, "a 404 stops the watch at once")
+        XCTAssertEqual(record.enrichment?.state, .queued)
+        XCTAssertEqual(record.status, .synced)
+    }
+
+    func testWatcherStartsOnlyForASyncedLeadWhoseLookupIsInFlight() async throws {
+        let api = ScriptedLookupAPI()
+        let context = container.mainContext
+        let sync = service(api)
+        func make(_ configure: (LeadRecord) -> Void) throws -> LeadRecord {
+            let record = LeadRecord(eventID: UUID(), firstName: "Ada", lastName: "Lovelace", company: "AE")
+            record.serverLeadID = UUID()
+            record.status = .synced
+            record.enrichment = LeadEnrichment(state: "running")
+            configure(record)
+            context.insert(record)
+            try context.save()
+            return record
+        }
+        let cases: [(String, LeadRecord)] = [
+            ("not sent yet", try make { $0.status = .pending }),
+            ("failed send", try make { $0.status = .failed }),
+            ("mid-send", try make { $0.status = .syncing }),
+            ("no server id", try make { $0.serverLeadID = nil }),
+            ("no lookup", try make { $0.enrichment = nil }),
+            ("lookup done", try make { $0.enrichment = written }),
+            ("lookup failed", try make { $0.enrichment = LeadEnrichment(state: "failed") }),
+            ("skipped", try make { $0.enrichment = LeadEnrichment(state: "skipped") }),
+            ("unknown state", try make { $0.enrichment = LeadEnrichment(state: "paused_for_billing") }),
+        ]
+        for (name, record) in cases {
+            sync.watchEnrichment(record)
+            if let id = record.serverLeadID {
+                XCTAssertNil(sync.enrichmentWatch(for: id), "\(name): no watcher")
+            }
+        }
+        let calls = await api.leadCalls
+        XCTAssertEqual(calls, 0, "no read for any lead that is not watched")
+    }
+
+    func testAnOlderAnswerDuringTheWatchIsIgnoredAndTheWatchGoesOn() async throws {
+        let api = ScriptedLookupAPI()
+        let (record, id) = try seedLookup(container.mainContext)
+        record.serverUpdatedAt = "2026-10-18T10:00:30Z"
+        try container.mainContext.save()
+        // A cached or lagging replica answers with a snapshot from before what is already applied.
+        let stale = LeadEnrichment(state: "done", decision: "agreed", email: "stale@old.example", confidence: 0.9,
+                                   providers: ["sumble"], written: true)
+        await api.play(answers(record, id, [
+            ("stale@old.example", stale, "2026-10-18T10:00:00Z"),
+            (writtenEmail, written, "2026-10-18T10:01:00Z"),
+        ]))
+        let sync = service(api)
+
+        sync.watchEnrichment(record)
+        await sync.enrichmentWatch(for: id)?.value
+        XCTAssertEqual(record.email, writtenEmail, "the stale snapshot never reaches the record")
+        XCTAssertEqual(record.enrichment, written)
+        let calls = await api.leadCalls
+        XCTAssertEqual(calls, 2, "an ignored answer does not end the watch")
+    }
+
+    func testRecordRemovedWhileAReadIsInFlightIsNotWrittenBack() async throws {
+        let api = ScriptedLookupAPI()
+        let context = container.mainContext
+        let (record, id) = try seedLookup(context)
+        await api.play(answers(record, id, [(writtenEmail, written, "2026-10-18T10:01:00Z")]))
+        await api.answerAfter(.milliseconds(200))
+        let sync = service(api)
+
+        sync.watchEnrichment(record)
+        let watch = try XCTUnwrap(sync.enrichmentWatch(for: id))
+        while await api.leadCalls == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        // A pull removes the lead (a teammate deleted it) while the watcher's read is in flight.
+        context.delete(record)
+        try context.save()
+        await watch.value
+
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<LeadRecord>()), 0, "the removed lead stays removed")
+        XCTAssertFalse(context.hasChanges, "the late answer writes nothing")
+        let calls = await api.leadCalls
+        XCTAssertEqual(calls, 1, "the watch ends with its record")
     }
 }
 

@@ -1183,4 +1183,106 @@ do {
     c.eq(candidate.enrichment?.decision, "single", "review: one source")
 } catch { c.ok(false, "FakeAPI enrichment threw: \(error)") }
 
+// MARK: - Email lookup edges: every state, every reason, odd values
+print("EnrichmentPresentation edges")
+do {
+    func show(_ e: LeadEnrichment) -> EnrichmentPresentation? { EnrichmentPresentation(e) }
+    // Only queued and running are watched; every other known state ends the watcher.
+    for state in LeadEnrichment.State.allCases {
+        let e = LeadEnrichment(state: state.rawValue)
+        c.eq(e.state, state, "\(state.rawValue) parses back to its case")
+        c.eq(e.isInFlight, state == .queued || state == .running, "\(state.rawValue): in flight only when queued/running")
+        c.eq(show(e) == nil, state == .skipped, "\(state.rawValue): only skipped is hidden")
+    }
+    // A state from the server is matched exactly: no case folding or trimming.
+    for raw in ["DONE", " running", "Queued"] {
+        c.ok(LeadEnrichment(state: raw).state == nil && !LeadEnrichment(state: raw).isInFlight,
+             "'\(raw)' is not a known state and is not watched")
+    }
+    // A failed or not-found lookup never offers an email, even if the server sent one.
+    for state in ["failed", "not_found"] {
+        let p = show(LeadEnrichment(state: state, email: "a@b.example", confidence: 0.9, written: true))
+        c.ok(p?.email == nil && p?.canUseEmail == false, "\(state) hides a stray email")
+    }
+    // Every documented reason reads as a sentence, never a raw code.
+    let reasons = ["low_confidence", "single_provider", "sumble_only", "unconfirmed_domain", "providers_disagree",
+                   "consumer_mail", "email_in_use", "insufficient_input", "provider_forbidden", "provider_error",
+                   "not_found"]
+    for reason in reasons {
+        let p = show(LeadEnrichment(state: "done", decision: "single", email: "a@b.example", reason: reason))
+        c.ok(p?.detail?.hasSuffix(".") == true && p?.detail?.contains("_") == false,
+             "reason \(reason) shows a plain sentence: \(p?.detail ?? "nil")")
+    }
+    c.eq(show(LeadEnrichment(state: "done", email: "a@b.example"))?.detail, "Check it before you use it.",
+         "a candidate with no reason, decision or providers still tells the rep to check it")
+    c.eq(show(LeadEnrichment(state: "done", email: "a@b.example"))?.title, "Possible match",
+         "a candidate with no confidence has no percent")
+    let writtenNoEmail = show(LeadEnrichment(state: "done", email: nil, written: true))
+    c.eq(writtenNoEmail?.kind, .noEmail, "written with no email is not shown as found")
+    c.ok(writtenNoEmail?.canUseEmail == false, "nothing to use when no email came back")
+    c.eq(show(LeadEnrichment(state: "done", email: "a@b.example", confidence: -0.2, written: true))?.title,
+         "Email found · 0%", "a negative confidence clamps to 0%")
+    c.eq(show(LeadEnrichment(state: "done", email: "a@b.example", confidence: .nan, written: true))?.title,
+         "Email found", "a NaN confidence built in code shows no percent")
+    c.eq(show(LeadEnrichment(state: "done", email: "a@b.example", confidence: 0.995, written: true))?.title,
+         "Email found · 100%", "rounding to a whole percent")
+    c.eq(show(LeadEnrichment(state: "done", email: "a@b.example", providers: ["  ", "", " claude "], written: true))?.title,
+         "Found by Claude", "blank providers drop; padded names are trimmed")
+    c.eq(show(LeadEnrichment(state: "done", email: "a@b.example", providers: ["a", "b", "c"], written: true))?.title,
+         "Found by A, B and C", "three providers read as a list")
+    c.eq(show(LeadEnrichment(state: "done", email: "josé@exämple.example", written: true))?.email, "josé@exämple.example",
+         "a unicode email passes through unchanged")
+
+    let dec = JSONDecoder(); dec.keyDecodingStrategy = .convertFromSnakeCase
+    func decode(_ json: String) -> LeadEnrichment? { try? dec.decode(LeadEnrichment.self, from: Data(json.utf8)) }
+    c.eq(decode(#"{"state":"done","confidence":1,"written":true,"email":"a@b.example"}"#)?.confidence, 1.0,
+         "an integer confidence decodes")
+    c.ok(decode(#"{"state":"done","confidence":1e400}"#)?.confidence == nil, "an out-of-range number is dropped, not fatal")
+    c.ok(decode(#"{"state":"running","written":1,"simulated":"true"}"#).map { !$0.written && !$0.simulated } == true,
+         "non-boolean flags read as false")
+    c.eq(decode(#"{"state":"done","finished_at":"2026-10-18T10:01:00Z"}"#)?.finishedAt, "2026-10-18T10:01:00Z",
+         "finished_at maps through the snake-case decoder")
+}
+
+print("FakeAPI enrichment edges")
+do {
+    let fake = FakeAPI(enrichment: .written, enrichmentDelay: .milliseconds(300))
+    let event = try await fake.createEvent(EventCreate(name: "Edges", timezone: "UTC", startsAt: "2026-09-07"))
+    let photo = try await fake.ingestLead(eventId: event.id, lead: LeadCreate(
+        capturedAt: "2026-09-07T10:00:00Z", sourceType: "photo", firstName: "Jo", lastName: "Lee", company: "X",
+        imageObjectKey: "uploads/x.jpg"))
+    c.ok(photo.enrichment == nil, "a photo ingest is not looked up (extraction may find the email)")
+    let blank = try await fake.ingestLead(eventId: event.id, lead: LeadCreate(
+        capturedAt: "2026-09-07T10:00:00Z", email: "", firstName: "Bo", lastName: "Ray", company: "Y"))
+    c.eq(blank.enrichment?.stateRaw, "queued", "a blank email counts as no email")
+
+    // Idempotent replay: the same ingest again answers with the lead's current state.
+    let key = UUID()
+    let create = LeadCreate(clientUuid: key, capturedAt: "2026-09-07T10:00:00Z", firstName: "Al", lastName: "Kay", company: "Z")
+    let first = try await fake.ingestLead(eventId: event.id, lead: create)
+    let replay = try await fake.ingestLead(eventId: event.id, lead: create)
+    let now = try await fake.lead(first.id)
+    c.eq(replay.id, first.id, "replay returns the same lead")
+    c.eq(replay.enrichment?.isInFlight, now.enrichment?.isInFlight,
+         "a replayed ingest reports the lookup GET /leads/{id} reports at the same moment")
+
+    // The rep's email lands first: the lookup must not overwrite it.
+    var mine = LeadPatch()
+    mine.email = .set("al@rep-typed.example")
+    _ = try await fake.patchLead(first.id, mine)
+    try await Task.sleep(for: .milliseconds(450))
+    let landed = try await fake.lead(first.id)
+    c.eq(landed.email, "al@rep-typed.example", "a rep's email wins over the lookup")
+    c.ok(landed.enrichment?.written == false && landed.enrichment?.email == "al.kay@z.example",
+         "the lookup lands as an unwritten candidate instead")
+
+    // Deleting a lead mid-lookup drops its pending result.
+    let doomed = try await fake.ingestLead(eventId: event.id, lead: LeadCreate(
+        capturedAt: "2026-09-07T10:00:00Z", firstName: "Cy", lastName: "Doe", company: "W"))
+    try await fake.deleteLead(doomed.id)
+    var gone = false
+    do { _ = try await fake.lead(doomed.id) } catch let e as APIError { gone = e.status == 404 }
+    c.ok(gone, "a deleted lead reads as 404, not a running lookup")
+} catch { c.ok(false, "FakeAPI enrichment edges threw: \(error)") }
+
 c.summary()
