@@ -20,7 +20,7 @@ import ipaddress
 import re
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -55,6 +55,8 @@ MAX_PAUSE_RESUMES = 3
 CLAUDE_TIMEOUT_SECONDS = 120.0
 # Below this much time left, a new Claude request cannot finish; give the attempt up.
 _MIN_REQUEST_SECONDS = 5.0
+# How long past its deadline the waterfall waits for a leg's last request before giving up.
+DEADLINE_GRACE_SECONDS = 5.0
 
 
 # --- Addresses -------------------------------------------------------------------------------
@@ -780,18 +782,29 @@ class WaterfallProvider:
         self, query: EnrichmentQuery, *, deadline_seconds: float = DEFAULT_DEADLINE_SECONDS
     ) -> EnrichmentResult:
         deadline = self._clock() + deadline_seconds
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="enrich") as pool:
+        pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="enrich")
+        try:
             legs = [
                 pool.submit(_sumble_answer, self.sumble, query, deadline),
                 pool.submit(self.claude.research, query, deadline=deadline),
             ]
-            answers, failures = [], []
-            for leg in legs:
-                exc = leg.exception()
-                if exc is None:
-                    answers.append(leg.result())
-                else:
-                    failures.append(_failure(exc))
+            # Each leg checks the deadline between requests, but one slow request can still run
+            # past it; the attempt never waits longer than its budget (wall clock) plus grace.
+            _, pending = wait(legs, timeout=deadline_seconds + DEADLINE_GRACE_SECONDS)
+        finally:
+            # A stuck leg finishes on its own request timeout; its answer is discarded.
+            pool.shutdown(wait=False, cancel_futures=True)
+        if pending:
+            return _error_result(
+                "enrichment_timeout", retryable=True, forbidden=False, version=self.version
+            )
+        answers, failures = [], []
+        for leg in legs:
+            exc = leg.exception()
+            if exc is None:
+                answers.append(leg.result())
+            else:
+                failures.append(_failure(exc))
         if failures:
             # Any failed leg fails the attempt: a lone survivor can never be written, and a
             # retry may get agreement. A forbidden leg wins, so the reason names it.

@@ -330,6 +330,32 @@ def test_waterfall_claude_refusal_leaves_sumble_single():
     assert not is_writable(r)
 
 
+def test_waterfall_never_waits_past_its_deadline(monkeypatch):
+    import time
+
+    from app.core import enrichment_waterfall
+
+    monkeypatch.setattr(enrichment_waterfall, "DEADLINE_GRACE_SECONDS", 0.0)
+    release = threading.Event()
+
+    class StuckClaude:
+        model_id = "fake"
+
+        def research(self, query, *, deadline):
+            release.wait(5)
+            return Answer("claude")
+
+    s = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    provider = waterfall(s, FakeAnthropic())
+    provider.claude = StuckClaude()  # type: ignore[assignment]
+    start = time.monotonic()
+    r = provider.enrich(ANN, deadline_seconds=0.2)
+    release.set()
+    assert time.monotonic() - start < 2
+    assert r.error == "enrichment_timeout" and r.retryable and r.candidates == []
+    assert not is_writable(r)
+
+
 def sumble_only(fake: SumbleFake) -> SumbleOnlyProvider:
     clock = FakeClock()
     return SumbleOnlyProvider(
