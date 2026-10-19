@@ -408,7 +408,7 @@ public actor FakeAPI: ScanmeAPI {
         }
         var existing = leadsByEvent[eventId] ?? []
         if let dup = existing.first(where: { $0.clientUuid == lead.clientUuid }) {
-            return dup  // idempotent replay
+            return withEnrichmentInFlight(dup)  // idempotent replay
         }
         // Mirror the backend's truthiness: blank strings don't count toward scorability.
         let present: (String?) -> Bool = { !($0 ?? "").isEmpty }
