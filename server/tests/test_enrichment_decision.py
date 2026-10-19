@@ -2,7 +2,11 @@
 rule, both real providers end to end over fakes, the stub, provider selection, and the hosted
 boot guard. No test reaches Sumble or Anthropic (see enrichment_fakes)."""
 
+import os
+import subprocess
+import sys
 import threading
+from pathlib import Path
 
 import anthropic
 import httpx
@@ -463,3 +467,18 @@ def test_hosted_allows_disabled(monkeypatch):
     monkeypatch.setenv("RENDER", "true")
     s = Settings(environment="production", enrichment_provider="disabled")
     assert not [p for p in integration_violations(s) if "ENRICHMENT" in p]
+
+
+# --- Live check (never run here: only its refusal without keys) -----------------------------
+
+
+@pytest.mark.parametrize("present", [(), ("SUMBLE_API_KEY",), ("ANTHROPIC_API_KEY",)])
+def test_live_check_exits_nonzero_without_both_keys(present):
+    env = {k: v for k, v in os.environ.items() if k not in ("SUMBLE_API_KEY", "ANTHROPIC_API_KEY")}
+    env.update({k: "set" for k in present})
+    script = Path(__file__).resolve().parents[1] / "eval" / "enrichment_live.py"
+    done = subprocess.run(
+        [sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 1 and "missing:" in done.stderr
+    assert "PASS" not in done.stdout
