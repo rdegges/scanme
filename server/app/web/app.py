@@ -683,6 +683,7 @@ def _event_form(
     error: str | None = None,
     conflict: Event | None = None,
     saved: bool = False,
+    armed: bool = True,
 ):
     return page(
         request,
@@ -699,8 +700,9 @@ def _event_form(
         conflict=conflict,
         differs=_event_differs(values, conflict) if conflict is not None else set(),
         saved=saved,
-        # A re-rendered form (conflict or error) holds unsaved entries: arm the warning.
-        dirty=conflict is not None or error is not None,
+        # A re-rendered form (conflict or error) holds unsaved entries: arm the warning. A
+        # refused Archive or Restore shows the current values, so it holds none (`armed`).
+        dirty=armed and (conflict is not None or error is not None),
         timezones=_TIMEZONES,
         consent_basis=configuration.DEFAULT_CONSENT_BASIS,
         notice_version=configuration.DEFAULT_NOTICE_VERSION,
@@ -932,6 +934,7 @@ async def event_settings_save(
             expected_revision=current.configuration_revision,
             status_code=409,
             conflict=current,
+            armed=(action == "save"),
         )
     except configuration.EventInvalid as exc:
         return _event_form(

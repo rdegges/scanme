@@ -851,3 +851,37 @@ async def test_the_events_flash_shows_only_its_known_outcomes(browser):
         assert "pwned" not in page.text
     page = await browser.get("/admin/events?saved=restored")
     assert 'role="status">Event restored.</p>' in page.text
+
+
+async def test_a_stale_archive_or_restore_does_not_arm_the_unsaved_warning(browser, client):
+    """AI-4124: a refused Archive (or Restore) re-renders the settings form with the current
+    values, not entries the admin typed, so leaving that page must not ask first."""
+    headers = await _signed_in(browser, client)
+    ev = await create_event(client, (await otp_login(client, "owner@example.com"))["access_token"])
+    page = await browser.get(f"/admin/events/{ev['id']}/settings")
+    stale = page.text.split('name="expected_revision" value="')[1].split('"')[0]
+    renamed = await client.patch(
+        f"/v1/events/{ev['id']}", json={"name": "Colleague Conference"}, headers=headers
+    )
+    assert renamed.status_code == 200, renamed.text
+    for action in ("archive", "restore"):
+        r = await _post(
+            browser,
+            f"/admin/events/{ev['id']}/settings",
+            page,
+            expected_revision=stale,
+            action=action,
+        )
+        assert r.status_code == 409, (action, r.status_code)
+        assert 'data-warn-unsaved=""' in r.text, action
+        assert 'data-warn-unsaved="dirty"' not in r.text, action
+    # A stale Save still holds the admin's entries, so it stays armed.
+    r = await _post(
+        browser,
+        f"/admin/events/{ev['id']}/settings",
+        page,
+        expected_revision=stale,
+        action="save",
+        **FORM,
+    )
+    assert r.status_code == 409 and 'data-warn-unsaved="dirty"' in r.text
