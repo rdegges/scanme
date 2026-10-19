@@ -98,7 +98,7 @@ async def test_check_unlocks_the_push_and_retry_resets_attempts(
     await page.get_by_label("Program id").fill("1001")
     await page.get_by_label("Member status").fill("Visited Booth")
     await page.get_by_role("button", name="Save").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_role("status")).to_have_text("Marketo settings saved.")
     await expect(page.get_by_label(ENABLE)).to_be_disabled()
 
     # A Check failure from the stub's fault queue: shown, nothing stored, still disabled.
@@ -123,7 +123,7 @@ async def test_check_unlocks_the_push_and_retry_resets_attempts(
     await expect(page.get_by_label(ENABLE)).to_be_enabled()
     await page.get_by_label(ENABLE).check()
     await page.get_by_role("button", name="Save").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_role("status")).to_have_text("Marketo settings saved.")
     await expect(page.get_by_text("Push: On", exact=False)).to_be_visible()
     assert stub.calls == ["check", "check"]
 

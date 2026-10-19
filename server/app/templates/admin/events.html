@@ -7,7 +7,7 @@
   <a class="primary button-link" href="/admin/events/new">New event</a>
 </div>
 <p class="intro">Active events appear in the booth list on every teammate’s phone. Archived events keep their leads and still accept late syncs.</p>
-{% if saved %}<p class="status" role="status">Saved.</p>{% endif %}
+{% if saved %}<p class="status" role="status">{{ saved }}</p>{% endif %}
 {% macro event_rows(rows) %}
 <div class="table-scroll">
 <table class="data-table">

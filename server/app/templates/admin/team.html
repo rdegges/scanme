@@ -4,7 +4,7 @@
 {% block content %}
 <h1>Team</h1>
 <p class="intro">Everyone who can sign in to capture leads. Owners and admins manage the team here; members use the iPhone app.</p>
-{% if saved %}<p class="status" role="status">Saved.</p>{% endif %}
+{% if saved %}<p class="status" role="status">{{ saved }}</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 
 <section class="card" aria-labelledby="policy-title">

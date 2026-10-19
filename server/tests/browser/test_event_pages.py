@@ -161,7 +161,7 @@ async def test_an_event_is_created_edited_and_archived_with_the_keyboard_alone(
     await page.keyboard.press("Enter")
 
     await expect(page.get_by_role("heading", name=LONG_NAME)).to_be_visible()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_role("status")).to_have_text("Event saved.")
     await expect(page.get_by_text(LONG_LOCATION, exact=False).first).to_be_visible()
     await page.screenshot(
         path=str(ARTIFACTS / f"event-overview-long-{width}-{theme}.png"), full_page=True
@@ -385,7 +385,7 @@ async def test_a_one_button_form_after_a_refused_entry_submits_without_a_leave_p
     for label in ("Budget", "Interest"):
         await page.get_by_label("Question", exact=True).fill(label)
         await page.get_by_role("button", name="Add question").click()
-        await expect(page.get_by_role("status")).to_contain_text("Saved")
+        await expect(page.get_by_role("status")).to_have_text("Questions saved.")
 
     async def refuse_an_add():
         await page.get_by_label("Question", exact=True).fill("???")
@@ -395,7 +395,7 @@ async def test_a_one_button_form_after_a_refused_entry_submits_without_a_leave_p
 
     await refuse_an_add()
     await page.get_by_role("button", name="Move Budget down").click()
-    await expect(page.get_by_role("status")).to_contain_text("Saved")
+    await expect(page.get_by_role("status")).to_have_text("Questions saved.")
     labels = await page.locator(".preview-label").all_inner_texts()
     assert [t.split(" *")[0].strip() for t in labels] == ["Interest", "Budget"]
 
@@ -405,7 +405,7 @@ async def test_a_one_button_form_after_a_refused_entry_submits_without_a_leave_p
 
     await refuse_an_add()
     await page.get_by_role("button", name="Restore").click()
-    await expect(page.get_by_role("status")).to_contain_text("Saved")
+    await expect(page.get_by_role("status")).to_have_text("Questions saved.")
     await expect(page.get_by_role("heading", name="Retired")).to_have_count(0)
 
     await page.goto(portal + "/admin/company")
@@ -437,7 +437,7 @@ async def test_the_event_pages_work_with_scripting_switched_off(
     await page.get_by_role("link", name="Settings").click()
     await page.get_by_label("Location", exact=False).fill("Booth 12")
     await page.get_by_role("button", name="Save", exact=True).click()
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 2.")
+    await expect(page.get_by_role("status")).to_have_text("Event settings saved.")
     await page.get_by_role("button", name="Archive event").click()
     await expect(page.get_by_text("No active events")).to_be_visible()
     await page.get_by_role("link", name="Settings").click()

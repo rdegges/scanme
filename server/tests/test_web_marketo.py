@@ -189,7 +189,7 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
     )
     assert (event.marketo_program_id, event.marketo_member_status) == (PROGRAM, STATUS)
     page = await browser.get(r.headers["location"])
-    assert "Saved." in page.text and "disabled" in _enable_box(page)
+    assert "Marketo settings saved." in page.text and "disabled" in _enable_box(page)
 
     # A forged form that ticks "enabled" before any Check is refused, and nothing changes.
     r = await _save(

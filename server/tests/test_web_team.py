@@ -55,10 +55,10 @@ async def test_team_page_lists_policy_and_adds_a_teammate(browser, client, monke
         full_name="Grace Hopper",
         role="admin",
     )
-    assert r.status_code == 303 and r.headers["location"] == "/admin/team?saved=1"
-    page = await browser.get("/admin/team?saved=1")
+    assert r.status_code == 303 and r.headers["location"] == "/admin/team?saved=added"
+    page = await browser.get("/admin/team?saved=added")
     assert (
-        "Saved." in page.text and "Grace Hopper" in page.text and "grace@example.com" in page.text
+        "Teammate added." in page.text and "Grace Hopper" in page.text and "grace@example.com" in page.text
     )
     # Duplicates and bad addresses come back as page errors with the entries kept.
     r = await _post(
@@ -92,8 +92,12 @@ async def test_rename_role_remove_restore_and_transfer(browser, client):
     assert f'action="/admin/team/{rep_id}"' in page.text
     r = await _post(browser, f"/admin/team/{rep_id}", page, action="rename", full_name="Rep Person")
     assert r.status_code == 303
+    assert r.headers["location"] == "/admin/team?saved=rename"
+    assert "Name changed." in (await browser.get(r.headers["location"])).text
     r = await _post(browser, f"/admin/team/{rep_id}", page, action="role", role="admin")
     assert r.status_code == 303
+    # AI-4124: the confirmation names the change instead of a bare "Saved.".
+    assert "Role changed." in (await browser.get(r.headers["location"])).text
     listed = {
         u["email"]: u
         for u in (await client.get("/v1/users", headers=auth(rep["access_token"]))).json()
@@ -110,6 +114,7 @@ async def test_rename_role_remove_restore_and_transfer(browser, client):
     assert (await client.get("/v1/me", headers=auth(rep["access_token"]))).status_code == 200
     r = await _post(browser, f"/admin/team/{rep_id}", r, action="remove", confirm="1")
     assert r.status_code == 303
+    assert "Access removed." in (await browser.get(r.headers["location"])).text
     assert (await client.get("/v1/me", headers=auth(rep["access_token"]))).json()[
         "detail"
     ] == "account_disabled"

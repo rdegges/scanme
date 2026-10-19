@@ -474,6 +474,31 @@ def _company_page(
     )
 
 
+_COMPANY_LABELS = {
+    "display_name": "Company name",
+    "privacy_policy_url": "Privacy policy URL",
+    "support_email": "Support email",
+    "default_timezone": "Default time zone",
+}
+# Core's refusals name the field by its key ("privacy_policy_url must be ..."), which suits the
+# API; the form says the same thing in its own field labels.
+_COMPANY_ERRORS = {
+    "display_name": "Enter a company name of 1 to 200 characters.",
+    "privacy_policy_url": (
+        "Enter a privacy policy URL that starts with https://, or leave it empty."
+    ),
+    "support_email": "Enter a valid support email address, or leave it empty.",
+    "default_timezone": "Choose a default time zone from the list, for example Europe/London.",
+}
+
+
+def _company_error(message: str) -> str:
+    field = message.split(" ", 1)[0]
+    if field in _COMPANY_LABELS and message.endswith("unsupported control characters"):
+        return f"Remove the hidden or control characters from {_COMPANY_LABELS[field]}."
+    return _COMPANY_ERRORS.get(field, "Check the form and try again.")
+
+
 def _company_values(current: company.Company) -> dict:
     return {field: getattr(current, field) for field in company.EDITABLE}
 
@@ -538,7 +563,7 @@ async def company_save(
             expected_revision=expected,
             marketo_connection=await marketo_sync.connection_summary(db),
             status_code=422,
-            error=str(exc),
+            error=_company_error(str(exc)),
         )
     except company.CompanyChanged:
         # Saving again from the conflict page deliberately replaces the colleague's values.
@@ -695,7 +720,9 @@ async def events_page(request: Request, db: AsyncSession = Depends(get_db, scope
         active=[e for e in rows if e.status == "active"],
         archived=[e for e in rows if e.status == "archived"],
         reviews=reviews,
-        saved=request.query_params.get("saved") == "1",
+        saved={"archived": "Event archived.", "restored": "Event restored."}.get(
+            request.query_params.get("saved", "")
+        ),
     )
 
 
@@ -870,7 +897,8 @@ async def event_settings_save(
             error=str(exc),
         )
     if action in ("archive", "restore"):
-        return RedirectResponse("/admin/events?saved=1", status_code=303)
+        done = "archived" if action == "archive" else "restored"
+        return RedirectResponse(f"/admin/events?saved={done}", status_code=303)
     return RedirectResponse(
         f"/admin/events/{event.id}/settings?saved={updated.configuration_revision}", status_code=303
     )
@@ -2284,7 +2312,7 @@ async def event_marketo(
     # bound; a code maps to a fixed sentence, never to text from the URL.
     notice = check_notice = check_error = retry_notice = None
     if params.get("saved") == str(event.configuration_revision):
-        notice = "Saved."
+        notice = "Marketo settings saved."
     if event.marketo_checked_at is not None and params.get("checked") == corrections.iso(
         event.marketo_checked_at
     ):
@@ -2682,7 +2710,7 @@ async def _team_page(
     *,
     status_code: int = 200,
     error: str | None = None,
-    saved: bool = False,
+    saved: str | None = None,
     draft: dict | None = None,
 ):
     users = (await db.execute(select(User).order_by(User.created_at))).scalars().all()
@@ -2706,7 +2734,9 @@ async def team_page(request: Request, db: AsyncSession = Depends(get_db, scope="
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
     _, user = await sessions.current_session(db, session_secret(request))
-    return await _team_page(request, db, user, saved=request.query_params.get("saved") == "1")
+    return await _team_page(
+        request, db, user, saved=_TEAM_SAVED.get(request.query_params.get("saved", ""))
+    )
 
 
 @web.post("/team")
@@ -2750,7 +2780,7 @@ async def team_create(
         return await _team_page(
             request, db, user, status_code=exc.status_code, error=message, draft=draft
         )
-    return RedirectResponse("/admin/team?saved=1", status_code=303)
+    return RedirectResponse("/admin/team?saved=added", status_code=303)
 
 
 _TEAM_ACTIONS = {
@@ -2759,6 +2789,15 @@ _TEAM_ACTIONS = {
     "remove": "Remove access",
     "restore": "Restore access",
     "transfer": "Transfer ownership",
+}
+# The confirmation after a Team change names what changed (the URL holds only the key).
+_TEAM_SAVED = {
+    "added": "Teammate added.",
+    "rename": "Name changed.",
+    "role": "Role changed.",
+    "remove": "Access removed.",
+    "restore": "Access restored.",
+    "transfer": "Ownership transferred.",
 }
 
 
@@ -2820,7 +2859,7 @@ async def team_action(
         )
     except team.UserError as exc:
         return await _team_page(request, db, user, status_code=exc.status_code, error=exc.detail)
-    return RedirectResponse("/admin/team?saved=1", status_code=303)
+    return RedirectResponse(f"/admin/team?saved={action}", status_code=303)
 
 
 @web.post("/auth/logout")

@@ -235,7 +235,7 @@ async def test_detail_correction_saves_only_changed_fields_and_clears_explicitly
     assert [cv["value"] for cv in after["custom_values"]] == ["Pricing"]
     assert r.headers["location"].endswith(f"?saved={after['updated_at']}")
     saved_page = await browser.get(r.headers["location"])
-    assert "Saved." in saved_page.text
+    assert "Lead saved." in saved_page.text
     # Only the changed fields were recorded, never the values.
     async with SessionLocal() as db:
         row = (
@@ -330,7 +330,7 @@ async def test_review_stays_on_while_a_required_answer_is_missing(browser, clien
     assert after["needs_review"] is False
     assert after["custom_values"][0]["value"] == 0  # zero is a real answer
     saved = await browser.get(r.headers["location"])
-    assert 'role="status">Saved.</p>' in saved.text
+    assert 'role="status">Lead saved.</p>' in saved.text
     assert "Still needs review." not in saved.text
     r = await _post(
         browser, f"/admin/leads/{lead['id']}", page, **_form(after, **{f"cf_{f['id']}": "lots"})

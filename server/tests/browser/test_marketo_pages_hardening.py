@@ -135,6 +135,6 @@ async def test_marketo_off_disables_check_and_still_saves(portal, browser_page, 
     await page.get_by_label("Program id").fill("1001")
     await page.get_by_label("Member status").fill("Visited Booth")
     await page.get_by_role("button", name="Save").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_role("status")).to_have_text("Marketo settings saved.")
     await page.screenshot(path=str(ARTIFACTS / f"marketo-off-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)

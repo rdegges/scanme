@@ -63,7 +63,7 @@ async def test_list_create_and_overview(browser, client):
     event_id = r.headers["location"].split("/admin/events/")[1].split("?")[0]
     overview = await browser.get(r.headers["location"])
     assert (
-        overview.status_code == 200 and "RSAC 2027" in overview.text and "Saved." in overview.text
+        overview.status_code == 200 and "RSAC 2027" in overview.text and "Event saved." in overview.text
     )
     assert "2027-05-03 → 2027-05-05" in overview.text and "Moscone" in overview.text
     assert "Awaiting review" in overview.text
@@ -109,7 +109,7 @@ async def test_settings_save_conflict_archive_restore(browser, client):
     )
     assert r.status_code == 303 and r.headers["location"].endswith("/settings?saved=2")
     after = await browser.get(r.headers["location"])
-    assert "Saved. Revision 2." in after.text and 'value="Renamed"' in after.text
+    assert "Event settings saved." in after.text and 'value="Renamed"' in after.text
     api = (await client.get(f"/v1/events/{ev['id']}", headers=o)).json()
     assert (
         api["name"] == "Renamed"
@@ -140,9 +140,10 @@ async def test_settings_save_conflict_archive_restore(browser, client):
     r = await _post(
         browser, f"/admin/events/{ev['id']}/settings", page, expected_revision="3", action="archive"
     )
-    assert r.status_code == 303 and r.headers["location"] == "/admin/events?saved=1"
-    listed = await browser.get("/admin/events?saved=1")
+    assert r.status_code == 303 and r.headers["location"] == "/admin/events?saved=archived"
+    listed = await browser.get("/admin/events?saved=archived")
     assert "Nothing archived yet" not in listed.text and "No active events" in listed.text
+    assert 'role="status">Event archived.</p>' in listed.text  # names what happened (AI-4124)
     api = (await client.get(f"/v1/events/{ev['id']}", headers=o)).json()
     assert api["status"] == "archived" and api["configuration_revision"] == 4
     page = await browser.get(f"/admin/events/{ev['id']}/settings")

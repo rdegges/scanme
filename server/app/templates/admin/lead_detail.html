@@ -10,7 +10,7 @@
   </span>
 </div>
 {% if saved %}
-<p class="status" role="status">Saved.{% if lead.needs_review and missing_required_fields %}
+<p class="status" role="status">Lead saved.{% if lead.needs_review and missing_required_fields %}
   Still needs review. Answer the required questions:
   {% for f in missing_required_fields %}<a href="#cf_{{ f.id }}">{{ f.label }}</a>{% if not loop.last %}, {% endif %}{% endfor %}.
 {% endif %}</p>
