@@ -29,7 +29,7 @@ public struct EnrichmentPresentation: Sendable, Equatable {
             kind = .lookingUp
             title = "Looking up…"
             accessibilityTitle = "Looking up a work email"
-            detail = "Finding a work email. This can take a minute."
+            detail = "Finding a work email. The result shows here when it is ready."
             self.email = nil
             canUseEmail = false
         case .failed:
@@ -63,7 +63,7 @@ public struct EnrichmentPresentation: Sendable, Equatable {
                 let who = Self.providerList(enrichment.providers).map { "Found by \($0). " } ?? ""
                 detail = who + (reason ?? "Check it before you use it.")
                 self.email = email
-                canUseEmail = enrichment.reason != "email_in_use"
+                canUseEmail = !["email_in_use", "not_primary", "email_present"].contains(enrichment.reason)
             } else {
                 kind = .noEmail
                 title = "No work email found"
@@ -113,6 +113,9 @@ public struct EnrichmentPresentation: Sendable, Equatable {
         case "insufficient_input": return "A lookup needs a first name, last name, and company."
         case "provider_forbidden", "provider_error": return "The lookup service did not answer."
         case "not_found": return "No source found a work email."
+        case "email_present": return "The lead already has an email, so this one was not added."
+        case "rep_edited": return "The email was cleared on purpose, so this one was not added. Check it before you use it."
+        case "not_primary": return "This lead is a duplicate, so the email was not added."
         default: break
         }
         switch decision {

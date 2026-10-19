@@ -1128,6 +1128,20 @@ do {
                                     providers: ["sumble", "claude"], reason: "email_in_use"))
     c.eq(inUse?.kind, .candidate, "a collision still shows the candidate")
     c.ok(inUse?.canUseEmail == false, "an email another lead holds is not offered")
+    // Reasons the server gives for a candidate it did not write, and whether the rep may use it.
+    let reasons: [(String, String, Bool)] = [
+        ("email_present", "The lead already has an email, so this one was not added.", false),
+        ("rep_edited", "The email was cleared on purpose, so this one was not added. Check it before you use it.", true),
+        ("not_primary", "This lead is a duplicate, so the email was not added.", false),
+    ]
+    for (reason, sentence, usable) in reasons {
+        let shown = show(LeadEnrichment(state: "no_change", decision: "agreed", email: "a@b.example", confidence: 0.95,
+                                        providers: ["sumble", "claude"], reason: reason))
+        c.eq(shown?.kind, .candidate, "\(reason): the candidate still shows")
+        c.eq(shown?.detail, "Found by Sumble and Claude. " + sentence, "\(reason): its sentence")
+        c.eq(shown?.canUseEmail, usable, "\(reason): Use this email is \(usable ? "offered" : "hidden")")
+    }
+    c.eq(looking?.detail, "Finding a work email. The result shows here when it is ready.", "looking-up detail copy")
     let personal = show(LeadEnrichment(state: "done", decision: "agreed", email: nil, confidence: 0.93,
                                        providers: ["sumble", "claude"], reason: "consumer_mail"))
     c.eq(personal?.kind, .noEmail, "consumer mail (email null) shows no email")
