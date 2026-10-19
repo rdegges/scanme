@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from app.worker import sweep_marketo_eligibility
 from tests.test_marketo_sync import PROGRAM, STATUS, _lead, _sql
 from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
-from tests.test_web_marketo import _post, _revision, _signed_in
+from tests.test_web_marketo import _post, _revision, _save, _signed_in
 from tests.test_web_marketo import marketo_on as marketo_on  # noqa: PLC0414 — reused fixture
 from tests.test_web_marketo import stub as stub  # noqa: PLC0414 — reused fixture
 
@@ -218,3 +218,30 @@ async def test_the_preview_says_1_byte_and_2_bytes(browser, marketo_on, stub):
     assert re.search(r"<code>country</code>.*?>1 byte</td>", technical, re.S)
     assert re.search(r"<code>company</code>.*?>2 bytes</td>", technical, re.S)
     assert not re.search(r"\b1 bytes", page)
+
+
+# --- 9. short flags in the address bar -------------------------------------------------- #
+
+
+async def test_save_and_check_land_on_short_flags_with_true_messages(browser, marketo_on, stub):
+    """The address bar showed `?checked=2026-10-19T06:43:34.407167Z#check` and `?saved=2`.
+    Both are short flags now; the page still says what happened, and "Check passed" shows
+    only while a Check for the current settings stands."""
+    _, event_id = await _signed_in(browser, marketo_on, enabled=False)
+    path = f"/admin/events/{event_id}/marketo"
+    page = await browser.get(path)
+    saved = await _save(browser, event_id, page, program_id=str(PROGRAM), member_status=STATUS)
+    assert saved.status_code == 303, saved.text
+    assert saved.headers["location"] == f"{path}?saved=1"
+    page = await browser.get(saved.headers["location"])
+    assert '<p class="status" role="status">Marketo settings saved.</p>' in page.text
+
+    checked = await _post(browser, f"{path}/check", page, expected_revision=_revision(page))
+    assert checked.headers["location"] == f"{path}?checked=1#check"
+    page = await browser.get(checked.headers["location"])
+    assert '<p class="status" role="status">Check passed at ' in page.text
+
+    # A new program clears the Check: the same link can no longer claim that it passed.
+    await _save(browser, event_id, page, program_id=str(PROGRAM + 1), member_status=STATUS)
+    stale = (await browser.get(f"{path}?checked=1")).text
+    assert "Check passed" not in stale and "Not checked yet." in stale

@@ -185,9 +185,7 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
     )
     assert r.status_code == 303, r.text
     event = await _get(event_id)
-    assert r.headers["location"] == (
-        f"/admin/events/{event_id}/marketo?saved={event.configuration_revision}"
-    )
+    assert r.headers["location"] == f"/admin/events/{event_id}/marketo?saved=1"
     assert (event.marketo_program_id, event.marketo_member_status) == (PROGRAM, STATUS)
     page = await browser.get(r.headers["location"])
     assert "Marketo settings saved." in page.text and "disabled" in _enable_box(page)

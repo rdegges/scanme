@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import event as sa_event
 
 from app.config import settings
+from app.core import leads as corrections
 from app.core import marketo_sync
 from app.database import engine
 from app.web import app as web_app
@@ -92,6 +93,7 @@ async def test_forged_saved_and_checked_flashes_show_nothing(browser, marketo_on
         {"saved": str(event.configuration_revision + 1)},
         {"saved": "abc"},
         {"checked": "2020-01-01T00:00:00+00:00"},
+        {"checked": corrections.iso(event.marketo_checked_at)},  # the old, long form
     ):
         r = await browser.get(path, params=params)
         assert r.status_code == 200, params
@@ -455,15 +457,10 @@ async def test_a_forged_check_result_link_shows_no_free_text(browser, marketo_on
 
 async def test_saved_and_check_passed_notices_can_both_show(browser, marketo_on, stub):
     """Saved and Check passed now live in separate cards; a link carrying both must show both,
-    each only when it matches the event's current revision and check time."""
-    from app.core import leads as corrections
-
+    each only for its own short flag."""
     _, event_id = await _signed_in(browser, marketo_on)  # enabled and checked
-    event = await _get(event_id)
-    checked = corrections.iso(event.marketo_checked_at)
     page = await browser.get(
-        f"/admin/events/{event_id}/marketo",
-        params={"saved": str(event.configuration_revision), "checked": checked},
+        f"/admin/events/{event_id}/marketo", params={"saved": "1", "checked": "1"}
     )
     passed = '<p class="status" role="status">Check passed at'
     assert "Marketo settings saved." in page.text and passed in page.text

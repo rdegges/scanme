@@ -2558,17 +2558,15 @@ async def event_marketo(
     state = params.get("state") or None
     if state is not None and state not in marketo_sync.STATES:
         raise HTTPException(422)
-    # Saved and Check passed name the revision or check time they report, so a stale or forged
-    # link shows nothing. The retried count and a refused Check's code are display-only and not
-    # bound; a code maps to a fixed sentence, never to text from the URL.
+    # Saved and Check passed are short flags, so the address bar shows no revision or check
+    # time. A replayed `saved=1` can at most repeat "saved"; Check passed shows only while a
+    # Check for the current settings and connection stands, so it is never false. The retried
+    # count and a refused Check's code are display-only; a code maps to a fixed sentence,
+    # never to text from the URL.
     notice = check_error = retry_notice = None
-    just_checked = False
-    if params.get("saved") == str(event.configuration_revision):
+    if params.get("saved") == "1":
         notice = "Marketo settings saved."
-    if event.marketo_checked_at is not None and params.get("checked") == corrections.iso(
-        event.marketo_checked_at
-    ):
-        just_checked = True
+    just_checked = params.get("checked") == "1" and marketo_sync.check_current(event)
     failed = params.get("check_failed", "")
     if failed in _CHECK_REFUSALS:
         check_error = _CHECK_REFUSALS[failed]
@@ -2627,7 +2625,7 @@ async def event_marketo_save(
     }
     try:
         try:
-            updated = await marketo_sync.set_marketo_settings(
+            await marketo_sync.set_marketo_settings(
                 db,
                 actor=CurrentUser(id=user.id, role=user.role),
                 request_id=request_id,
@@ -2673,7 +2671,7 @@ async def event_marketo_save(
             )
         ) from None
     return RedirectResponse(
-        f"/admin/events/{event.id}/marketo?saved={updated.configuration_revision}",
+        f"/admin/events/{event.id}/marketo?saved=1",
         status_code=303,
     )
 
@@ -2709,7 +2707,7 @@ async def event_marketo_check(
         return _check_refused(event_id, "off")
     client = marketo.get_marketo_client()
     try:
-        result = await marketo_sync.check_event(
+        await marketo_sync.check_event(
             client, actor=actor, request_id=request_id, event_id=event_id,
             expected_revision=expected,
         )
@@ -2728,7 +2726,7 @@ async def event_marketo_check(
     finally:
         await client.aclose()
     return RedirectResponse(
-        f"/admin/events/{event_id}/marketo?checked={corrections.iso(result.checked_at)}#check",
+        f"/admin/events/{event_id}/marketo?checked=1#check",
         status_code=303,
     )
 
