@@ -998,3 +998,103 @@ def test_log_filter_tolerates_unexpected_record_shapes(args):
 def test_admin_log_filter_is_installed_on_the_shared_logger():
     installed = [f for f in logging.getLogger("uvicorn.access").filters]
     assert any(isinstance(f, RedactAdminQuery) for f in installed), installed
+
+
+# --- error pages keep the navigation only for a live manager session (AI-4124) ------------ #
+
+NAV = 'aria-label="Management"'
+
+
+async def _session_row() -> WebSession:
+    async with SessionLocal() as db:
+        return (await db.execute(select(WebSession))).scalars().one()
+
+
+async def _set_session(**values) -> None:
+    async with SessionLocal() as db, db.begin():
+        await db.execute(update(WebSession).values(**values))
+
+
+async def _set_user(email: str, **values) -> None:
+    async with SessionLocal() as db, db.begin():
+        await db.execute(update(User).where(User.email == email).values(**values))
+
+
+async def test_an_error_page_shows_the_navigation_only_while_the_session_could_be_used(browser):
+    """signed_in_manager must agree with current_session on every way a session dies: a page
+    must never show the navigation (with a working Sign out) to a session the routes refuse."""
+    await web_login(browser, "owner@example.com")
+    assert NAV in (await browser.get("/admin/no-such-page")).text  # the live control
+    row = await _session_row()
+    past = security.now() - timedelta(seconds=1)
+    dead = (
+        {"revoked_at": security.now()},
+        {"idle_expires_at": past},
+        {"absolute_expires_at": past},
+    )
+    for values in dead:
+        await _set_session(**values)
+        page = await browser.get("/admin/no-such-page")
+        assert page.status_code == 404 and NAV not in page.text, values
+        assert "Return to sign-in" in page.text and "Back to events" not in page.text, values
+        await _set_session(
+            revoked_at=None,
+            idle_expires_at=row.idle_expires_at,
+            absolute_expires_at=row.absolute_expires_at,
+        )
+    await _set_user("owner@example.com", disabled_at=security.now())
+    page = await browser.get("/admin/no-such-page")
+    assert page.status_code == 404 and NAV not in page.text
+    await _set_user("owner@example.com", disabled_at=None, role="admin")
+    page = await browser.get("/admin/no-such-page")
+    assert NAV in page.text and 'href="/admin/events">Back to events</a>' in page.text
+
+
+async def test_an_error_page_neither_extends_nor_revokes_the_session(browser):
+    """The docstring promises no expiry extension: an admin idling on error pages (a bookmarked
+    stale link, a crawler reusing the cookie) must still time out on schedule."""
+    await web_login(browser, "owner@example.com")
+    before = await _session_row()
+    for path in ("/admin/no-such-page", "/admin/leads/not-a-uuid"):
+        page = await browser.get(path)
+        assert page.status_code in (404, 422) and NAV in page.text, path
+    after = await _session_row()
+    assert (after.idle_expires_at, after.absolute_expires_at, after.revoked_at) == (
+        before.idle_expires_at,
+        before.absolute_expires_at,
+        None,
+    )
+
+
+async def test_sign_out_from_an_error_page_ends_the_session(browser):
+    """The navigation an error page now shows carries the masthead's Sign out form; its CSRF
+    token must be the session's, or the button would only produce another error page."""
+    await web_login(browser, "owner@example.com")
+    page = await browser.get("/admin/no-such-page")
+    assert NAV in page.text
+    r = await browser.post(
+        "/admin/auth/logout", headers={"Origin": ORIGIN}, data={"csrf_token": csrf(page)}
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/admin/auth/sign-in"
+    assert (await _session_row()).revoked_at is not None
+
+
+async def test_an_error_page_stays_signed_out_when_the_session_lookup_fails(
+    browser, monkeypatch
+):
+    """Chrome only: a database failure or a hostile cookie must give the plain signed-out
+    error page with its own status, never a 500 or a leaked exception."""
+    await web_login(browser, "owner@example.com")
+
+    async def broken(db, secret):
+        raise DBAPIError("SELECT secret", {}, Exception("connection refused to db:5432"))
+
+    monkeypatch.setattr(sessions, "signed_in_manager", broken)
+    page = await browser.get("/admin/no-such-page")
+    assert page.status_code == 404 and NAV not in page.text
+    assert "5432" not in page.text and "SELECT" not in page.text
+    monkeypatch.undo()
+    browser.cookies.clear()
+    browser.cookies.set(sessions.SESSION_COOKIE, "x" * 200)  # over signed_in_manager's bound
+    page = await browser.get("/admin/no-such-page")
+    assert page.status_code == 404 and NAV not in page.text

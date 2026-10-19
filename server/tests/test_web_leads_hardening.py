@@ -942,3 +942,310 @@ async def test_a_storage_failure_that_is_not_a_client_error_is_still_a_plain_mes
     assert "Photo storage did not respond" in response.text
     for secret in ("PRIVATE", "AKIAEXAMPLE", "minio", "RuntimeError", "Traceback"):
         assert secret not in response.text, secret
+
+
+# --- AI-4124: the badge photo, its name and type, the badge reading, multiple choice ------ #
+
+
+async def _photo_lead(browser, client, key="owner/badge.jpg") -> str:
+    headers, event_id = await _setup(browser, client)
+    lead = await _ingest(client, headers, event_id, email="ada@example.com")
+    async with SessionLocal() as db, db.begin():
+        await db.execute(
+            update(Lead).where(Lead.id == uuid.UUID(lead["id"])).values(image_object_key=key)
+        )
+    return lead["id"]
+
+
+HEIC = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"
+WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 rest"
+
+
+@pytest.mark.parametrize(
+    ("key", "data", "download_name", "inline_type"),
+    [
+        # The bytes decide, whatever the phone named the upload.
+        ("owner/badge.jpg", HEIC, "{id}.heic", None),
+        ("owner/badge.heic", b"\xff\xd8\xff\xdbjpeg", "{id}.jpg", "image/jpeg"),
+        ("owner/badge.jpg", WEBP, "{id}.webp", "image/webp"),
+        # Unknown bytes keep a minted alphanumeric extension, lower-cased, or none at all.
+        ("owner/BADGE.TIFF", b"II*\x00tiff", "{id}.tiff", None),
+        ("owner/badge", b"II*\x00tiff", "{id}", None),
+        ("owner.d/badge", b"II*\x00tiff", "{id}", None),  # a dot in the folder is not an ext
+        ("owner/badge.j%22pg", b"II*\x00tiff", "{id}", None),  # never a quote in the header
+        ("owner/badge.", b"", "{id}", None),  # an empty object is not an image
+    ],
+)
+async def test_the_photo_name_and_inline_type_come_from_the_bytes(
+    browser, client, monkeypatch, key, data, download_name, inline_type
+):
+    from app.core import storage
+
+    lead_id = await _photo_lead(browser, client, key)
+    monkeypatch.setattr(storage, "get_object", lambda k, **kw: data)
+    r = await browser.get(f"/admin/leads/{lead_id}/photo")
+    assert r.status_code == 200 and r.content == data
+    expected = "lead-" + download_name.format(id=lead_id)
+    assert r.headers["content-disposition"] == f'attachment; filename="{expected}"'
+    assert r.headers["content-type"] == "application/octet-stream"
+    r = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    if inline_type is None:
+        assert r.status_code == 415 and r.headers["content-type"].startswith("text/html")
+        assert "Download it instead." in r.text
+    else:
+        assert r.status_code == 200 and r.headers["content-type"] == inline_type
+        assert r.headers["content-disposition"] == f'inline; filename="{expected}"'
+        assert r.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_the_inline_photo_is_a_manager_only_route_like_the_download(
+    browser, client, monkeypatch
+):
+    """`?inline=1` must not open a second door: signed out it redirects, a member gets 403,
+    and storage is never read for either."""
+    from app.core import storage
+
+    reads = []
+    monkeypatch.setattr(storage, "get_object", lambda k, **kw: reads.append(k) or b"\xff\xd8\xff")
+    lead_id = await _photo_lead(browser, client)
+    async with SessionLocal() as db, db.begin():
+        await db.execute(
+            update(User).where(User.email == "owner@example.com").values(role="member")
+        )
+    r = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    assert r.status_code == 403 and r.headers["content-type"].startswith("text/html")
+    browser.cookies.clear()
+    r = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    assert r.status_code == 303 and r.headers["location"] == "/admin/auth/sign-in"
+    assert reads == []
+
+
+async def test_a_storage_head_that_hangs_cannot_hold_the_lead_page(browser, client, monkeypatch):
+    """The page asks storage whether the photo exists (one HEAD, 5 s limit). A HEAD that never
+    returns must cost the page at most that limit and say storage did not respond."""
+    import time
+
+    from app.core import storage
+
+    lead_id = await _photo_lead(browser, client)
+    monkeypatch.setattr(storage, "object_size", lambda key: time.sleep(7) or 1)
+    started = time.monotonic()
+    page = await browser.get(f"/admin/leads/{lead_id}")
+    elapsed = time.monotonic() - started
+    assert page.status_code == 200
+    assert "Photo storage did not respond." in page.text
+    assert "Download original photo" not in page.text and "photo?inline=1" not in page.text
+    assert elapsed < 6.5, elapsed
+
+
+async def test_a_lead_without_a_photo_asks_storage_nothing(browser, client, monkeypatch):
+    from app.core import storage
+
+    def never(key):
+        raise AssertionError("a lead without a photo must not reach storage")
+
+    monkeypatch.setattr(storage, "object_size", never)
+    headers, event_id = await _setup(browser, client)
+    lead = await _ingest(client, headers, event_id, email="ada@example.com")
+    page = await browser.get(f"/admin/leads/{lead['id']}")
+    assert page.status_code == 200
+    assert 'id="photo-title"' not in page.text
+    assert "<dt>Original photo</dt><dd>None</dd>" in page.text
+
+
+async def test_a_photo_error_page_keeps_the_navigation_for_the_signed_in_manager(
+    browser, client, monkeypatch
+):
+    """AI-4124 item 14 promises that a live owner or admin keeps the navigation on error
+    pages. The photo route builds its error pages itself (no photo, gone, too large, storage
+    down, not showable inline) and tells the admin who just opened it to "Return to sign-in".
+    """
+    from app.core import storage
+
+    lead_id = await _photo_lead(browser, client)
+    monkeypatch.setattr(storage, "get_object", lambda k, **kw: b"<html>not a photo")
+    page = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    assert page.status_code == 415
+    assert 'aria-label="Management"' in page.text
+    assert "Return to sign-in" not in page.text
+    async with SessionLocal() as db, db.begin():
+        await db.execute(
+            update(Lead).where(Lead.id == uuid.UUID(lead_id)).values(image_object_key=None)
+        )
+    page = await browser.get(f"/admin/leads/{lead_id}/photo")
+    assert page.status_code == 404
+    assert 'aria-label="Management"' in page.text
+    assert "Return to sign-in" not in page.text
+
+
+def _job(state="failed", error=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(state=state, error=error)
+
+
+def _lead(extraction_state, needs_review=False, overall_confidence=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        extraction_state=extraction_state,
+        needs_review=needs_review,
+        overall_confidence=overall_confidence,
+    )
+
+
+@pytest.mark.parametrize(
+    ("lead", "job", "shown"),
+    [
+        (_lead(None), None, "Not used"),
+        (_lead("pending"), _job("queued", "image_fetch_failed: X"), "Reading the badge photo now."),
+        # A failure with no job row, or a code the table does not know, still says something.
+        (
+            _lead("failed"),
+            None,
+            "Could not read the badge photo. The AI badge reader did not answer.",
+        ),
+        (
+            _lead("failed"),
+            _job(error="APITimeoutError"),
+            "Could not read the badge photo. The AI badge reader did not answer.",
+        ),
+        (
+            _lead("failed"),
+            _job(error="photo_detached"),
+            "Could not read the badge photo. The photo was removed before it could be read.",
+        ),
+        (
+            _lead("failed"),
+            _job(error="attempt_cut_off"),
+            "Could not read the badge photo. Reading the photo took too long and was stopped.",
+        ),
+        # The worker turns review on with every failure, so the hand-entry hint shows.
+        (
+            _lead("failed", needs_review=True),
+            _job("refused"),
+            "Could not read the badge photo. The AI could not read this badge. Enter the details "
+            "by hand.",
+        ),
+        (
+            _lead("failed"),
+            _job("refused"),
+            "Could not read the badge photo. The AI could not read this badge.",
+        ),
+        (
+            _lead("needs_review", needs_review=True),
+            None,
+            "Read from the badge photo. Check the details.",
+        ),
+        (
+            _lead("needs_review", needs_review=True, overall_confidence=0.0),
+            None,
+            "Read from the badge photo. Check the details. The AI was 0% sure.",
+        ),
+        (
+            _lead("needs_review", needs_review=True, overall_confidence=0.995),
+            None,
+            "Read from the badge photo. Check the details. The AI was 100% sure.",
+        ),
+        # Once a person cleared review, the confidence no longer matters to anyone.
+        (_lead("done", overall_confidence=0.4), _job("done"), "Read from the badge photo."),
+    ],
+)
+def test_the_badge_reading_covers_every_outcome(lead, job, shown):
+    from app.web.app import _extraction_summary
+
+    assert _extraction_summary(lead, job) == shown
+
+
+def test_a_worker_error_never_reaches_the_page_as_text():
+    """The worker records `image_fetch_failed: <ExceptionName>` and raw provider error names;
+    only the fixed sentences may be shown."""
+    from app.web.app import _extraction_summary
+
+    for error in (
+        "image_fetch_failed: EndpointConnectionError https://minio:9000 AKIAEXAMPLE",
+        "extraction_failed: AuthenticationError sk-ant-secret",
+        "<script>alert(1)</script>",
+    ):
+        text = _extraction_summary(_lead("failed"), _job(error=error))
+        for secret in ("minio", "AKIA", "sk-ant", "Error", "<script>"):
+            assert secret not in text, (error, text)
+
+
+@pytest.mark.parametrize(
+    ("stored", "chosen"),
+    [
+        ("GenAI, ML", ["GenAI", "ML"]),
+        (" GenAI ,,ML , ", ["GenAI", "ML"]),
+        ("", []),
+        (["  AI ", "", "ML"], ["AI", "ML"]),
+        ([], []),
+        (None, []),
+        ({"AI": True}, []),
+        (7, []),
+        ("Café, 日本語", ["Café", "日本語"]),
+    ],
+)
+def test_a_stored_multiple_choice_answer_becomes_its_exact_options(stored, chosen):
+    from app.web.app import _chosen_options
+
+    assert _chosen_options(stored) == chosen
+
+
+async def test_a_refusal_by_another_question_keeps_the_exact_ticks(browser, client):
+    """The refusal page re-renders the posted ticks through the same exact-match path as the
+    stored answer: posting "GenAI" must not come back with "AI" ticked as well."""
+    import re
+
+    headers, event_id = await _setup(browser, client)
+    topics = await _question(
+        client, headers, event_id, "topics", field_type="multi_select",
+        options=["AI", "GenAI", "ML"],
+    )
+    budget = await _question(client, headers, event_id, "budget", field_type="number")
+    lead = await _ingest(
+        client, headers, event_id, email="ada@example.com",
+        custom_values=[{"field_id": topics["id"], "key": "topics", "value": "ML"}],
+    )
+    page = await browser.get(f"/admin/leads/{lead['id']}")
+    form = RenderedForm(page.text, f"/admin/leads/{lead['id']}").pairs
+    form = [(k, v) for k, v in form if k not in (f"cf_{topics['id']}", f"cf_{budget['id']}")]
+    form += [(f"cf_{topics['id']}", "GenAI"), (f"cf_{budget['id']}", "lots")]
+    r = await browser.post(
+        f"/admin/leads/{lead['id']}", headers={"Origin": ORIGIN, **FORM_TYPE},
+        content=urlencode(form),
+    )
+    assert r.status_code == 422 and "Enter a number for Budget." in r.text
+    ticked = re.findall(
+        rf'<input type="checkbox" name="cf_{topics["id"]}" value="([^"]*)" checked>', r.text
+    )
+    assert ticked == ["GenAI"], ticked
+    assert 'value="lots"' in r.text
+
+
+async def test_a_crossed_email_save_answers_409_with_the_navigation(
+    browser, client, monkeypatch
+):
+    """Two saves that cross on the email index fail the transaction (EmailRace); the handler
+    answers the fixed email_taken page, and the signed-in manager keeps the navigation."""
+    from app.core import leads as corrections
+
+    headers, event_id = await _setup(browser, client)
+    lead = await _ingest(client, headers, event_id, email="ada@example.com")
+    page = await browser.get(f"/admin/leads/{lead['id']}")
+
+    async def crossed(*args, **kwargs):
+        raise corrections.EmailRace()
+
+    monkeypatch.setattr(corrections, "correct", crossed)
+    form = [
+        (k, "grace@example.com" if k == "email" else v)
+        for k, v in RenderedForm(page.text, f"/admin/leads/{lead['id']}").pairs
+    ]
+    r = await browser.post(
+        f"/admin/leads/{lead['id']}", headers={"Origin": ORIGIN, **FORM_TYPE},
+        content=urlencode(form),
+    )
+    assert r.status_code == 409
+    assert "Another lead in this event already uses that email." in r.text
+    assert 'aria-label="Management"' in r.text and "Return to sign-in" not in r.text

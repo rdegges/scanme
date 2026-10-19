@@ -724,6 +724,8 @@ async def test_the_badge_reading_is_described_in_plain_words(browser, client, mo
     assert await shown(job={"state": "refused"}) == (
         "The AI could not read this badge. Enter the details by hand."
     )
+    # Once someone has cleared review, there is nothing left to enter by hand.
+    assert await shown(needs_review=False) == "The AI could not read this badge."
 
 
 async def test_the_consent_decision_and_its_time_are_shown(browser, client):
