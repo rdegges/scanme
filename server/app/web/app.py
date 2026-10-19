@@ -65,25 +65,41 @@ async def sanitize_unexpected_errors(request: Request, call_next):
         return error_page(request, 500)
 
 
+async def _navigating_user(request: Request) -> User | None:
+    """Who an error page may show the portal navigation to. Any doubt, including a database
+    that is down, shows the signed-out page instead."""
+    try:
+        async with SessionLocal() as db:
+            return await sessions.signed_in_manager(db, session_secret(request))
+    except Exception:  # noqa: BLE001 — chrome only; never turn an error page into a 500
+        return None
+
+
 @web.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException):
-    # Do not reflect request values or provider exception messages.
+    # Do not reflect request values or provider exception messages. A signed-in manager keeps
+    # the navigation; a session or sign-in failure (401, 400) is by definition signed out.
+    user = None if exc.status_code in (400, 401) else await _navigating_user(request)
     if exc.detail == "csrf_failed":
         return error_page(
-            request, 403, "This request could not be verified. Reopen the form and try again."
+            request,
+            403,
+            "This request could not be verified. Reopen the form and try again.",
+            user=user,
         )
     if exc.detail == "email_taken":
         return error_page(
             request,
             409,
             "Another lead in this event already uses that email. Go back and change it.",
+            user=user,
         )
-    return error_page(request, exc.status_code)
+    return error_page(request, exc.status_code, user=user)
 
 
 @web.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
-    return error_page(request, 422)
+    return error_page(request, 422, user=await _navigating_user(request))
 
 
 class Refused(Exception):

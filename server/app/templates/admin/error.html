@@ -4,6 +4,6 @@
 <h1>{{ title }}.</h1>
 <div class="card">
   <p role="alert">{{ message }}</p>
-  <a class="button primary" href="/admin/auth/sign-in">Return to sign-in</a>
+  {% if user %}<a class="button primary" href="/admin/events">Back to events</a>{% else %}<a class="button primary" href="/admin/auth/sign-in">Return to sign-in</a>{% endif %}
 </div>
 {% endblock %}

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, update
 
 from app.database import SessionLocal
-from app.models import AdminActivity, Lead, WebSession
+from app.models import AdminActivity, Lead, User, WebSession
 from tests.helpers import auth, create_event, otp_login
 from tests.test_web_auth import ORIGIN, csrf, web_login
 from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
@@ -752,6 +752,26 @@ async def test_a_lead_without_a_name_goes_by_one_name_everywhere(browser, client
     assert "<h1>Unnamed lead</h1>" in detail.text
     confirm = await _post(browser, f"/admin/leads/{lead['id']}/delete", detail)
     assert "Unnamed lead" in confirm.text and "nameless@example.com" in confirm.text
+
+
+async def test_an_error_page_keeps_the_navigation_for_a_signed_in_manager(browser, client):
+    """AI-4124: every error page offered "Return to sign-in" and hid the navigation, even to
+    an admin who was signed in and had only followed a stale link."""
+    missing = f"/admin/leads/{uuid.uuid4()}"
+    page = await browser.get("/admin/no-such-page")
+    assert page.status_code == 404 and "Return to sign-in" in page.text
+    assert 'aria-label="Management"' not in page.text
+    await _setup(browser, client)
+    page = await browser.get(missing)
+    assert page.status_code == 404
+    assert 'aria-label="Management"' in page.text and "Sign out" in page.text
+    assert 'href="/admin/events">Back to events</a>' in page.text
+    assert "Return to sign-in" not in page.text
+    # A member is not a manager: the page stays signed out.
+    async with SessionLocal() as db, db.begin():
+        await db.execute(update(User).where(User.email == "owner@example.com").values(role="member"))
+    page = await browser.get(missing)
+    assert page.status_code == 403 and 'aria-label="Management"' not in page.text
 
 
 async def test_export_page_counts_and_files_match_the_api(browser, client):
