@@ -636,6 +636,15 @@ async def test_the_photo_is_offered_only_while_storage_still_has_it(
     img = f'<img class="badge-photo" src="/admin/leads/{lead_id}/photo?inline=1" alt="'
     assert img in page.text
 
+    # A type browsers cannot show (HEIC from the phone) is offered as a download only.
+    async with SessionLocal() as db, db.begin():
+        await db.execute(
+            update(Lead).where(Lead.id == uuid.UUID(lead_id)).values(image_object_key="x/y.heic")
+        )
+    page = await browser.get(f"/admin/leads/{lead_id}")
+    assert "Download original photo" in page.text and "photo?inline=1" not in page.text
+    assert "The browser cannot show this type of photo." in page.text
+
     def down(key):
         raise RuntimeError("storage credentials in a message")
 

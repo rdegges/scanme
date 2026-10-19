@@ -1675,6 +1675,10 @@ async def _lead_page(
         error=error,
         saved=saved,
         photo=photo,
+        # Browsers cannot show every image type a phone may upload (HEIC, for one): only offer
+        # the inline view for the types the photo route serves inline, by the minted key.
+        photo_inline=lead.image_object_key is not None
+        and lead.image_object_key.rpartition(".")[2].lower() in ("jpg", "jpeg", "png", "webp"),
         extraction=_extraction_summary(lead, job),
         consent_decision=_CONSENT_DECISIONS.get(decision, decision.replace("_", " ")),
         consent_local=_local(lead.consent_timestamp, event.timezone),

@@ -110,7 +110,8 @@
 {% if photo %}
 <section class="card" aria-labelledby="photo-title">
   <h2 id="photo-title" class="card-title">Badge photo</h2>
-  {% if photo == "stored" %}<img class="badge-photo" src="/admin/leads/{{ lead.id }}/photo?inline=1" alt="Badge photo captured for this lead">
+  {% if photo == "stored" and photo_inline %}<img class="badge-photo" src="/admin/leads/{{ lead.id }}/photo?inline=1" alt="Badge photo captured for this lead">
+  {% elif photo == "stored" %}<p class="field-help">The browser cannot show this type of photo. Download the original photo to see it.</p>
   {% elif photo == "missing" %}<p class="field-help">Photo no longer in storage. It may have been removed by a photo cleanup.</p>
   {% else %}<p class="field-help">Photo storage did not respond. Reload the page to try again.</p>{% endif %}
 </section>
