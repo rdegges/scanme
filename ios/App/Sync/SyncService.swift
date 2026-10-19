@@ -48,6 +48,10 @@ final class SyncService {
     private var enrichmentWatches: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
     /// Leads whose watch ran out of time. Only a relaunch watches them again; pulls still update them.
     private var enrichmentWatchExpired: Set<UUID> = []
+    /// At most this many watchers start from sync paths (pulls, ingest, polls, launch), so a pull of
+    /// many queued leads cannot fan out into one read every 4 s per lead. An open lead screen
+    /// ignores the cap.
+    private static let maxBackgroundEnrichmentWatches = 3
     private let enrichmentPollInterval: Duration
     private let enrichmentWatchLimit: Duration
     /// Called when auth is fatally expired (a 401 the single token refresh couldn't fix). The app
@@ -316,7 +320,7 @@ final class SyncService {
         if (try? context.save()) != nil {
             imagesToDelete.forEach { ImageStore.delete(path: $0) }
         }
-        applied.filter { !$0.isDeleted }.forEach(watchEnrichment)
+        applied.filter { !$0.isDeleted }.forEach { watchEnrichment($0) }
         refreshPendingCount()
     }
 
@@ -360,7 +364,8 @@ final class SyncService {
         // PATCH for) — the rep's edit owns the cleared state until it syncs.
         if !record.pendingEditSync { record.needsReview = lead.needsReview }
         try? context.save()
-        watchEnrichment(record)
+        // The rep is looking at this lead: watch it even past the cap or an earlier timeout.
+        watchEnrichment(record, onScreen: true)
     }
 
     private func send(_ record: LeadRecord) async {
@@ -514,10 +519,18 @@ final class SyncService {
     /// every `enrichmentPollInterval` and applies it like a pull (`apply(preserving:)`), so a field
     /// the rep changed here and has not synced, the email included, is never overwritten. It stops
     /// when the lookup ends, after `enrichmentWatchLimit`, or on a wipe.
-    func watchEnrichment(_ record: LeadRecord) {
+    ///
+    /// Sync paths start at most `maxBackgroundEnrichmentWatches` watchers and skip a lead whose
+    /// watch timed out; a lead skipped for the cap is tried again on the next pull. `onScreen`
+    /// (the lead screen opening) ignores both limits.
+    func watchEnrichment(_ record: LeadRecord, onScreen: Bool = false) {
         guard !sealed, !record.isDeleted, record.status == .synced, let id = record.serverLeadID,
-              record.enrichment?.isInFlight == true, enrichmentWatches[id] == nil,
-              !enrichmentWatchExpired.contains(id) else { return }
+              record.enrichment?.isInFlight == true, enrichmentWatches[id] == nil else { return }
+        if !onScreen {
+            guard enrichmentWatches.count < Self.maxBackgroundEnrichmentWatches,
+                  !enrichmentWatchExpired.contains(id) else { return }
+        }
+        enrichmentWatchExpired.remove(id)
         let generation = sessionGeneration
         let token = UUID()
         let task = Task { [weak self] in

@@ -493,6 +493,66 @@ final class EnrichmentSyncTests: XCTestCase {
         let calls = await api.leadCalls
         XCTAssertEqual(calls, 1, "the watch ends with its record")
     }
+
+    // MARK: - Watcher cap: sync paths start at most three, an open lead screen always gets one
+
+    /// Ten leads whose lookups stay running, ingested straight to the fake server and pulled once.
+    private func pullTenInFlight() async throws -> (sync: SyncService, records: [LeadRecord]) {
+        let api = FakeAPI(enrichment: .written, enrichmentDelay: .seconds(120))
+        let event = try await api.createEvent(EventCreate(name: "Busy booth", timezone: "UTC", startsAt: "2026-10-18"))
+        for n in 0..<10 {
+            _ = try await api.ingestLead(eventId: event.id, lead: LeadCreate(
+                capturedAt: "2026-10-18T10:00:00Z", firstName: "Rep\(n)", lastName: "Lead", company: "North Wind"))
+        }
+        let sync = service(api, limit: .seconds(120))
+        await sync.pullLeads(eventID: event.id)
+        let records = try container.mainContext.fetch(FetchDescriptor<LeadRecord>())
+        XCTAssertEqual(records.count, 10)
+        XCTAssertTrue(records.allSatisfy { $0.enrichment?.isInFlight == true }, "every pulled lookup is running")
+        return (sync, records)
+    }
+
+    private func watched(_ sync: SyncService, _ records: [LeadRecord]) -> [LeadRecord] {
+        records.filter { $0.serverLeadID.flatMap(sync.enrichmentWatch(for:)) != nil }
+    }
+
+    func testOnePullOfTenInFlightLeadsStartsExactlyThreeWatchers() async throws {
+        let (sync, records) = try await pullTenInFlight()
+        XCTAssertEqual(watched(sync, records).count, 3, "a pull starts at most three background watchers")
+        XCTAssertTrue(sync.wipeLocalData())
+    }
+
+    func testOpeningAFourthLeadStartsItsWatcherPastTheCap() async throws {
+        let (sync, records) = try await pullTenInFlight()
+        XCTAssertEqual(watched(sync, records).count, 3)
+        let fourth = try XCTUnwrap(records.first { $0.serverLeadID.flatMap(sync.enrichmentWatch(for:)) == nil })
+        sync.watchEnrichment(fourth)
+        XCTAssertNil(sync.enrichmentWatch(for: try XCTUnwrap(fourth.serverLeadID)), "a sync path stays under the cap")
+
+        await sync.refreshFromServer(fourth)
+        XCTAssertNotNil(sync.enrichmentWatch(for: try XCTUnwrap(fourth.serverLeadID)),
+                        "the lead screen opening watches its lead even with three running")
+        XCTAssertEqual(watched(sync, records).count, 4)
+        XCTAssertTrue(sync.wipeLocalData())
+    }
+
+    func testOpeningALeadWhoseWatchExpiredStartsANewWatcher() async throws {
+        let api = ScriptedLookupAPI()
+        let (record, id) = try seedLookup(container.mainContext)
+        await api.play(answers(record, id, [(nil, running, "2026-10-18T10:00:00Z")]))
+        let sync = service(api, limit: .milliseconds(200))
+        sync.watchEnrichment(record)
+        await sync.enrichmentWatch(for: id)?.value
+        sync.watchEnrichment(record)
+        XCTAssertNil(sync.enrichmentWatch(for: id), "precondition: the watch expired and sync paths skip it")
+
+        // The lookup is still running when the rep opens the lead, then it lands.
+        await sync.refreshFromServer(record)
+        let again = try XCTUnwrap(sync.enrichmentWatch(for: id), "opening the lead watches it again")
+        await api.play(answers(record, id, [(writtenEmail, written, "2026-10-18T10:01:00Z")]))
+        await again.value
+        XCTAssertEqual(record.email, writtenEmail)
+    }
 }
 
 /// The store schema shipped before `enrichmentJSON` existed, copied from LeadRecord at that time.
