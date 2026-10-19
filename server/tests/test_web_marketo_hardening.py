@@ -465,13 +465,14 @@ async def test_saved_and_check_passed_notices_can_both_show(browser, marketo_on,
         f"/admin/events/{event_id}/marketo",
         params={"saved": str(event.configuration_revision), "checked": checked},
     )
-    assert "Marketo settings saved." in page.text and "Check passed." in page.text
+    passed = '<p class="status" role="status">Check passed at'
+    assert "Marketo settings saved." in page.text and passed in page.text
     assert page.text.index("Marketo settings saved.") < page.text.index('id="check-title"')
-    assert page.text.index('id="check-title"') < page.text.index("Check passed.")
+    assert page.text.index('id="check-title"') < page.text.index(passed)
     page = await browser.get(
         f"/admin/events/{event_id}/marketo", params={"saved": "999", "checked": "2000-01-01"}
     )
-    assert "Marketo settings saved." not in page.text and "Check passed." not in page.text
+    assert "Marketo settings saved." not in page.text and passed not in page.text
 
 
 async def test_check_with_marketo_unavailable_redirects_to_the_off_message(

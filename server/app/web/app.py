@@ -2485,7 +2485,7 @@ async def _marketo_page(
     error: str | None = None,
     conflict: Event | None = None,
     notice: str | None = None,
-    check_notice: str | None = None,
+    just_checked: bool = False,
     check_error: str | None = None,
     retry_notice: str | None = None,
 ):
@@ -2537,7 +2537,7 @@ async def _marketo_page(
         # Armed only when the form holds refused entries, never by a refusal that kept none.
         dirty=(error is not None and values is not None) or conflict is not None,
         notice=notice,
-        check_notice=check_notice,
+        just_checked=just_checked,
         check_error=check_error,
         retry_notice=retry_notice,
         csrf_token=sessions.csrf_token(session_secret(request)),
@@ -2559,13 +2559,14 @@ async def event_marketo(
     # Saved and Check passed name the revision or check time they report, so a stale or forged
     # link shows nothing. The retried count and a refused Check's code are display-only and not
     # bound; a code maps to a fixed sentence, never to text from the URL.
-    notice = check_notice = check_error = retry_notice = None
+    notice = check_error = retry_notice = None
+    just_checked = False
     if params.get("saved") == str(event.configuration_revision):
         notice = "Marketo settings saved."
     if event.marketo_checked_at is not None and params.get("checked") == corrections.iso(
         event.marketo_checked_at
     ):
-        check_notice = "Check passed."
+        just_checked = True
     failed = params.get("check_failed", "")
     if failed in _CHECK_REFUSALS:
         check_error = _CHECK_REFUSALS[failed]
@@ -2586,7 +2587,7 @@ async def event_marketo(
         event,
         state=state,
         notice=notice,
-        check_notice=check_notice,
+        just_checked=just_checked,
         check_error=check_error,
         retry_notice=retry_notice,
     )

@@ -210,7 +210,7 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
     assert stub.calls == ["check"] and stub.closes == 1
     assert r.headers["location"].endswith("#check")  # lands on the Check card
     page = await browser.get(r.headers["location"])
-    assert "Check passed." in page.text
+    assert '<p class="status" role="status">Check passed at' in page.text
     assert "disabled" not in _enable_box(page)
 
     r = await _save(

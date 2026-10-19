@@ -6,9 +6,9 @@ import re
 from datetime import UTC, datetime
 
 from app.worker import sweep_marketo_eligibility
-from tests.test_marketo_sync import _lead, _sql
+from tests.test_marketo_sync import PROGRAM, STATUS, _lead, _sql
 from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
-from tests.test_web_marketo import _signed_in
+from tests.test_web_marketo import _post, _revision, _signed_in
 from tests.test_web_marketo import marketo_on as marketo_on  # noqa: PLC0414 — reused fixture
 from tests.test_web_marketo import stub as stub  # noqa: PLC0414 — reused fixture
 
@@ -155,3 +155,52 @@ async def test_portal_times_use_the_human_format_with_the_zone_once_per_table(
     assert re.search(r">May 4(, 2026)?, 10:00 AM<", leads)  # captured 17:00 UTC
     assert "<dt>Last attempt</dt><dd>May 4, 2026, 10:30 AM Los Angeles time (PDT)</dd>" in lead
     assert "<dt>State since</dt><dd>May 4, 2026, 10:30 AM Los Angeles time (PDT)</dd>" in lead
+
+
+# --- 6. help that fits the state -------------------------------------------------------- #
+
+SAVE_FIRST = "Save the program id and the member status above first."
+RETRY_NOTE = "Retry sends a failed lead again."
+
+
+async def test_check_and_retry_help_show_only_when_they_apply(browser, marketo_on, stub):
+    """After a passed Check the page still said to save first, said "Check passed." and then
+    "Check passed at …", and explained Retry with no failed lead and no Retry button."""
+    owner, event_id = await _signed_in(browser, marketo_on, enabled=False)
+    path = f"/admin/events/{event_id}/marketo"
+    unchecked = (await browser.get(path)).text
+    assert SAVE_FIRST in unchecked and "Not checked yet." in unchecked
+
+    await _sql(
+        "UPDATE event SET marketo_program_id = :p, marketo_member_status = :s WHERE id = :id",
+        p=PROGRAM, s=STATUS, id=event_id,
+    )
+    form = await browser.get(path)
+    checked = await _post(browser, f"{path}/check", form, expected_revision=_revision(form))
+    assert checked.status_code == 303, checked.text
+    page = (await browser.get(checked.headers["location"])).text
+    assert SAVE_FIRST not in page
+    statuses = re.findall(r'<p class="status" role="status">(.*?)</p>', page, re.S)
+    assert len(statuses) == 1 and statuses[0].startswith("Check passed at "), statuses
+    assert page.count("Check passed") == 1
+    assert RETRY_NOTE not in page  # no lead has failed, so there is no Retry button
+
+    await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
+    lead_id = await _lead(event_id, owner, email="retry@example.com")
+    await sweep_marketo_eligibility({})
+    await _sql("UPDATE marketo_sync SET state = 'failed' WHERE lead_id = :id", id=lead_id)
+    page = (await browser.get(path)).text
+    assert RETRY_NOTE in page and "Retry all failed (1)" in page
+
+
+async def test_the_preview_title_fits_a_lead_already_in_marketo(browser, marketo_on, stub):
+    owner, event_id = await _signed_in(browser, marketo_on)
+    lead_id = await _lead(event_id, owner, email="synced.preview@example.com")
+    await sweep_marketo_eligibility({})
+    await _sql(
+        "UPDATE marketo_sync SET state = 'synced', phase = 'complete' WHERE lead_id = :id",
+        id=lead_id,
+    )
+    page = (await browser.get(f"/admin/events/{event_id}/marketo/leads/{lead_id}")).text
+    assert "What scanme sends to Marketo for this lead" in page
+    assert "What a push would send" not in page

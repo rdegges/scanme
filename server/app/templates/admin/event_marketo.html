@@ -57,12 +57,11 @@
 
 <section class="card" id="check" aria-labelledby="check-title">
   <h2 id="check-title" class="card-title">Check</h2>
-  {% if check_notice %}<p class="status" role="status">{{ check_notice }}</p>{% endif %}
   {% if check_error %}<p class="error" role="alert">{{ check_error }}</p>{% endif %}
-  {% if check_current %}<p>Check passed at {{ checked_local }} for this connection, program, and status.</p>
+  {% if check_current %}<p{% if just_checked %} class="status" role="status"{% endif %}>Check passed at {{ checked_local }} for this connection, program, and status.</p>
   {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }}, does not match the current Marketo connection. Run Check again before the push can continue.</p>
   {% else %}<p>Not checked yet.</p>{% endif %}
-  <p class="field-help">Save the program id and the member status above first. Check asks Marketo whether scanme can reach this program and its member status. A pass means they worked at that time. It does not test every field: Marketo can still refuse a lead if one of its fields has a name Marketo does not know.</p>
+  <p class="field-help">{% if not check_current %}Save the program id and the member status above first. {% endif %}Check asks Marketo whether scanme can reach this program and its member status. A pass means they worked at that time. It does not test every field: Marketo can still refuse a lead if one of its fields has a name Marketo does not know.</p>
   <form action="/admin/events/{{ event.id }}/marketo/check" method="post" class="actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
@@ -133,7 +132,7 @@
   </table>
   </div>
   {% if total > rows | length %}<p class="field-help">Showing {{ rows | length }} of {{ total }} leads, the ones that need attention first. Choose a state to narrow the list.</p>{% endif %}
-  <p class="field-help">Retry sends a failed lead again. If Marketo already has the person but not the program status, Retry only sets the status.</p>
+  {% if counts.states.get("failed") %}<p class="field-help">Retry sends a failed lead again. If Marketo already has the person but not the program status, Retry only sets the status.</p>{% endif %}
   {% elif counts.total %}<p class="field-help">No lead is in this state.</p>{% endif %}
 </section>
 <script src="/admin/static/forms.js" defer></script>

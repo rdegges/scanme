@@ -6,6 +6,8 @@ and 375 px, in both appearances, with the simulated-Marketo banner on every Mark
 No test reaches Marketo: the portal gets one `StubMarketoClient` whose faults the test scripts.
 """
 
+import re
+
 import pytest
 from playwright.async_api import expect
 from sqlalchemy import select
@@ -118,8 +120,10 @@ async def test_check_unlocks_the_push_and_retry_resets_attempts(
 
     # A passing Check unlocks the push; turning it on is a separate, explicit save.
     await page.get_by_role("button", name="Run Check").click()
-    await expect(page.get_by_role("status")).to_have_text("Check passed.")
-    await expect(page.get_by_text("Check passed at")).to_be_visible()
+    # One line says the Check passed, and when (AI-4124: no second "Check passed." line).
+    await expect(page.get_by_role("status")).to_have_text(
+        re.compile(r"^Check passed at .+ for this connection, program, and status\.$")
+    )
     await expect(page.get_by_label(ENABLE)).to_be_enabled()
     await page.get_by_label(ENABLE).check()
     await page.get_by_role("button", name="Save").click()

@@ -7,7 +7,7 @@
 <p class="intro">This shows the lead as it is right now. Empty fields are not sent. Neither are fields that have no matching Marketo field set up.</p>
 {% include "_marketo_simulated.html" %}
 <section class="card" aria-labelledby="request-title">
-  <h2 id="request-title" class="card-title">What a push would send</h2>
+  <h2 id="request-title" class="card-title">What scanme sends to Marketo for this lead</h2>
   <p>{% if found.marketo_lead_id is not none %}This person is already in Marketo. A push updates their record.{% else %}A push adds this person to Marketo, or updates the person who already has this email.{% endif %} Whether the lead is sent at all depends on its state.</p>
   <dl class="meta-grid">
     <div><dt>Program status</dt><dd>{% if event.marketo_program_id and event.marketo_member_status %}{{ event.marketo_member_status }}, in program {{ event.marketo_program_id }}{% else %}Not set{% endif %}</dd></div>
