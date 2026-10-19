@@ -256,6 +256,50 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         XCTAssertNil(lead.lastError)
     }
 
+    /// The lead screen's text fields, as `LeadDetailView` hands them to its draft.
+    private static func screenText(_ r: LeadRecord) -> [LeadField: String?] {
+        [.firstName: r.firstName, .lastName: r.lastName, .company: r.company, .jobTitle: r.jobTitle,
+         .email: r.email, .phoneRaw: r.phoneRaw, .country: r.country, .notes: r.notes]
+    }
+
+    /// The guarantee the enrichment sync relies on, through the lead screen's Save path: the rep
+    /// opens the lead, the server's lookup writes an email and a pull brings it in while the
+    /// screen is open, and the rep never touches the email. An unchanged Save sends no PATCH; a
+    /// Save that changes only the notes sends exactly `notes`, with no `email` key.
+    func testServerWrittenEmailIsNeverSentBackByTheLeadScreensSave() async throws {
+        let api = ControlAPI(base: FakeAPI(teammate: .present, enrichment: .written, enrichmentDelay: .milliseconds(300)))
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "Lookup")
+        let grace = try await pulledTeammateLead(api, sync, eventID: eventID)
+        XCTAssertNil(grace.email, "precondition: the lookup has not landed")
+        var draft = LeadTextDraft(record: Self.screenText(grace))  // the screen opens now
+
+        try await Task.sleep(for: .milliseconds(400))
+        await sync.pullLeads(eventID: eventID)  // the server's write arrives by a pull
+        XCTAssertEqual(grace.enrichment?.written, true)
+        let written = try XCTUnwrap(grace.email)
+        draft.absorb(record: Self.screenText(grace))  // as the screen's onChange does
+        XCTAssertEqual(draft[.email], written, "the screen shows the server's email")
+
+        LeadDetailView.commit(text: draft.edits, hotFlag: nil, answers: [:], fields: [], to: grace)
+        XCTAssertFalse(grace.pendingEditSync, "an unchanged Save queues nothing")
+        await sync.syncEdit(grace)
+        var sent = await api.patches
+        XCTAssertTrue(sent.isEmpty, "and sends no PATCH: \(sent)")
+
+        draft[.notes] = "Asked for pricing"
+        LeadDetailView.commit(text: draft.edits, hotFlag: nil, answers: [:], fields: [], to: grace)
+        await sync.syncEdit(grace)
+        sent = await api.patches
+        XCTAssertEqual(sent.count, 1)
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(try XCTUnwrap(sent.first))) as? [String: Any])
+        XCTAssertEqual(Set(body.keys), ["notes"], "exactly the notes go out, no email key")
+        XCTAssertEqual(grace.email, written, "the server's email stays")
+        let server = try await api.base.lead(try XCTUnwrap(grace.serverLeadID))
+        XCTAssertEqual(server.email, written)
+        sync.wipeLocalData()  // stop the lookup watcher before the store goes
+    }
+
     // MARK: Item 2 — opening a lead applies the server's corrections
 
     /// A teammate replaced the company and email, wrote a note, flagged it hot, and answered a
