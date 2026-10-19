@@ -63,7 +63,7 @@ from app.core.leads import (
 from app.core.qualifiers import missing_required
 from app.core.security import now
 from app.database import SessionLocal
-from app.models import EnrichmentJob, Event, Lead
+from app.models import ENRICHMENT_DECISIONS, EnrichmentJob, Event, Lead
 from app.schemas import LeadEnrichmentOut
 
 logger = logging.getLogger(__name__)
@@ -77,6 +77,8 @@ STALE_CLAIM_SECONDS = 600
 # UTC day takes effect within minutes without polling every cron tick.
 CAP_RETRY = timedelta(minutes=10)
 OPEN_STATES = ("queued", "running")
+# RFC 5321's limit on an address in a mail path; a longer one is no mailbox, whatever its shape.
+MAX_EMAIL_LENGTH = 254
 
 
 def _uuid_array(ids):
@@ -403,8 +405,17 @@ async def apply_result(
                 return "queued"
             job.state, job.finished_at = "failed", stamp
             return "failed"
-        # Invalid addresses never become candidates; drop any defensively before storing.
-        candidates = [c for c in result.candidates if valid_email(c.email)][:MAX_CANDIDATES]
+        if result.decision not in ENRICHMENT_DECISIONS:
+            # A decision the job row cannot store would fail every write-back and hold the slot
+            # until the claim went stale; a retry gets the same answer, so it ends here.
+            job.state, job.reason, job.error = "failed", REASON_ERROR, "unknown_decision"
+            job.finished_at = stamp
+            return "failed"
+        # Invalid or overlong addresses never become candidates; drop any before storing.
+        candidates = [
+            c for c in result.candidates
+            if valid_email(c.email) and len(c.email) <= MAX_EMAIL_LENGTH
+        ][:MAX_CANDIDATES]
         best = candidates[0] if candidates else None
         job.error, job.finished_at = None, stamp
         job.decision = result.decision if best else "none"

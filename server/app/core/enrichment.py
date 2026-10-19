@@ -1,10 +1,11 @@
 """Server-side email enrichment for leads captured without an email (lead pipeline spec ENR-1).
 
 The `EnrichmentProvider` is swappable like the extraction provider: tests and local
-development run the deterministic stub, a self-hosted deployment runs Sumble people search
-and Claude web research side by side (`waterfall`), or Sumble alone (`sumble`). A provider is
-pure: it takes an `EnrichmentQuery` and returns an `EnrichmentResult`; it never touches the
-database. The enrichment job owns persistence, the quota, and the write-back.
+development run the deterministic stub; real lookups run Sumble people search and Claude web
+research side by side (`waterfall`), or Sumble alone (`sumble`), in local, non-production
+deployments only (a process with ENVIRONMENT=production or staging, or RENDER set, refuses it).
+A provider is pure: it takes an `EnrichmentQuery` and returns an `EnrichmentResult`; it never
+touches the database. The enrichment job owns persistence, the quota, and the write-back.
 
 Only the query's fields leave the deployment: the badge name and company always, and the
 optional badge details (job title, city, state, country, LinkedIn URL) as hints for Claude's
@@ -56,8 +57,9 @@ REASON_ERROR = "provider_error"
 @dataclass(frozen=True)
 class EnrichmentQuery:
     """Everything a provider may send out of the deployment. The name and company are
-    required. The optional details are disambiguation hints only: they help pick the right
-    person and never raise confidence or change the decision by themselves."""
+    required. The optional details are disambiguation hints only: the gate and decision code
+    never read them; they only shape Claude's research prompt, so they can change Claude's
+    answer and its confidence."""
 
     first_name: str
     last_name: str
@@ -177,8 +179,9 @@ def _local(query: EnrichmentQuery) -> str:
 
 class StubEnrichmentProvider:
     """Deterministic provider for tests, local development, and the demo; it sends nothing.
-    The outcome is scripted by a word in the company name, and every address is on
-    `<company>.example`, so a stub email can never reach a real mailbox:
+    The outcome is scripted by a word in the company name. Every address except the
+    "personal" script's is on `<company>.example`; the "personal" script's gmail address is a
+    consumer-mail candidate and is never written:
 
         (anything else) agreed, both providers, 0.93 -> writable
         "review"        single, Claude only, unconfirmed domain, 0.86 -> review
@@ -250,7 +253,7 @@ class StubEnrichmentProvider:
             return result(
                 "single",
                 REASON_SUMBLE_ONLY,
-                Candidate(email, SUMBLE_ONLY_CONFIDENCE, ("sumble",), "vendor", "known_domain"),
+                Candidate(email, SUMBLE_ONLY_CONFIDENCE, ("sumble",), "vendor", "unconfirmed"),
             )
         if "review" in company:
             return result(
@@ -266,9 +269,10 @@ class StubEnrichmentProvider:
 
 
 def get_enrichment_provider() -> EnrichmentProvider | None:
-    """Resolve the configured provider. Returns None when enrichment is disabled or a real
-    provider lacks its keys (`waterfall` needs SUMBLE_API_KEY and ANTHROPIC_API_KEY, `sumble`
-    needs SUMBLE_API_KEY); the job then skips the lead instead of failing it."""
+    """Resolve the configured provider. Returns None when enrichment is disabled. A real
+    provider without its keys (`waterfall` needs SUMBLE_API_KEY and ANTHROPIC_API_KEY, `sumble`
+    needs SUMBLE_API_KEY) refuses boot in the API and the worker (`integration_violations`);
+    should a process skip that check, this still returns None and the job skips the lead."""
     choice = settings.enrichment_provider
     if choice == "disabled":
         return None

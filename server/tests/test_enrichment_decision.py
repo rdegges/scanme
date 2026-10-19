@@ -3,6 +3,7 @@ rule, both real providers end to end over fakes, the stub, provider selection, a
 boot guard. No test reaches Sumble or Anthropic (see enrichment_fakes)."""
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -367,7 +368,11 @@ HINTED = EnrichmentQuery(
     [("ann.lee@acme.com", "ann.lee@acme.com", 0.86), (None, "ann.lee@acme.com", 0.99),
      ("ann.lee@acme.com", "alee@acme.com", 0.93), (None, "", 0.0)],
 )  # fmt: skip
-def test_hints_never_change_the_decision(sumble_email, claude_email, confidence):
+def test_gate_and_decision_never_read_hints(sumble_email, claude_email, confidence):
+    """The fake Claude ignores the prompt and returns the same answer with or without hints, so
+    this proves only that the gate and decision code path ignores the hints. Real Claude reads
+    them, and its answer and confidence can change."""
+
     def run(query):
         s = SumbleFake(
             search=hits("Ann Lee", "Acme") if sumble_email else hits("Bob Smith", "Acme"),
@@ -493,9 +498,21 @@ def test_stub_outcomes(company, decision, reason, writable):
     assert (r.decision, r.reason, is_writable(r)) == (decision, reason, writable)
     assert r.provider_version == "stub-1" and len(r.candidates) <= 3
     for c in r.candidates:
-        assert c.email.endswith(".example") or c.gate == "consumer_mail"
+        if company == "Personal Inc":
+            assert c.email.endswith("@gmail.com") and c.gate == "consumer_mail"
+        else:
+            assert c.email.endswith(".example")
     assert r.not_found == (decision == "none" and r.error is None)
     assert r.retryable == (company == "Flaky Corp")
+
+
+def test_stub_sumble_script_matches_the_sumble_only_provider():
+    stub = StubEnrichmentProvider().enrich(EnrichmentQuery("Ann", "Lee", "Sumble Labs"))
+    fake = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    real = sumble_only(fake).enrich(ANN)
+    shape = lambda r: [(c.confidence, c.providers, c.method, c.gate) for c in r.candidates]  # noqa: E731
+    assert shape(stub) == shape(real) == [(0.80, ("sumble",), "vendor", "unconfirmed")]
+    assert (stub.decision, stub.reason) == (real.decision, real.reason)
 
 
 # --- Provider selection at every setting value, and A -> B -> A -----------------------------
@@ -560,8 +577,49 @@ def test_hosted_refuses_every_enrichment_provider(provider, monkeypatch):
 def test_local_allows_every_enrichment_provider(provider, monkeypatch):
     monkeypatch.delenv("RENDER", raising=False)
     # A set provider also needs a daily cap (spec ENR-2); that check is not this one.
-    s = Settings(environment="development", enrichment_provider=provider, enrichment_daily_cap=10)
+    s = Settings(
+        environment="development", enrichment_provider=provider, sumble_api_key="k",
+        anthropic_api_key="a", enrichment_daily_cap=10,
+    )  # fmt: skip
     assert not [p for p in integration_violations(s) if "ENRICHMENT" in p]
+
+
+@pytest.mark.parametrize(
+    ("provider", "keys", "message"),
+    [
+        ("waterfall", {}, "ENRICHMENT_PROVIDER=waterfall needs SUMBLE_API_KEY, ANTHROPIC_API_KEY"),
+        ("waterfall", {"sumble_api_key": "k"},
+         "ENRICHMENT_PROVIDER=waterfall needs ANTHROPIC_API_KEY"),
+        ("waterfall", {"anthropic_api_key": "a", "sumble_api_key": "  "},
+         "ENRICHMENT_PROVIDER=waterfall needs SUMBLE_API_KEY"),
+        ("sumble", {}, "ENRICHMENT_PROVIDER=sumble needs SUMBLE_API_KEY"),
+        ("sumble", {"anthropic_api_key": "a"}, "ENRICHMENT_PROVIDER=sumble needs SUMBLE_API_KEY"),
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("environment", ["development", "test", "production"])
+def test_real_provider_without_its_keys_refuses_boot(provider, keys, message, environment,
+                                                     monkeypatch):  # fmt: skip
+    from app.core.guardrails import check_production_runtime
+
+    monkeypatch.delenv("RENDER", raising=False)
+    s = Settings(environment=environment, enrichment_provider=provider, **keys)
+    assert message in integration_violations(s)
+    with pytest.raises(RuntimeError, match=re.escape(message)):
+        check_worker_runtime(s)
+    with pytest.raises(RuntimeError, match=re.escape(message)):
+        check_production_runtime(s)
+
+
+@pytest.mark.parametrize(
+    ("provider", "keys"),
+    [("waterfall", {"sumble_api_key": "k", "anthropic_api_key": "a"}),
+     ("sumble", {"sumble_api_key": "k"}), ("stub", {}), ("disabled", {})],
+)  # fmt: skip
+def test_provider_with_its_keys_passes_the_key_check(provider, keys, monkeypatch):
+    monkeypatch.delenv("RENDER", raising=False)
+    s = Settings(environment="development", enrichment_provider=provider, **keys)
+    assert not [p for p in integration_violations(s) if "needs" in p]
+    check_worker_runtime(s)
 
 
 def test_hosted_allows_disabled(monkeypatch):
@@ -583,3 +641,151 @@ def test_live_check_exits_nonzero_without_both_keys(present):
     )
     assert done.returncode == 1 and "missing:" in done.stderr
     assert "PASS" not in done.stdout
+
+
+# --- Agreement floor, failure combinations, and reuse ----------------------------------------
+
+
+def test_agreement_floor_ignores_how_unsure_claude_was():
+    # Regression pin of the U4 rule as written: two answers that cite independent sites reach
+    # 0.90 whatever Claude's own confidence, so a 0.30 guess that matches Sumble is written.
+    r = decide(
+        [sumble("ann.lee@acme.com"), claude("ann.lee@acme.com", 0.30, ["https://linkedin.com/x"])],
+        V,
+    )
+    assert r.decision == "agreed" and r.confidence == AGREE_CONFIDENCE and is_writable(r)
+    # Without a second site the pair keeps its own best confidence and is not written.
+    r = decide([sumble("ann.lee@acme.com"), claude("ann.lee@acme.com", 0.30, [])], V)
+    assert r.confidence == 0.80 and r.reason == "low_confidence" and not is_writable(r)
+
+
+def test_consumer_reveal_against_a_work_address_is_a_conflict_that_never_writes():
+    r = decide([sumble("ann.lee@gmail.com"), claude("ann.lee@acme.com", 0.95)], V)
+    assert r.decision == "conflict" and not is_writable(r)
+    assert [(c.email, c.gate) for c in r.candidates] == [
+        ("ann.lee@acme.com", "unconfirmed"),  # gmail vouches for nothing
+        ("ann.lee@gmail.com", "consumer_mail"),
+    ]
+
+
+def test_candidates_are_capped_and_ranked_by_strength():
+    answers = [Answer(f"p{i}", f"a{i}@acme.com", c, "found", "", ["https://x.test"])
+               for i, c in enumerate((0.5, 0.9, 0.7, 0.6))]  # fmt: skip
+    r = decide(answers, V)
+    assert [c.email for c in r.candidates] == ["a1@acme.com", "a2@acme.com", "a3@acme.com"]
+    assert r.decision == "conflict" and not is_writable(r)
+
+
+def test_waterfall_both_legs_fail_forbidden_wins_and_nothing_retries():
+    request = httpx.Request("POST", "https://api.anthropic.test/v1/messages")
+    s = SumbleFake(steps=[(403, {})])
+    c = FakeAnthropic(anthropic.APIConnectionError(request=request))
+    r = waterfall(s, c).enrich(ANN)
+    assert r.error == "sumble_forbidden+claude_unavailable"
+    assert r.reason == "provider_forbidden" and not r.retryable and r.candidates == []
+
+
+def test_waterfall_a_lone_survivor_is_never_kept_when_the_other_leg_fails():
+    s = SumbleFake(steps=[(503, {})] * 6)
+    c = FakeAnthropic(*claude_replies("ann.lee@acme.com", 0.99, "found"))
+    r = waterfall(s, c).enrich(ANN)
+    assert r.error == "sumble_unavailable" and r.retryable and r.reason == "provider_error"
+    assert r.candidates == [] and r.email is None and not is_writable(r)
+
+
+def test_waterfall_provider_is_reusable_and_deterministic():
+    s = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    c = FakeAnthropic(*claude_replies("ann.lee@acme.com", 0.86), *claude_replies(
+        "ann.lee@acme.com", 0.86))  # fmt: skip
+    provider = waterfall(s, c)
+    first, second = provider.enrich(ANN), provider.enrich(ANN)
+    assert first == second and is_writable(first)
+    assert s.reveals == 2 and len(c.calls) == 4
+
+
+@pytest.mark.parametrize("provider", ["stub", "waterfall", "sumble"])
+def test_hosted_api_boot_refuses_every_enrichment_provider(provider, monkeypatch):
+    from app.core.guardrails import check_production_runtime
+
+    monkeypatch.delenv("RENDER", raising=False)
+    with pytest.raises(RuntimeError, match=f"ENRICHMENT_PROVIDER={provider}"):
+        check_production_runtime(Settings(environment="production", enrichment_provider=provider))
+    # Locally the API boots with any provider that has its keys.
+    check_production_runtime(
+        Settings(
+            environment="development", enrichment_provider=provider, sumble_api_key="k",
+            anthropic_api_key="a",
+        )
+    )  # fmt: skip
+
+
+def test_waterfall_unexpected_leg_failure_fails_closed():
+    class BrokenClaude:
+        model_id = "fake"
+
+        def research(self, query, *, deadline):
+            raise KeyError("PRIVATE payload detail")
+
+    s = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    provider = waterfall(s, FakeAnthropic())
+    provider.claude = BrokenClaude()  # type: ignore[assignment]
+    r = provider.enrich(ANN)
+    assert r.error == "provider_error" and not r.retryable and r.candidates == []
+    assert "PRIVATE" not in repr(r)
+
+
+def test_unknown_provider_value_that_skipped_validation_raises(configure):
+    configure(enrichment_provider="zoominfo", sumble_api_key="k")
+    with pytest.raises(ValueError, match="zoominfo"):
+        get_enrichment_provider()
+
+
+@pytest.mark.parametrize(
+    ("value", "want"),
+    [("no-at-sign", "no-at-sign"), ("A@B.com", "a@b.com"), ("a+b+c@x.io", "a@x.io")],
+)
+def test_mailbox_edges(value, want):
+    assert mailbox(value) == want
+
+
+def test_unparseable_source_urls_cite_nothing():
+    assert independent([["https://[bad"], ["http://[::1"]]) == 0
+
+
+def _live_module():
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[1] / "eval" / "enrichment_live.py"
+    spec = importlib.util.spec_from_file_location("enrichment_live_under_test", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+@pytest.mark.parametrize("empty_leg", ["sumble", "claude"])
+def test_live_check_fails_when_a_leg_finds_no_address(empty_leg, monkeypatch, capsys):
+    live = _live_module()
+    monkeypatch.setenv("SUMBLE_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
+    # The researcher below gets a fake client; this stops the real one from being built.
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kwargs: object())
+    if empty_leg == "sumble":
+        sumble_fake = SumbleFake(search=hits("Bob Smith", "Snyk"))
+        claude_fake = FakeAnthropic(*claude_replies("randall@snyk.io", 0.9))
+    else:
+        sumble_fake = SumbleFake(
+            search=hits("Randall Degges", "Snyk"), reveal=revealed("r@snyk.io")
+        )
+        claude_fake = FakeAnthropic(message(stop_reason="refusal"))
+    monkeypatch.setattr(
+        live,
+        "SumbleClient",
+        lambda key, url: SumbleClient(key, url, transport=sumble_fake.transport()),
+    )
+    monkeypatch.setattr(
+        live, "ClaudeResearcher", lambda model, client: ClaudeResearcher(model, client=claude_fake)
+    )
+    assert live.main() == 1
+    out = capsys.readouterr().out
+    assert f"{empty_leg}: FAILED no address for the owner's badge" in out
+    assert "PASS" not in out

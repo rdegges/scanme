@@ -50,6 +50,7 @@ CONSENT_MODES = ("event_default", "attendee_opt_in")
 DEDUP_STATES = ("primary", "duplicate")
 MARKETO_SYNC_STATES = ("held", "queued", "running", "synced", "failed", "dry_run")
 ENRICHMENT_STATES = ("queued", "running", "done", "no_change", "not_found", "failed", "skipped")
+ENRICHMENT_DECISIONS = ("agreed", "single", "conflict", "none")
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",

@@ -87,6 +87,19 @@ def live_marketo_problems(s: Settings) -> list[str]:
     return []
 
 
+def enrichment_key_problems(s: Settings) -> list[str]:
+    """What a real enrichment provider needs, in every environment: `waterfall` both keys,
+    `sumble` the Sumble key. A pass proves only that the keys are set, not that they work."""
+    needs = {
+        "waterfall": ("sumble_api_key", "anthropic_api_key"),
+        "sumble": ("sumble_api_key",),
+    }.get(s.enrichment_provider, ())
+    missing = [name.upper() for name in needs if not getattr(s, name).strip()]
+    if missing:
+        return [f"ENRICHMENT_PROVIDER={s.enrichment_provider} needs " + ", ".join(missing)]
+    return []
+
+
 def integration_violations(s: Settings) -> list[str]:
     """Checks for integrations the API and the worker share (spec MKT-1)."""
     problems: list[str] = []
@@ -94,12 +107,13 @@ def integration_violations(s: Settings) -> list[str]:
         problems += live_marketo_problems(s)
     elif s.marketo_provider == "stub" and is_hosted(s):
         problems.append("MARKETO_PROVIDER=stub is for tests and local development; use disabled")
+    problems += enrichment_key_problems(s)
     # Enrichment sends attendee names to Sumble and Anthropic; hosted use waits on the data
     # processing review (spec ENR-1 U4), so every hosted process refuses it.
     if s.enrichment_provider != "disabled" and is_hosted(s):
         problems.append(
-            f"ENRICHMENT_PROVIDER={s.enrichment_provider} is for local and self-hosted "
-            "deployments only; use disabled"
+            f"ENRICHMENT_PROVIDER={s.enrichment_provider} is refused in hosted and production "
+            "deployments until the data processing review (spec ENR-1 U4) closes; use disabled"
         )
     # The cap is the one bound on how many lookups a day can start (spec ENR-2): the API queues
     # jobs and the worker runs them, so both refuse to start without one.

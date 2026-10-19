@@ -14,6 +14,9 @@ from app.database import SessionLocal, engine
 from app.models import EnrichmentJob
 from tests.helpers import auth, create_event, otp_login
 from tests.test_extraction import _ingest_photo, _patch_storage, _run_worker, _use_stub
+from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
+from tests.test_web_auth import web_login
+from tests.test_web_events import _post
 
 
 @pytest.fixture
@@ -97,6 +100,24 @@ async def test_duplicating_an_event_copies_its_auto_enrich_switch(client):
     )
     assert r.status_code == 201, r.text
     assert r.json()["auto_enrich"] is True
+
+
+async def test_a_portal_duplicate_starts_with_auto_enrich_off(browser, client):
+    """The portal's duplicate form has no auto-enrich switch yet, so its copy never inherits
+    paid lookups; the API duplicate still copies the switch (above)."""
+    token, event_id = await _setup(client)  # auto_enrich on, revision 2
+    await web_login(browser, "owner@example.com")
+    form = await browser.get(f"/admin/events/{event_id}/duplicate")
+    assert form.status_code == 200, form.text
+    r = await _post(
+        browser, f"/admin/events/{event_id}/duplicate", form, expected_revision="2",
+        name="Portal copy", starts_at="2027-05-03", ends_at="", timezone="UTC",
+        location="", description="", campaign_name="",
+    )
+    assert r.status_code == 303, r.text
+    new_id = r.headers["location"].split("/admin/events/")[1].split("?")[0]
+    copy = (await client.get(f"/v1/events/{new_id}", headers=auth(token))).json()
+    assert (copy["name"], copy["auto_enrich"]) == ("Portal copy", False)
 
 
 # --- the triggers -------------------------------------------------------------------------- #
