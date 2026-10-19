@@ -1483,6 +1483,7 @@ async def _lead_page(
         if f.deleted_at is not None and f.id in stored
     ]
     names = await lead_views.user_names(db, [lead.captured_by, lead.updated_by])
+    photo = await _photo_state(lead)
     pipeline = (await marketo_sync.lead_pipelines(db, [lead.id])).get(lead.id)
     current_values = {name: getattr(lead, name) or "" for name in _LEAD_FIELDS}
     current_values["hot_flag"] = lead.hot_flag
@@ -1522,6 +1523,7 @@ async def _lead_page(
         differs=differs,
         error=error,
         saved=saved,
+        photo=photo,
         dirty=error is not None or conflict is not None,
         as_text=corrections.as_text,
         csrf_token=sessions.csrf_token(session_secret(request)),
@@ -1697,12 +1699,45 @@ async def lead_delete(
     return RedirectResponse(f"/admin/events/{event.id}/leads?deleted=1", status_code=303)
 
 
+# Inline display only for types every browser renders; anything else is still downloadable.
+_PHOTO_INLINE = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+
+
+def _photo_extension(data: bytes) -> str | None:
+    """The photo's file extension, read from its bytes: the phone's declared content type is
+    not verified, and inline display must only ever serve a real image."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heim"):
+        return "heic"
+    return None
+
+
+async def _photo_state(lead: Lead) -> str | None:
+    """Whether the lead's original is still in storage: "stored", "missing", or "unavailable"
+    (storage did not answer in time). One HEAD, bounded so a slow store cannot hold the page."""
+    if not lead.image_object_key:
+        return None
+    try:
+        size = await asyncio.wait_for(
+            asyncio.to_thread(storage.object_size, lead.image_object_key), timeout=5
+        )
+    except Exception:  # noqa: BLE001 — never expose credentials or storage details
+        return "unavailable"
+    return "missing" if size is None else "stored"
+
+
 @web.get("/leads/{lead_id}/photo")
 async def lead_photo(
     lead_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
 ):
-    """Download the original photo through the same bounded reader the API uses. Distinct
-    messages for a missing original, an oversized object, and a storage failure (spec LEAD-1)."""
+    """Download the original photo through the same bounded reader the API uses, or with
+    `?inline=1` show it on the lead page. Distinct messages for a missing original, an
+    oversized object, and a storage failure (spec LEAD-1)."""
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
     await _manager(request, db)
@@ -1722,14 +1757,26 @@ async def lead_photo(
         return error_page(request, 503, "Photo storage did not respond. Try again in a moment.")
     except Exception:  # noqa: BLE001 — never expose credentials or storage details
         return error_page(request, 503, "Photo storage did not respond. Try again in a moment.")
+    sniffed = _photo_extension(data)
+    # An unrecognised format keeps the extension its upload key was minted with (alphanumeric).
+    _, dot, minted = lead.image_object_key.rsplit("/", 1)[-1].rpartition(".")
+    if not (dot and minted.isascii() and minted.isalnum()):
+        minted = ""
+    ext = sniffed or minted.lower() or None
+    filename = f"lead-{lead.id}.{ext}" if ext else f"lead-{lead.id}"
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if request.query_params.get("inline") == "1":
+        if sniffed not in _PHOTO_INLINE:
+            return error_page(request, 415, "This photo cannot be shown here. Download it instead.")
+        return Response(
+            data,
+            media_type=_PHOTO_INLINE[sniffed],
+            headers={**headers, "Content-Disposition": f'inline; filename="{filename}"'},
+        )
     return Response(
         data,
         media_type="application/octet-stream",
-        headers={
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": f'attachment; filename="lead-{lead.id}"',
-        },
+        headers={**headers, "Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

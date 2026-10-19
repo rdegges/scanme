@@ -520,6 +520,78 @@ async def test_photo_download_messages_are_distinct(browser, client, monkeypatch
     assert r.headers["content-disposition"].startswith("attachment;")
 
 
+async def _with_photo(browser, client, key="x/y.jpg"):
+    o, ev = await _setup(browser, client)
+    lead = await _ingest(client, o, ev, email="ada@example.com")
+    async with SessionLocal() as db:
+        await db.execute(
+            update(Lead).where(Lead.id == uuid.UUID(lead["id"])).values(image_object_key=key)
+        )
+        await db.commit()
+    return lead["id"]
+
+
+async def test_the_photo_is_offered_only_while_storage_still_has_it(
+    browser, client, monkeypatch
+):
+    """AI-4124: the detail page offered "Download original photo" for an original that storage
+    no longer held, and the download then 404ed. The page asks storage first, shows the photo
+    inline when it is there, and says plainly when it is gone or storage is down."""
+    from app.core import storage
+
+    lead_id = await _with_photo(browser, client)
+    monkeypatch.setattr(storage, "object_size", lambda key: None)
+    page = await browser.get(f"/admin/leads/{lead_id}")
+    assert page.status_code == 200
+    assert "Download original photo" not in page.text
+    assert "Photo no longer in storage." in page.text
+    assert "photo?inline=1" not in page.text
+
+    monkeypatch.setattr(storage, "object_size", lambda key: 2048)
+    page = await browser.get(f"/admin/leads/{lead_id}")
+    assert "Download original photo" in page.text
+    assert f'<img class="badge-photo" src="/admin/leads/{lead_id}/photo?inline=1" alt="' in page.text
+
+    def down(key):
+        raise RuntimeError("storage credentials in a message")
+
+    monkeypatch.setattr(storage, "object_size", down)
+    page = await browser.get(f"/admin/leads/{lead_id}")
+    assert page.status_code == 200
+    assert "Photo storage did not respond." in page.text
+    assert "Download original photo" not in page.text and "credentials" not in page.text
+
+
+async def test_the_photo_is_named_and_shown_by_its_real_type(browser, client, monkeypatch):
+    from app.core import storage
+
+    lead_id = await _with_photo(browser, client)
+    jpeg, png = b"\xff\xd8\xff\xe0rest", b"\x89PNG\r\n\x1a\nrest"
+    monkeypatch.setattr(storage, "get_object", lambda key, **kw: png)
+    r = await browser.get(f"/admin/leads/{lead_id}/photo")
+    assert r.headers["content-disposition"] == f'attachment; filename="lead-{lead_id}.png"'
+    assert r.headers["content-type"].startswith("application/octet-stream")
+    r = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    assert r.status_code == 200 and r.content == png
+    assert r.headers["content-type"] == "image/png"
+    assert r.headers["content-disposition"] == f'inline; filename="lead-{lead_id}.png"'
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert "no-store" in r.headers["cache-control"]
+
+    monkeypatch.setattr(storage, "get_object", lambda key, **kw: jpeg)
+    r = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    assert r.headers["content-type"] == "image/jpeg"
+    assert r.headers["content-disposition"].endswith(f'lead-{lead_id}.jpg"')
+
+    # Bytes that are not a known image are never served inline; the download keeps the
+    # extension the upload key was minted with.
+    monkeypatch.setattr(storage, "get_object", lambda key, **kw: b"<html>not a photo")
+    r = await browser.get(f"/admin/leads/{lead_id}/photo?inline=1")
+    assert r.status_code == 415 and "not a photo" not in r.text
+    r = await browser.get(f"/admin/leads/{lead_id}/photo")
+    assert r.headers["content-disposition"] == f'attachment; filename="lead-{lead_id}.jpg"'
+
+
 async def test_export_page_counts_and_files_match_the_api(browser, client):
     o, ev = await _setup(browser, client)
     await _ingest(
