@@ -15,6 +15,7 @@ struct EventDetailView: View {
     @Environment(EventsModel.self) private var eventsModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Query private var leads: [LeadRecord]
     @State private var model = Model()
     @State private var showingEdit = false
@@ -45,12 +46,18 @@ struct EventDetailView: View {
         .background(Theme.Palette.background)
         .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "Event" : event.name)
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
-        .task {
-            // The strip reads the local store, so its pull need not wait for the event fetch.
-            async let loaded: Void = model.load(eventID: event.id, api: env.api)
-            await sync.pullLeads(eventID: event.id)
-            await loaded
+        .task { await model.load(eventID: event.id, api: env.api) }
+        // The strip reads the local store; this keeps it the team's. Read the event's leads on
+        // appear, then every few seconds while the screen is visible and the app is in front, and
+        // after a local sync. SwiftUI cancels the loop when the screen goes or the app leaves.
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await sync.pullLeads(eventID: event.id)
+                do { try await Task.sleep(for: SyncService.teamRefreshInterval) } catch { return }
+            }
         }
+        .onChange(of: sync.completedSyncs) { Task { await sync.pullLeads(eventID: event.id) } }
         .toolbar {
             if Role.isAdmin(env.session.role) {
                 ToolbarItem(placement: .topBarTrailing) {

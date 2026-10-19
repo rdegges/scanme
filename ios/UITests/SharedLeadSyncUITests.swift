@@ -195,6 +195,15 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Grace Hopper"].exists, "the refresh adds the row in place")
     }
 
+    /// The event home is where the booth spends its time: At a glance counts a teammate's new
+    /// capture without a pull. Opening the event is read 1 (Grace); Katherine joins from read 2.
+    func testEventScreenCountsATeammatesNewCaptureWithoutAPull() {
+        launch(teammate: "joinsAfter:1")
+        openEvent(eventName: "Live Event")
+        XCTAssertTrue(waitForCaptured(1), "read 1: the teammate's first lead")
+        XCTAssertTrue(waitForCaptured(2, timeout: 30), "the open event screen reads the team's leads again by itself")
+    }
+
     private func visibleNotesField() -> XCUIElement {
         // Form virtualizes rows outside the viewport. Find the actual input after scrolling;
         // do not assume a below-the-fold Notes field already exists in the accessibility tree.
