@@ -1,12 +1,14 @@
 import os
 from functools import lru_cache
 
+import httpx
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EMAIL_PROVIDERS = frozenset({"console", "smtp", "memory", "disabled"})
 ENVIRONMENTS = frozenset({"development", "test", "staging", "production"})
 MARKETO_PROVIDERS = frozenset({"disabled", "stub", "live"})
+ENRICHMENT_PROVIDERS = frozenset({"disabled", "stub", "waterfall", "sumble"})
 
 
 class Settings(BaseSettings):
@@ -130,6 +132,16 @@ class Settings(BaseSettings):
     # Bounds three 30-second calls plus slack (MKT-3 creation lease).
     marketo_lease_seconds: int = 120
 
+    # Email enrichment for leads captured without one (lead pipeline spec ENR-1). "disabled"
+    # sends nothing. "stub" is deterministic and offline. "waterfall" sends the first name, last
+    # name, and company to Sumble people search and to Claude web research, and writes an email
+    # only when both return the same mailbox; "sumble" is Sumble alone, and every answer is a
+    # review candidate. Hosted environments refuse every value but disabled at boot.
+    enrichment_provider: str = "disabled"  # disabled | stub | waterfall | sumble
+    sumble_api_key: str = ""
+    sumble_base_url: str = "https://api.sumble.com/v9"
+    enrichment_model_id: str = "claude-opus-5-5"
+
     # Leaderboard scoring (§13). The quality-weighted score is the four-term expression
     #   score = w_scorable*scorable + w_notes*notes + w_hot*hot + w_custom*custom_fields
     # surfaced identically by /stats by_teammate and /leaderboard. Tunable per deploy so a
@@ -180,6 +192,40 @@ class Settings(BaseSettings):
         if v not in MARKETO_PROVIDERS:
             raise ValueError(
                 f"MARKETO_PROVIDER must be one of {sorted(MARKETO_PROVIDERS)}, got {v!r}"
+            )
+        return v
+
+    @field_validator("enrichment_provider")
+    @classmethod
+    def _known_enrichment_provider(cls, v: str) -> str:
+        v = v.strip().lower() or "disabled"
+        if v not in ENRICHMENT_PROVIDERS:
+            raise ValueError(
+                f"ENRICHMENT_PROVIDER must be one of {sorted(ENRICHMENT_PROVIDERS)}, got {v!r}"
+            )
+        return v
+
+    @field_validator("sumble_base_url")
+    @classmethod
+    def _https_sumble_base_url(cls, v: str) -> str:
+        # The API key rides on every request, so the scheme must be https. Userinfo, a query,
+        # or a fragment would corrupt every path the client appends (as for MARKETO_BASE_URL).
+        v = v.strip().rstrip("/")
+        try:
+            url = httpx.URL(v)
+        except (httpx.InvalidURL, ValueError):
+            url = None
+        if (
+            url is None
+            or url.scheme != "https"
+            or not url.host
+            or url.userinfo
+            or url.query
+            or url.fragment
+        ):
+            raise ValueError(
+                "SUMBLE_BASE_URL must be an https:// URL with a host and no credentials, query "
+                "or fragment"
             )
         return v
 
