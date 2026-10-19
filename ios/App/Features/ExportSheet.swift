@@ -137,6 +137,10 @@ final class ExportModel {
         isBusy = true
         errorMessage = nil
         exportedCount = nil
+        // An earlier file goes before anything is sent, so a Prepare again that fails leaves no
+        // lead file on this phone.
+        ExportFiles.removeAll()
+        fileURL = nil
         defer { isBusy = false }
         // The server exports what it has: send this phone's queued captures and edits first, and
         // name what still did not make it (offline, or a lead the server rejected).

@@ -528,12 +528,13 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         XCTAssertNotNil(model.fileURL)
         XCTAssertEqual(model.unsent.captures, 1)
         XCTAssertEqual(model.unsent.rejected, 1, "a 422 capture is counted as rejected")
+        XCTAssertFalse(ExportFiles.isEmpty, "precondition: the first file is on disk")
 
         await api.setFailExport(true)
-        model.fileURL = nil  // Prepare again
-        await model.prepare(event: event, format: .csv, api: api, sync: sync)
+        await model.prepare(event: event, format: .csv, api: api, sync: sync)  // Prepare again
         defer { model.reset() }
         XCTAssertNil(model.fileURL, "no file")
+        XCTAssertTrue(ExportFiles.isEmpty, "the earlier lead file is gone from disk too")
         XCTAssertNil(model.exportedCount, "and no count from an earlier file")
         XCTAssertEqual(model.errorMessage, "export unavailable")
     }
