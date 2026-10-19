@@ -204,6 +204,18 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(waitForCaptured(2, timeout: 30), "the open event screen reads the team's leads again by itself")
     }
 
+    /// Pull to refresh works on the event screen too: the teammate's new capture is counted at
+    /// once, well before the next 12 s loop round.
+    func testPullToRefreshOnTheEventScreenReadsTheTeamAtOnce() {
+        launch(teammate: "joinsAfter:1")
+        openEvent(eventName: "Pull Event")
+        XCTAssertTrue(waitForCaptured(1), "read 1: the teammate's first lead")
+        let scroll = app.scrollViews.firstMatch
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            .press(forDuration: 0.1, thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        XCTAssertTrue(waitForCaptured(2, timeout: 5), "the pull reads the team's leads")
+    }
+
     private func visibleNotesField() -> XCUIElement {
         // Form virtualizes rows outside the viewport. Find the actual input after scrolling;
         // do not assume a below-the-fold Notes field already exists in the accessibility tree.

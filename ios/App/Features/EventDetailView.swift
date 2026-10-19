@@ -50,6 +50,7 @@ struct EventDetailView: View {
             }
             .padding(Theme.Spacing.md)
         }
+        .refreshable { await sync.pullLeads(eventID: event.id) }
         .background(Theme.Palette.background)
         .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "Event" : event.name)
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
