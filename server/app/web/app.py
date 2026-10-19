@@ -272,6 +272,8 @@ def code_page(request: Request, secret: str, *, status_code=200, error=None, not
         csrf_token=sessions.csrf_token(secret),
         # The carried payload's read TTL is TRANSACTION_TTL, so the page cannot outlive it.
         code_ttl=_wait_phrase(min(settings.otp_ttl_seconds, sessions.TRANSACTION_TTL)),
+        # Local development prints codes to the api log (`make otp`); no email is sent.
+        code_in_log=settings.email_provider == "console" and settings.environment == "development",
         error=error,
         notice=notice,
     )

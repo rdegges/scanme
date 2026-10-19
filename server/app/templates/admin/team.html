@@ -10,9 +10,9 @@
 <section class="card" aria-labelledby="policy-title">
   <h2 id="policy-title" class="card-title">Sign-in policy</h2>
   <p>
-    {% if policy.domains %}Anyone with an email at {{ policy.domains | join(", ") }} can sign in and becomes a member automatically.{% else %}Any email address can sign in and becomes a member automatically (no domain restriction is configured).{% endif %}
-    Adding a teammate below is a convenience: it sets their name and role ahead of their first sign-in. It does not send an invitation or make sign-in invite-only.
+    {% if policy.domains %}People with an email address at {{ policy.domains | join(", ") }} can sign in. They join the team as members the first time they sign in.{% else %}Anyone with an email address can sign in. They join the team as a member the first time they sign in. To allow only your company’s email addresses, ask the person who runs this server to set your email domains.{% endif %}
   </p>
+  <p>Add a teammate below to set their name and role before they first sign in. scanme does not email them, so tell them yourself. You can change anyone’s role or remove their access on this page at any time.</p>
   {# A portal with no sign-in method never starts (configuration_problems), so there is always at least one. #}
   <p>Sign-in methods: {{ policy.methods | join(" and ") }}.</p>
 </section>
