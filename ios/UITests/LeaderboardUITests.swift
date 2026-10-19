@@ -123,6 +123,11 @@ final class LeaderboardUITests: XCTestCase {
                 select(board)
                 let empty = anyElement("leaderboard.empty")
                 reveal(empty)
+                // Hittable means only the empty state's center is on screen. On a phone the size
+                // of an iPhone Air its message can still sit past the bottom edge, which the audit
+                // reads as a contrast failure; scroll on until all of it is in the window.
+                let window = app.windows.firstMatch.frame
+                for _ in 0..<3 where !window.contains(empty.frame) { app.swipeUp() }
                 let area = empty.frame
                 try app.performAccessibilityAudit(for: [.contrast, .sufficientElementDescription, .textClipped]) { issue in
                     guard let element = issue.element else { return false }
