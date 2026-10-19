@@ -60,7 +60,7 @@ async def test_storage_page_reports_counts_bytes_unknowns_and_failures(browser, 
     assert "3.0 MB" in body and "+ 2 unmeasured" in body  # known bytes are never the total
     assert "Unmeasured</dt><dd>2" in body
     assert "ClientError (503)" in body and "may be stale" in body
-    assert "2026-09-12" in body  # last measurement time
+    assert "Sep 12, 2026, 8:00 AM UTC" in body  # last measurement time
     assert "RSAC 2026" in body and 'aria-current="page"' in body.split("/admin/storage")[1][:40]
     # Nothing that identifies objects or the provider leaks onto the page.
     assert measured not in body and failed not in body

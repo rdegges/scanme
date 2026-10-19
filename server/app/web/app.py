@@ -498,7 +498,7 @@ def _company_page(
         timezones=_TIMEZONES,
         marketo_connection=marketo_connection,
         simulated=marketo_connection.provider == "stub",
-        first_seen_local=_local(marketo_connection.first_seen_at, current.default_timezone),
+        first_seen_local=_human(marketo_connection.first_seen_at, current.default_timezone),
     )
 
 
@@ -1376,9 +1376,27 @@ _FILTER_KEYS = ("review", "captured_by", "hot", "source", "from", "to", "show", 
 
 
 def _local(value: datetime | None, timezone: str) -> str:
+    """A moment for a table cell, whose column header names the zone (`_zone_place`):
+    "Oct 18, 11:41 PM", with the year only when it is not this year."""
     if value is None:
         return ""
-    return value.astimezone(ZoneInfo(timezone)).strftime("%Y-%m-%d %H:%M")
+    local = value.astimezone(ZoneInfo(timezone))
+    clock = local.strftime("%I:%M %p").lstrip("0")
+    year = "" if local.year == datetime.now(ZoneInfo(timezone)).year else f", {local.year}"
+    return f"{local:%b} {local.day}{year}, {clock}"
+
+
+def _human(value: datetime | None, timezone: str) -> str:
+    """`_human_time` for a moment that may be missing ("")."""
+    return "" if value is None else _human_time(value, timezone)
+
+
+def _zone_place(timezone: str) -> str:
+    """The zone for a column header over many days, for example "Los Angeles time": the
+    daylight-saving abbreviation can differ from row to row, so it is left out."""
+    if timezone.startswith("Etc/") or "/" not in timezone:
+        return _zone_name(timezone, date.today())  # a fixed offset, or UTC: no place to name
+    return f"{timezone.rsplit('/', 1)[-1].replace('_', ' ')} time"
 
 
 async def _session_and_manager(request: Request, db: AsyncSession):
@@ -1489,7 +1507,8 @@ async def event_leads(
         sources=corrections.SOURCES,
         query=_filter_query(params),
         next_query=_filter_query(params, cursor=result.next_cursor) if result.next_cursor else None,
-        refreshed_local=_local(result.refreshed_at, event.timezone),
+        refreshed_local=_human(result.refreshed_at, event.timezone),
+        zone_place=_zone_place(event.timezone),
         csrf_token=sessions.csrf_token(session_secret(request)),
         deleted=params.get("deleted") == "1",
     )
@@ -1818,10 +1837,10 @@ async def _lead_page(
         marketo_shown=pipeline is not None or event.marketo_enabled,
         pipeline=pipeline,
         pipeline_local={
-            "last_attempt": _local(pipeline.last_attempt_at, event.timezone) if pipeline else "",
-            "updated": _local(pipeline.updated_at, event.timezone) if pipeline else "",
+            "last_attempt": _human(pipeline.last_attempt_at, event.timezone) if pipeline else "",
+            "updated": _human(pipeline.updated_at, event.timezone) if pipeline else "",
             "warnings": [
-                (code, _local(as_of, event.timezone)) for code, as_of in pipeline.warnings
+                (code, _human(as_of, event.timezone)) for code, as_of in pipeline.warnings
             ]
             if pipeline
             else [],
@@ -2092,7 +2111,7 @@ async def event_export_page(
         user=user,
         event=event,
         counts=counts,
-        refreshed_local=_local(counts.refreshed_at, event.timezone),
+        refreshed_local=_human(counts.refreshed_at, event.timezone),
         csrf_token=sessions.csrf_token(session_secret(request)),
     )
 
@@ -2144,9 +2163,8 @@ async def storage_page(request: Request, db: AsyncSession = Depends(get_db, scop
         bucket_bytes=storage_usage.bucket_bytes,
         human_bytes=storage_usage.human_bytes,
         batch=storage_usage.batch_size(),
-        measured_local=_local(usage.measured_at, zone) if usage.measured_at else None,
-        error_local=_local(usage.last_error_at, zone) if usage.last_error_at else None,
-        zone=zone,
+        measured_local=_human(usage.measured_at, zone) if usage.measured_at else None,
+        error_local=_human(usage.last_error_at, zone) if usage.last_error_at else None,
     )
 
 
@@ -2202,7 +2220,8 @@ async def _cleanup_page(
         ],
         error=error,
         human_bytes=storage_usage.human_bytes,
-        expires_local=_local(op.expires_at, zone) if op is not None else None,
+        expires_local=_human(op.expires_at, zone) if op is not None else None,
+        zone_place=_zone_place(zone),
         csrf_token=sessions.csrf_token(session_secret(request)),
     )
 
@@ -2489,7 +2508,8 @@ async def _marketo_page(
         or await marketo_sync.disabled_by_connection_change(db, event),
         # The box is offered once a Check for these settings passed, or to switch it off.
         can_enable=check_current or event.marketo_enabled,
-        checked_local=_local(event.marketo_checked_at, event.timezone),
+        checked_local=_human(event.marketo_checked_at, event.timezone),
+        zone_place=_zone_place(event.timezone),
         values=shown,
         expected_revision=(
             event.configuration_revision if expected_revision is None else expected_revision
@@ -2913,7 +2933,7 @@ async def activity_page(
             }
             for r in rows
         ],
-        zone=zone,
+        zone=_zone_place(zone),
         next_query=f"?cursor={next_cursor}&limit={limit}" if next_cursor else None,
         retention_days=settings.admin_activity_retention_days,
     )

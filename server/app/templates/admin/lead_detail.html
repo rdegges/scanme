@@ -152,7 +152,7 @@
   {% include "_marketo_simulated.html" %}
   {% if pipeline %}
   <p><span class="chip{% if pipeline.state == 'failed' %} review{% elif pipeline.state == 'synced' %} ok{% endif %}">{{ state_labels.get(pipeline.state, pipeline.state) }}</span>{% if pipeline.hold_reason %} {{ hold_labels.get(pipeline.hold_reason, pipeline.hold_reason) }}{% endif %}</p>
-  {% for code, as_of in pipeline_local.warnings %}{% if code == "marketo_suppressed" %}<p class="row-note error-inline" role="note">Marketo reported this person as unsubscribed or suspended as of {{ as_of }} ({{ event.timezone }}). scanme does not add them to the program.</p>{% endif %}{% endfor %}
+  {% for code, as_of in pipeline_local.warnings %}{% if code == "marketo_suppressed" %}<p class="row-note error-inline" role="note">Marketo reported this person as unsubscribed or suspended as of {{ as_of }}. scanme does not add them to the program.</p>{% endif %}{% endfor %}
   <dl class="meta-grid">
     <div><dt>Last attempt</dt><dd>{{ pipeline_local.last_attempt or "None yet" }}</dd></div>
     <div><dt>State since</dt><dd>{{ pipeline_local.updated }}</dd></div>

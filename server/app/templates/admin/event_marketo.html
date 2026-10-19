@@ -59,8 +59,8 @@
   <h2 id="check-title" class="card-title">Check</h2>
   {% if check_notice %}<p class="status" role="status">{{ check_notice }}</p>{% endif %}
   {% if check_error %}<p class="error" role="alert">{{ check_error }}</p>{% endif %}
-  {% if check_current %}<p>Check passed at {{ checked_local }} ({{ event.timezone }}) for this connection, program, and status.</p>
-  {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }} ({{ event.timezone }}), does not match the current Marketo connection. Run Check again before the push can continue.</p>
+  {% if check_current %}<p>Check passed at {{ checked_local }} for this connection, program, and status.</p>
+  {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }}, does not match the current Marketo connection. Run Check again before the push can continue.</p>
   {% else %}<p>Not checked yet.</p>{% endif %}
   <p class="field-help">Save the program id and the member status above first. Check asks Marketo whether scanme can reach this program and its member status. A pass means they worked at that time. It does not test every field: Marketo can still refuse a lead if one of its fields has a name Marketo does not know.</p>
   <form action="/admin/events/{{ event.id }}/marketo/check" method="post" class="actions">
@@ -108,7 +108,7 @@
   {% if rows %}
   <div class="table-scroll">
   <table class="data-table">
-    <thead><tr><th scope="col">Lead</th><th scope="col">State</th><th scope="col">Outcome</th><th scope="col">Attempts</th><th scope="col">Last attempt</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+    <thead><tr><th scope="col">Lead</th><th scope="col">State</th><th scope="col">Outcome</th><th scope="col">Attempts</th><th scope="col">Last attempt ({{ zone_place }})</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
     <tbody>
     {% for r in rows %}
       <tr>

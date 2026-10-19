@@ -21,6 +21,7 @@ from app.core.marketo import MarketoError, StubMarketoClient, connection_fingerp
 from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.models import AdminActivity, Event, MarketoSync, User
+from app.web.app import _human_time
 from app.worker import sweep_marketo_eligibility
 from tests.helpers import otp_login
 from tests.test_marketo_controls import _open_transactions
@@ -715,7 +716,7 @@ async def test_company_page_reports_the_connection_and_never_its_credentials(
         ).scalar_one()
     page = await browser.get("/admin/company")
     assert "Not used yet" not in page.text
-    assert seen.astimezone(UTC).strftime("%Y-%m-%d %H:%M") in page.text
+    assert _human_time(seen, "UTC") in page.text
 
 
 async def test_company_page_with_marketo_off(browser):
@@ -739,7 +740,7 @@ async def test_lead_detail_shows_the_state_and_the_suppression_as_of(browser, ma
     assert page.status_code == 200
     assert "Marketo" in page.text and BANNER in page.text
     assert "Unsubscribed or suspended in Marketo" in page.text
-    assert "as of 2026-05-04 18:30 (UTC)" in page.text
+    assert "as of May 4, 2026, 6:30 PM UTC." in page.text
     assert f"/admin/events/{event_id}/marketo/leads/{lead_id}" in page.text
 
 

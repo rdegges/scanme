@@ -15,7 +15,7 @@
     <div><dt>Photos to remove</dt><dd>{{ found.keys | length }}</dd></div>
     <div><dt>Known size</dt><dd>{{ human_bytes(found.known_bytes) }}{% if found.unknown %} + {{ found.unknown }} unmeasured{% endif %}</dd></div>
     <div><dt>Skipped</dt><dd>{{ skipped | map(attribute=1) | sum }}</dd></div>
-    <div><dt>Preview valid until</dt><dd class="nowrap">{{ expires_local }}</dd></div>
+    <div><dt>Preview valid until</dt><dd>{{ expires_local }}</dd></div>
   </dl>
   {% if skipped | map(attribute=1) | sum %}
   <dl class="meta-grid">
@@ -69,7 +69,7 @@
   {% if history %}
   <div class="table-scroll">
   <table class="data-table">
-    <thead><tr><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Photos</th><th scope="col">Progress</th><th scope="col">Notes</th></tr></thead>
+    <thead><tr><th scope="col">Started ({{ zone_place }})</th><th scope="col">Status</th><th scope="col">Photos</th><th scope="col">Progress</th><th scope="col">Notes</th></tr></thead>
     <tbody>
     {% for h in history %}
       <tr>

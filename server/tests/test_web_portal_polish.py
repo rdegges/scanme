@@ -3,6 +3,7 @@ a marketer reads on the page. No Marketo sync, enrichment, payload, or export lo
 here, and no test reaches Marketo, Sumble, or Anthropic."""
 
 import re
+from datetime import UTC, datetime
 
 from app.worker import sweep_marketo_eligibility
 from tests.test_marketo_sync import _lead, _sql
@@ -113,3 +114,44 @@ async def test_the_marketo_pages_and_the_lead_card_use_plain_words(browser, mark
     technical = preview.split("<summary>Technical details</summary>")[1]
     assert "<dt>Marketo request</dt>" in technical and "createOrUpdate" in technical
     assert "does not store it." in technical
+
+
+# --- 5. one time format ------------------------------------------------------------------ #
+
+MACHINE_TIME = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
+
+
+async def test_portal_times_use_the_human_format_with_the_zone_once_per_table(
+    browser, marketo_on, stub
+):
+    """The leads list, the Check result, the Marketo table, and the lead's Marketo card said
+    "2026-10-18 23:43 (America/Los_Angeles)"; every other page said "Oct 18, 2026, 11:41 PM
+    Los Angeles time (PDT)". Prose uses the full form; a table cell the short one, with the
+    zone in the column header."""
+    owner, event_id = await _signed_in(browser, marketo_on)
+    await _sql("UPDATE event SET timezone = 'America/Los_Angeles' WHERE id = :id", id=event_id)
+    lead_id = await _lead(event_id, owner, email="times@example.com")
+    await sweep_marketo_eligibility({})
+    attempt = datetime(2026, 5, 4, 17, 30, tzinfo=UTC)
+    await _sql(
+        "UPDATE marketo_sync SET state = 'synced', phase = 'complete', last_attempt_at = :t, "
+        "updated_at = :t WHERE lead_id = :id",
+        t=attempt, id=lead_id,
+    )
+    marketo = (await browser.get(f"/admin/events/{event_id}/marketo")).text
+    leads = (await browser.get(f"/admin/events/{event_id}/leads")).text
+    lead = (await browser.get(f"/admin/leads/{lead_id}")).text
+    for name, text in (("marketo", marketo), ("leads", leads), ("lead", lead)):
+        assert not MACHINE_TIME.search(text), name
+        assert "(America/Los_Angeles)" not in text, name
+    human = r"[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M Los Angeles time \(P[DS]T\)"
+    assert re.search(rf"Check passed at {human} for this connection", marketo)
+    assert '<th scope="col">Last attempt (Los Angeles time)</th>' in marketo
+    assert re.fullmatch(
+        r"May 4(, 2026)?, 10:30 AM", _cell(_rows(marketo)["times@example.com"], "Last attempt")
+    )
+    assert re.search(rf"as of {human}", leads)
+    assert '<th scope="col">Captured (Los Angeles time)</th>' in leads
+    assert re.search(r">May 4(, 2026)?, 10:00 AM<", leads)  # captured 17:00 UTC
+    assert "<dt>Last attempt</dt><dd>May 4, 2026, 10:30 AM Los Angeles time (PDT)</dd>" in lead
+    assert "<dt>State since</dt><dd>May 4, 2026, 10:30 AM Los Angeles time (PDT)</dd>" in lead
