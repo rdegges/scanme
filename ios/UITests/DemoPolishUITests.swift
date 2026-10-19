@@ -343,7 +343,8 @@ final class DemoPolishUITests: XCTestCase {
         app.buttons["event.scan"].tapWhenHittable()
         app.buttons["capture.library"].tapWhenHittable()
         let photos = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
-        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 15), "The photo picker did not open.")
+        // A cold hosted simulator took over 15 s to show the system picker.
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 40), "The photo picker did not open.")
         guard photos.count >= 2 else { return XCTFail("The simulator library needs two photos.") }
         // Tap two different photos by their labels: the grid can re-lay out after the first tap
         // (it did on hosted CI), and a second tap by index then landed on the same photo.
