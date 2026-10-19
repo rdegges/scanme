@@ -158,7 +158,6 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
         app.buttons["capture.keyboardDone"].tapWhenHittable()
         for _ in 0..<8 where !(yes.exists && yes.isHittable) { app.swipeUp() }
-        shot("debug-yes-no")
         XCTAssertTrue(yes.isHittable, "The Yes answer is not reachable.")
         XCTAssertTrue(app.buttons["custom.answer.no"].exists)
         XCTAssertFalse(app.buttons["Choose…"].exists, "The old picker is gone.")
@@ -247,7 +246,6 @@ final class DemoPolishUITests: XCTestCase {
         chip.tap()
         let options = app.buttons["Delete and retake"].firstMatch
         XCTAssertTrue(options.waitForExistence(timeout: 5), "The options did not open.")
-        shot("debug-non-badge-dialog")
         XCTAssertTrue(anything(containing: "doesn't look like a badge").exists, "The options say what is wrong.")
         XCTAssertTrue(app.buttons["Keep it"].firstMatch.exists)
         shot("after-non-badge-options")
