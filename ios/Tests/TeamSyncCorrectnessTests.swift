@@ -22,6 +22,8 @@ private actor ControlAPI: ScanmeAPI {
     private var listLeadsError: (any Error)?
     private var failCreateEvent = false
     private var patchError: (any Error)?
+    private var listEventsDelay: Duration?
+    private(set) var listEventsFinished = 0
 
     init(base: FakeAPI) { self.base = base }
 
@@ -32,6 +34,7 @@ private actor ControlAPI: ScanmeAPI {
     func setListLeadsError(_ error: (any Error)?) { listLeadsError = error }
     func setFailCreateEvent(_ fail: Bool) { failCreateEvent = fail }
     func setPatchError(_ error: (any Error)?) { patchError = error }
+    func setListEventsDelay(_ delay: Duration?) { listEventsDelay = delay }
 
     func setFailListLeads(_ fail: Bool) { failListLeads = fail }
     func setFailListEvents(_ fail: Bool) { failListEvents = fail }
@@ -51,6 +54,8 @@ private actor ControlAPI: ScanmeAPI {
         return try await base.listLeads(eventId: eventId)
     }
     func listEvents() async throws -> [EventOut] {
+        if let listEventsDelay { try await Task.sleep(for: listEventsDelay) }
+        defer { listEventsFinished += 1 }
         if failListEvents { throw URLError(.notConnectedToInternet) }
         return try await base.listEvents()
     }
@@ -444,6 +449,7 @@ final class TeamSyncCorrectnessTests: XCTestCase {
     func testCreatedEventClosesTheSheetWhenTheReloadFails() async throws {
         let api = ControlAPI(base: FakeAPI())
         await api.setFailListEvents(true)
+        await api.setListEventsDelay(.milliseconds(300))
         let model = EventsModel()
 
         let closed = await model.create(
@@ -451,7 +457,13 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         )
 
         XCTAssertTrue(closed, "the event exists, so the sheet closes and cannot create it twice")
+        let finishedAtReturn = await api.listEventsFinished
+        XCTAssertEqual(finishedAtReturn, 0, "the sheet closes before the reload finishes")
         XCTAssertEqual(model.events.map(\.name), ["Booth"], "the server's copy is listed at once")
+        try await Task.sleep(for: .milliseconds(600))  // the reload fails meanwhile
+        let finished = await api.listEventsFinished
+        XCTAssertEqual(finished, 1)
+        XCTAssertEqual(model.events.map(\.name), ["Booth"], "a failed reload keeps the new event")
         XCTAssertNil(model.errorMessage)
         let calls = await api.createEventCalls
         XCTAssertEqual(calls, 1)
@@ -818,11 +830,16 @@ final class TeamSyncGateTests: XCTestCase {
 
     func testCreatedEventIsListedOnceWhenTheReloadSucceeds() async throws {
         let api = ControlAPI(base: FakeAPI())
+        await api.setListEventsDelay(.milliseconds(300))
         let model = EventsModel()
         let closed = await model.create(
             event: EventCreate(name: "Booth", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z"), api: api
         )
         XCTAssertTrue(closed)
+        let finishedAtReturn = await api.listEventsFinished
+        XCTAssertEqual(finishedAtReturn, 0, "create returns before the reload finishes")
+        try await waitUntil("the reload to land") { await api.listEventsFinished == 1 }
+        try await Task.sleep(for: .milliseconds(100))  // its write runs on the main actor next
         XCTAssertEqual(model.events.filter { $0.name == "Booth" }.count, 1, "the inserted copy is replaced, not doubled")
         XCTAssertFalse(model.showingCached)
         XCTAssertNil(model.errorMessage)
