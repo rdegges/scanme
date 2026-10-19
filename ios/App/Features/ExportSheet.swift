@@ -31,6 +31,11 @@ struct ExportSheet: View {
                     Text(footer)
                         .accessibilityIdentifier("export.footer")
                 }
+                // Above Share, so the admin reads what the file lacks before handing it off. Only
+                // with a file: when the request itself failed, its error is the whole story.
+                if model.fileURL != nil, model.unsent != (0, 0, 0) {
+                    unsentSection
+                }
                 Section {
                     if let url = model.fileURL {
                         ShareLink(item: url, preview: SharePreview(url.lastPathComponent)) {
@@ -38,9 +43,7 @@ struct ExportSheet: View {
                         }
                         .accessibilityIdentifier("export.share")
                     } else {
-                        Button {
-                            prepareTask = Task { await model.prepare(event: event, format: format, api: env.api, sync: sync) }
-                        } label: {
+                        Button(action: prepare) {
                             Label("Prepare export", systemImage: "arrow.down.doc")
                         }
                         .disabled(model.isBusy)
@@ -48,22 +51,6 @@ struct ExportSheet: View {
                     }
                 } footer: {
                     Text("The file is removed from this phone when you close this screen. Anything you shared it to keeps its own copy.")
-                }
-                if model.unsent.captures > 0 || model.unsent.edits > 0 {
-                    Section {
-                        if model.unsent.captures > 0 {
-                            let n = model.unsent.captures
-                            Text("\(n) lead\(n == 1 ? " on this phone has" : "s on this phone have") not reached the server yet, so \(n == 1 ? "it is" : "they are") not in this file. Connect, then prepare the export again.")
-                                .accessibilityIdentifier("export.unsynced")
-                        }
-                        if model.unsent.edits > 0 {
-                            let n = model.unsent.edits
-                            Text("\(n) lead\(n == 1 ? " has an edit" : "s have edits") on this phone that \(n == 1 ? "is" : "are") not in this file yet.")
-                                .accessibilityIdentifier("export.unsentEdits")
-                        }
-                    }
-                    .font(Theme.Typography.secondary)
-                    .foregroundStyle(Theme.Palette.warning)
                 }
                 if let message = model.errorMessage {
                     Section {
@@ -90,6 +77,43 @@ struct ExportSheet: View {
         }
     }
 
+    private func prepare() {
+        prepareTask = Task { await model.prepare(event: event, format: format, api: env.api, sync: sync) }
+    }
+
+    /// What the prepared file lacks: captures still waiting to send (the rep can connect and
+    /// prepare again), captures the server rejected (connecting will not help), and edits.
+    private var unsentSection: some View {
+        let unsent = model.unsent
+        let waiting = unsent.captures - unsent.rejected
+        return Section {
+            if waiting > 0 {
+                Text("\(waiting) lead\(waiting == 1 ? " on this phone has" : "s on this phone have") not reached the server yet, so \(waiting == 1 ? "it is" : "they are") not in this file. Connect, then tap Prepare again.")
+                    .accessibilityIdentifier("export.unsynced")
+            }
+            if unsent.rejected > 0 {
+                let n = unsent.rejected
+                Text("\(n) lead\(n == 1 ? " was" : "s were") rejected by the server and \(n == 1 ? "is" : "are") not in this file. Open \(n == 1 ? "it" : "them") in the lead list to see why.")
+                    .accessibilityIdentifier("export.rejected")
+            }
+            if unsent.edits > 0 {
+                let n = unsent.edits
+                Text("\(n) lead\(n == 1 ? " has an edit" : "s have edits") on this phone that \(n == 1 ? "is" : "are") not in this file yet.")
+                    .accessibilityIdentifier("export.unsentEdits")
+            }
+            Button {
+                model.fileURL = nil
+                prepare()
+            } label: {
+                Label("Prepare again", systemImage: "arrow.clockwise")
+            }
+            .disabled(model.isBusy)
+            .accessibilityIdentifier("export.prepareAgain")
+        }
+        .font(Theme.Typography.secondary)
+        .foregroundStyle(Theme.Palette.warning)
+    }
+
     private var footer: String {
         guard let count = model.exportedCount else { return format.detail }
         let file = "This file holds \(count) lead\(count == 1 ? "" : "s")."
@@ -105,13 +129,14 @@ final class ExportModel {
     var errorMessage: String?
     /// Leads in the prepared file, counted in the file the server sent (nil before one is ready).
     var exportedCount: Int?
-    /// This event's captures and edits on this phone that had still not reached the server at
-    /// prepare time.
-    var unsent: (captures: Int, edits: Int) = (0, 0)
+    /// This event's captures (of them, the ones the server rejected) and edits on this phone that
+    /// had still not reached the server at prepare time.
+    var unsent: (captures: Int, rejected: Int, edits: Int) = (0, 0, 0)
 
     func prepare(event: EventOut, format: ExportFormat, api: any ScanmeAPI, sync: SyncService) async {
         isBusy = true
         errorMessage = nil
+        exportedCount = nil
         defer { isBusy = false }
         // The server exports what it has: send this phone's queued captures and edits first, and
         // name what still did not make it (offline, or a lead the server rejected).
@@ -136,7 +161,7 @@ final class ExportModel {
     func reset() {
         fileURL = nil
         exportedCount = nil
-        unsent = (0, 0)
+        unsent = (0, 0, 0)
         ExportFiles.removeAll()
     }
 }

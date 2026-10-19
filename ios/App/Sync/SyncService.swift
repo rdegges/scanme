@@ -564,13 +564,16 @@ final class SyncService {
         try? context.save()
     }
 
-    /// One event's leads this phone has not fully sent: captures the server does not have yet, and
-    /// synced leads with an edit still queued or stalled. An export prepared now lacks the first
-    /// entirely and holds the second's older server values.
-    func unsentCounts(eventID: UUID) -> (captures: Int, edits: Int) {
+    /// One event's leads this phone has not fully sent: captures the server does not have yet (of
+    /// them, the ones it rejected and auto-sync will not retry), and synced leads with an edit
+    /// still queued or stalled. An export prepared now lacks the captures entirely and holds the
+    /// edited leads' older server values.
+    func unsentCounts(eventID: UUID) -> (captures: Int, rejected: Int, edits: Int) {
         let leads = eventLeads(eventID)
+        let unsent = leads.filter { $0.status != .synced }
         return (
-            leads.filter { $0.status != .synced }.count,
+            unsent.count,
+            unsent.filter(\.nonRetryable).count,
             leads.filter { $0.status == .synced && ($0.pendingEditSync || $0.dirtyFieldsJSON != nil) }.count
         )
     }

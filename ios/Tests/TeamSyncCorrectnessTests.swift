@@ -23,6 +23,7 @@ private actor ControlAPI: ScanmeAPI {
     private var failCreateEvent = false
     private var patchError: (any Error)?
     private var listEventsDelay: Duration?
+    private var failExport = false
     private(set) var listEventsFinished = 0
 
     init(base: FakeAPI) { self.base = base }
@@ -35,6 +36,7 @@ private actor ControlAPI: ScanmeAPI {
     func setFailCreateEvent(_ fail: Bool) { failCreateEvent = fail }
     func setPatchError(_ error: (any Error)?) { patchError = error }
     func setListEventsDelay(_ delay: Duration?) { listEventsDelay = delay }
+    func setFailExport(_ fail: Bool) { failExport = fail }
 
     func setFailListLeads(_ fail: Bool) { failListLeads = fail }
     func setFailListEvents(_ fail: Bool) { failListEvents = fail }
@@ -102,7 +104,8 @@ private actor ControlAPI: ScanmeAPI {
     func listUsers() async throws -> [UserOut] { try await base.listUsers() }
     func patchUser(_ id: UUID, _ patch: UserPatch) async throws -> UserOut { try await base.patchUser(id, patch) }
     func exportLeads(eventId: UUID, format: ExportFormat) async throws -> Data {
-        try await base.exportLeads(eventId: eventId, format: format)
+        if failExport { throw APIError(status: 503, message: "export unavailable") }
+        return try await base.exportLeads(eventId: eventId, format: format)
     }
     func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {
         if let ingestDelay { try await Task.sleep(for: ingestDelay) }
@@ -442,6 +445,32 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         XCTAssertEqual(model.unsent.captures, 0, "the lead is in the file")
         XCTAssertEqual(model.unsent.edits, 1, "its edit is not")
         XCTAssertEqual(model.exportedCount, 1)
+    }
+
+    /// The export request itself fails: there is no file, so nothing may be described as "not in
+    /// this file" (the sheet shows the unsent section only beside a file) and no count is kept.
+    func testFailedExportRequestLeavesNoFileAndNoCount() async throws {
+        let api = ControlAPI(base: FakeAPI(ingestFault: .rejected))
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "Failed export")
+        let events = try await api.listEvents()
+        let event = try XCTUnwrap(events.first { $0.id == eventID })
+        let lead = LeadRecord(eventID: eventID, email: "ada@example.com")
+        container.mainContext.insert(lead)
+        await sync.sync(lead)
+        let model = ExportModel()
+        await model.prepare(event: event, format: .csv, api: api, sync: sync)
+        XCTAssertNotNil(model.fileURL)
+        XCTAssertEqual(model.unsent.captures, 1)
+        XCTAssertEqual(model.unsent.rejected, 1, "a 422 capture is counted as rejected")
+
+        await api.setFailExport(true)
+        model.fileURL = nil  // Prepare again
+        await model.prepare(event: event, format: .csv, api: api, sync: sync)
+        defer { model.reset() }
+        XCTAssertNil(model.fileURL, "no file")
+        XCTAssertNil(model.exportedCount, "and no count from an earlier file")
+        XCTAssertEqual(model.errorMessage, "export unavailable")
     }
 
     // MARK: Item 6 — a created event survives a failed reload

@@ -80,6 +80,32 @@ extension ExportUITests {
         let unsynced = app.staticTexts["export.unsynced"]
         XCTAssertTrue(unsynced.waitForExistence(timeout: 5), "the unsent lead is named")
         XCTAssertTrue(unsynced.label.hasPrefix("1 lead on this phone has not reached the server"), unsynced.label)
+        XCTAssertTrue(unsynced.label.hasSuffix("Connect, then tap Prepare again."), unsynced.label)
         XCTAssertTrue(app.staticTexts["export.footer"].label.contains("This file holds 0 leads."))
+        let share = app.buttons["export.share"]
+        XCTAssertLessThan(unsynced.frame.maxY, share.frame.minY, "the warning comes before Share")
+        XCTAssertFalse(app.staticTexts["export.rejected"].exists, "a lead still waiting is not called rejected")
+
+        let again = app.buttons["export.prepareAgain"]
+        XCTAssertTrue(again.exists, "the warning offers Prepare again")
+        XCTAssertLessThan(again.frame.maxY, share.frame.minY)
+        again.tap()
+        XCTAssertTrue(app.buttons["export.share"].waitForExistence(timeout: 10), "a new file is prepared")
+        XCTAssertTrue(app.staticTexts["export.unsynced"].waitForExistence(timeout: 5), "still offline: still named")
+    }
+
+    /// The server rejected the capture: connecting will not help, so the sheet says it was rejected
+    /// and where to see why, not "connect".
+    func testExportNamesARejectedLeadApart() {
+        launch(["UITEST_INGEST_FAILS": "rejected"])
+        captureLeadWithoutEmail(eventName: "Rejected Export")
+        openExport()
+        app.buttons["export.prepare"].tap()
+        XCTAssertTrue(app.buttons["export.share"].waitForExistence(timeout: 10), "the export is prepared")
+        let rejected = app.staticTexts["export.rejected"]
+        XCTAssertTrue(rejected.waitForExistence(timeout: 5))
+        XCTAssertEqual(rejected.label,
+                       "1 lead was rejected by the server and is not in this file. Open it in the lead list to see why.")
+        XCTAssertFalse(app.staticTexts["export.unsynced"].exists, "no 'connect' line for a rejected lead")
     }
 }
