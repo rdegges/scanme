@@ -48,6 +48,32 @@ public enum Export {
         let day = ISO8601DateFormatter.dayString(date)
         return "scanme-\(String(slug.prefix(40)))-\(day).\(format.fileExtension)"
     }
+
+    /// How many leads the server put in an export body: CSV data rows after the header (a quoted
+    /// field may hold line breaks, as notes do), or the JSON body's `count`. Nil when the body
+    /// cannot be read, so the app never shows a count it did not take from the file.
+    public static func leadCount(in data: Data, format: ExportFormat) -> Int? {
+        switch format {
+        case .json:
+            struct Body: Decodable { let count: Int }
+            return (try? JSONDecoder().decode(Body.self, from: data))?.count
+        case .csv:
+            guard let text = String(data: data, encoding: .utf8) else { return nil }
+            var records = 0, inQuotes = false, recordHasText = false
+            for ch in text.unicodeScalars {
+                switch ch {
+                case "\"": inQuotes.toggle(); recordHasText = true
+                case "\n", "\r":
+                    if inQuotes { continue }  // a line break inside a quoted field
+                    if recordHasText { records += 1 }
+                    recordHasText = false
+                default: recordHasText = true
+                }
+            }
+            if recordHasText { records += 1 }
+            return max(0, records - 1)  // the header row is not a lead
+        }
+    }
 }
 
 /// Export files live in one temp folder and are removed as soon as the share sheet is gone. A lead

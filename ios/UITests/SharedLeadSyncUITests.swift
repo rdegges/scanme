@@ -164,6 +164,58 @@ final class SharedLeadSyncUITests: XCTestCase {
                       "the edit survives a pull after its PATCH landed")
     }
 
+    /// Save with nothing changed sends nothing: the teammate's lead keeps its attribution (a
+    /// PATCH would make this rep its last editor, and would put this phone's copy over theirs).
+    func testUnchangedSaveOfATeammatesLeadSendsNothing() {
+        launch(teammate: "present")
+        openLeadList(eventName: "Shared Show")
+        let row = app.staticTexts["Grace Hopper"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let save = app.buttons["lead.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5), "lead detail opened for the teammate's lead")
+        XCTAssertTrue(app.textFields["lead.company"].waitForExistence(timeout: 5))
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10), "back on the list")
+        pullToRefresh()  // read the server's copy back
+        let edited = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "edited by you")).firstMatch
+        XCTAssertFalse(edited.waitForExistence(timeout: 4), "an unchanged Save must not PATCH the lead")
+        XCTAssertTrue(app.staticTexts["Captured by Grace Hopper"].exists)
+    }
+
+    /// Several reps capture at once: a teammate's new lead appears on the open list without a
+    /// pull. The list's own first read (call 2) has only Grace; Katherine joins from call 3.
+    func testTeammatesNewCaptureAppearsWithoutAPull() {
+        launch(teammate: "joinsAfter:2")
+        openLeadList(eventName: "Live Show")
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Katherine Johnson"].exists, "not on the server yet")
+        XCTAssertTrue(app.staticTexts["Katherine Johnson"].waitForExistence(timeout: 30),
+                      "the open list reads the team's leads again by itself")
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].exists, "the refresh adds the row in place")
+    }
+
+    /// The event home is where the booth spends its time: At a glance counts a teammate's new
+    /// capture without a pull. Opening the event is read 1 (Grace); Katherine joins from read 2.
+    func testEventScreenCountsATeammatesNewCaptureWithoutAPull() {
+        launch(teammate: "joinsAfter:1")
+        openEvent(eventName: "Live Event")
+        XCTAssertTrue(waitForCaptured(1), "read 1: the teammate's first lead")
+        XCTAssertTrue(waitForCaptured(2, timeout: 30), "the open event screen reads the team's leads again by itself")
+    }
+
+    /// Pull to refresh works on the event screen too: the teammate's new capture is counted at
+    /// once, well before the next 12 s loop round.
+    func testPullToRefreshOnTheEventScreenReadsTheTeamAtOnce() {
+        launch(teammate: "joinsAfter:1")
+        openEvent(eventName: "Pull Event")
+        XCTAssertTrue(waitForCaptured(1), "read 1: the teammate's first lead")
+        let scroll = app.scrollViews.firstMatch
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            .press(forDuration: 0.1, thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        XCTAssertTrue(waitForCaptured(2, timeout: 5), "the pull reads the team's leads")
+    }
+
     private func visibleNotesField() -> XCUIElement {
         // Form virtualizes rows outside the viewport. Find the actual input after scrolling;
         // do not assume a below-the-fold Notes field already exists in the accessibility tree.

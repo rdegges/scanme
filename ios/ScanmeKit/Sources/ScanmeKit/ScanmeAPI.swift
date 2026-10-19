@@ -77,8 +77,9 @@ public actor FakeAPI: ScanmeAPI {
     /// by another rep exists in every event and is stored like any other, so edits to it persist
     /// across pulls), `.vanishes` (present on the first list call for an event, gone on later
     /// ones: the teammate deleted it), `.vanishesAfter(n)` (present on list calls 1...n for an
-    /// event, gone from call n + 1 on).
-    public enum Teammate: Sendable, Equatable { case none, present, vanishes, vanishesAfter(Int) }
+    /// event, gone from call n + 1 on), `.joinsAfter(n)` (present, and a second teammate's
+    /// capture joins it from list call n + 1 on: a rep capturing at the same time).
+    public enum Teammate: Sendable, Equatable { case none, present, vanishes, vanishesAfter(Int), joinsAfter(Int) }
     private let teammate: Teammate
     private var listedEvents: Set<UUID> = []
     private var listCalls: [UUID: Int] = [:]
@@ -109,6 +110,17 @@ public actor FakeAPI: ScanmeAPI {
     private let leaderboardEmpty: Bool
     /// A fourth rep ties Grace on Best Notes, which the server ranks 1, 1, 3, 4.
     private let leaderboardTied: Bool
+    /// Team reads that fail, as at a booth whose Wi-Fi comes and goes: after `skip` good reads,
+    /// the next `fail` lead-list reads (and, counted apart, `fail` event-stats reads) throw a
+    /// network error; later ones succeed. A test taps Retry through the failures to recovery.
+    public struct ReadFaults: Sendable, Equatable {
+        public let skip: Int, fail: Int
+        public init(skip: Int, fail: Int) { self.skip = skip; self.fail = fail }
+        func fails(call: Int) -> Bool { call > skip && call <= skip + fail }
+    }
+    private let readFaults: ReadFaults?
+    private var leadListReads = 0
+    private var statsReads = 0
     /// The server's email lookup: `.none` (default) runs none; `.written` writes an email both
     /// providers agree on; `.review` finds one candidate the rep must check. It covers the
     /// teammate's lead (then seeded without an email) and every lead ingested with neither an
@@ -126,6 +138,7 @@ public actor FakeAPI: ScanmeAPI {
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFault: IngestFault = .none,
         otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false,
         extractionDelay: Duration = .zero, leaderboardEmpty: Bool = false, leaderboardTied: Bool = false,
+        readFaults: ReadFaults? = nil,
         enrichment: Enrichment = .none, enrichmentDelay: Duration = .zero
     ) {
         self.authMethods = authMethods
@@ -151,6 +164,7 @@ public actor FakeAPI: ScanmeAPI {
         self.extractionDelay = extractionDelay
         self.leaderboardEmpty = leaderboardEmpty
         self.leaderboardTied = leaderboardTied
+        self.readFaults = readFaults
         self.enrichment = enrichment
         self.enrichmentDelay = enrichmentDelay
     }
@@ -445,6 +459,8 @@ public actor FakeAPI: ScanmeAPI {
 
     public func listLeads(eventId: UUID) async throws -> LeadListResponse {
         try checkAuth()
+        leadListReads += 1
+        if readFaults?.fails(call: leadListReads) == true { throw URLError(.notConnectedToInternet) }
         guard events.contains(where: { $0.id == eventId }) else {
             throw APIError(status: 404, message: "event not found")  // matches the backend's _get_event
         }
@@ -462,6 +478,24 @@ public actor FakeAPI: ScanmeAPI {
                 let leads = (leadsByEvent[eventId] ?? []).map(withSimulatedExtraction)
                 leadsByEvent[eventId]?.removeAll { $0.id == lead.id }
                 return LeadListResponse(leads: leads, count: leads.count)
+            }
+        }
+        if case .joinsAfter(let before) = teammate {
+            let call = (listCalls[eventId] ?? 0) + 1
+            listCalls[eventId] = call
+            if call == before + 1 {
+                var lead = LeadOut(
+                    id: UUID(), clientUuid: UUID(), eventId: eventId, capturedBy: Self.teammateId,
+                    email: "katherine@example.com", firstName: "Katherine", lastName: "Johnson",
+                    company: "NASA", jobTitle: "Mathematician", country: "United States", notes: nil,
+                    hotFlag: false, scorable: true, sourceType: "manual", extractionState: nil, needsReview: false,
+                    consentBasis: "legitimate_interest", consentMethod: "event_default",
+                    dedupState: "primary", capturedAt: "2026-05-04T10:15:00Z", createdAt: "2026-05-04T10:15:00Z"
+                )
+                lead.capturedByName = "Grace Hopper"
+                lead.updatedAt = "2026-05-04T10:15:00Z"
+                leadsById[lead.id] = lead
+                leadsByEvent[eventId, default: []].insert(lead, at: 0)
             }
         }
         if case .vanishesAfter(let present) = teammate {
@@ -678,6 +712,8 @@ public actor FakeAPI: ScanmeAPI {
 
     public func eventStats(eventId: UUID) async throws -> EventStatsOut {
         try requireEvent(eventId)
+        statsReads += 1
+        if readFaults?.fails(call: statsReads) == true { throw URLError(.notConnectedToInternet) }
         let reps = demoReps()
         return EventStatsOut(
             eventId: eventId, totalLeads: 15, uniqueReps: reps.count, hotLeads: 6,

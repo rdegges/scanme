@@ -28,6 +28,7 @@ enum CapturePersistence {
         for field in LeadField.allCases { before.copy(field, from: lead) }
         let dirty = lead.dirtyFieldsJSON
         let pending = lead.pendingEditSync
+        let lastError = lead.lastError  // Save clears it when it re-queues a stalled edit
         changes()
         do {
             try persist(context)
@@ -35,6 +36,7 @@ enum CapturePersistence {
             for field in LeadField.allCases { lead.copy(field, from: before) }
             lead.dirtyFieldsJSON = dirty
             lead.pendingEditSync = pending
+            lead.lastError = lastError
             throw error
         }
     }

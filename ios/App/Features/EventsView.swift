@@ -250,10 +250,12 @@ private struct CreateEventSheet: View {
 
     private func submit() {
         let event = draft.create
+        let account = env.session.me?.id
         Task {
             let ok = await model.create(
                 event: event,
-                api: env.api
+                api: env.api,
+                stillCurrent: { [env] in account != nil && env.session.me?.id == account }
             )
             if ok { dismiss() }
         }
