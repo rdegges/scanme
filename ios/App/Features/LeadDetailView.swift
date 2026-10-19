@@ -310,6 +310,7 @@ struct LeadDetailView: View {
                 Text(email)
                     .font(Theme.Typography.body)
                     .textSelection(.enabled)
+                    .accessibilityLabel("Email \(email)")
                     .accessibilityIdentifier("lead.enrichment.email")
             }
             if let detail = lookup.detail {

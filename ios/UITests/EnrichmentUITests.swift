@@ -67,7 +67,7 @@ final class EnrichmentUITests: XCTestCase {
         XCTAssertEqual(title.label, "Looking up a work email", "the lookup shows as running")
         XCTAssertTrue(waitForLabel(title, "Found by Sumble and Claude, 93 percent confidence", timeout: 40),
                       "the result lands with no refresh; got \(title.label)")
-        XCTAssertEqual(app.staticTexts["lead.enrichment.email"].label, "grace.hopper@usnavy.example")
+        XCTAssertEqual(app.staticTexts["lead.enrichment.email"].label, "Email grace.hopper@usnavy.example")
         XCTAssertTrue(app.staticTexts["lead.enrichment.simulated"].exists, "a simulated result is labeled")
         XCTAssertFalse(app.buttons["lead.enrichment.use"].exists, "a written email needs no Use this email")
         XCTAssertEqual(email.value as? String, "grace.hopper@usnavy.example", "the open form takes the server's email")
