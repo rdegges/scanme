@@ -112,8 +112,8 @@ def integration_violations(s: Settings) -> list[str]:
     # processing review (spec ENR-1 U4), so every hosted process refuses it.
     if s.enrichment_provider != "disabled" and is_hosted(s):
         problems.append(
-            f"ENRICHMENT_PROVIDER={s.enrichment_provider} is for local and self-hosted "
-            "deployments only; use disabled"
+            f"ENRICHMENT_PROVIDER={s.enrichment_provider} is refused in hosted and production "
+            "deployments until the data processing review (spec ENR-1 U4) closes; use disabled"
         )
     return problems
 

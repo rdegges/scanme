@@ -1,8 +1,9 @@
 """Server-side email enrichment for leads captured without an email (lead pipeline spec ENR-1).
 
 The `EnrichmentProvider` is swappable like the extraction provider: tests and local
-development run the deterministic stub, a self-hosted deployment runs Sumble people search
-and Claude web research side by side (`waterfall`), or Sumble alone (`sumble`). A provider is
+development run the deterministic stub; real lookups run Sumble people search and Claude web
+research side by side (`waterfall`), or Sumble alone (`sumble`), in local, non-production
+deployments only (a process with ENVIRONMENT=production or staging, or RENDER set, refuses it). A provider is
 pure: it takes an `EnrichmentQuery` and returns an `EnrichmentResult`; it never touches the
 database. The enrichment job owns persistence, the quota, and the write-back.
 
