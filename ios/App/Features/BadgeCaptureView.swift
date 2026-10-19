@@ -44,6 +44,8 @@ struct BadgeCaptureView: View {
     @State private var outcomes: [UUID: CaptureOutcome] = [:]
     /// The not-a-badge capture whose options are showing.
     @State private var actingOn: LeadRecord?
+    /// Captures whose outcome was already asked for, so each is asked once.
+    @State private var askedOutcome: Set<UUID> = []
 
     /// Library import limit per pick: enough for a stack of business cards, small enough to sync.
     static let maxImport = 20
@@ -64,6 +66,16 @@ struct BadgeCaptureView: View {
     /// person, so it is not counted again.
     private var capturedCount: Int { live.filter { outcomes[$0.clientUUID] != .merged }.count }
     private var mergedCount: Int { live.filter { outcomes[$0.clientUUID] == .merged }.count }
+
+    /// Captures that have reached the server and finished extraction, but whose outcome has not
+    /// been asked for. Read from the records, so a capture that syncs later (offline at the booth,
+    /// or a slow read finished by a background retry) is asked about too.
+    private var readyForOutcome: [UUID] {
+        live.filter {
+            !askedOutcome.contains($0.clientUUID) && $0.status == .synced && $0.serverLeadID != nil
+                && $0.extractionState != .pending
+        }.map(\.clientUUID)
+    }
 
     var body: some View {
         ZStack {
@@ -87,6 +99,13 @@ struct BadgeCaptureView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task { await prepare() }
         .onDisappear { source?.stop() }
+        .onChange(of: readyForOutcome) { _, ready in
+            for client in ready {
+                guard let record = live.first(where: { $0.clientUUID == client }) else { continue }
+                askedOutcome.insert(client)
+                Task { await resolveOutcome(record) }
+            }
+        }
         .onChange(of: pickerItems) { _, items in
             guard !items.isEmpty else { return }
             Task { await importFromLibrary(items) }
@@ -537,10 +556,8 @@ struct BadgeCaptureView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
             withAnimation(reduceMotion ? nil : Theme.Motion.quick) { flash = false }
         }
-        Task {
-            await sync.sync(record)
-            await resolveOutcome(record)
-        }
+        // Once it syncs and its read finishes, `readyForOutcome` asks the server what became of it.
+        Task { await sync.sync(record) }
     }
 
     /// Ask the server what became of a synced capture, so the strip can say "Already captured —
