@@ -445,6 +445,27 @@ async def test_the_event_pages_work_with_scripting_switched_off(
     await expect(page.get_by_text("Nothing archived yet")).to_be_visible()
 
 
+async def test_the_settings_column_lines_up_with_its_row(portal, browser_page):
+    """AI-4124: `.row-actions { display: flex }` turned the Settings cell of the Events and
+    Team tables into a flex box, so it left the row's table grid and its bottom border sat
+    above the rest of the row."""
+    page = browser_page
+    await otp_sign_in(page, portal, "owner@example.com")
+    await create_event_in_browser(page, portal, name="RSAC 2027", location=LONG_LOCATION)
+    for path in ("/admin/events", "/admin/team"):
+        await page.goto(portal + path)
+        cell = page.locator(".data-table td.row-actions").first
+        await expect(cell).to_be_visible()
+        assert await cell.evaluate("e => getComputedStyle(e).display") == "table-cell", path
+        first = await page.locator(".data-table tbody tr").first.locator("td").first.bounding_box()
+        box = await cell.bounding_box()
+        assert abs(box["y"] - first["y"]) <= 1 and abs(box["height"] - first["height"]) <= 1, (
+            path,
+            box,
+            first,
+        )
+
+
 @pytest.mark.parametrize("width", [1280, 375])
 async def test_a_long_location_is_not_cut_off_in_the_events_list(portal, browser_page, width):
     """Scenario 20 ("long names") and section 4 ("the page and primary actions must remain

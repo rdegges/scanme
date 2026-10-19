@@ -125,7 +125,10 @@ select { font: inherit; padding: .55rem .7rem; border-radius: .6rem; border: 1px
 .person-name { font-weight: 650; }
 .person-email { display: block; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
 .access-removed { color: var(--muted); font-weight: 650; }
-.row-actions { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
+/* The cell stays a table cell (a flex td drops out of the row's grid and its border slips);
+   its controls stack with a gap instead. */
+.row-actions { min-width: 0; }
+.row-actions > * + * { margin-top: .4rem; }
 .inline-form { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
 .inline-form button, .inline-form .button-link { width: auto; flex: 0 0 auto; }
 .inline-form input[type="text"] { flex: 1 1 8rem; min-width: 0; font: inherit; padding: .45rem .6rem; border-radius: .5rem; border: 1px solid var(--border); background: var(--background); color: var(--ink); }
