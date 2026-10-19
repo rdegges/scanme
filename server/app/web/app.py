@@ -2397,6 +2397,15 @@ def _outcome(row) -> str:
     return " · ".join(parts)
 
 
+def _attempts(row) -> int | None:
+    """Tries spent on the current send, or None when there is nothing to count. The worker
+    resets the count to 0 when a send finishes, so a synced lead's 0 does not mean that
+    nothing was tried."""
+    if row.state in ("queued", "running", "failed") and row.attempts:
+        return row.attempts
+    return None
+
+
 def _marketo_values(event: Event) -> dict:
     return {
         "program_id": "" if event.marketo_program_id is None else str(event.marketo_program_id),
@@ -2463,6 +2472,7 @@ async def _marketo_page(
                 "name": _lead_name(lead),
                 "outcome": _outcome(row),
                 "help": _HOLD_HELP.get(row.hold_reason),
+                "attempts": _attempts(row),
                 "last_attempt": _local(row.last_attempt_at, event.timezone),
             }
             for row, lead in rows
