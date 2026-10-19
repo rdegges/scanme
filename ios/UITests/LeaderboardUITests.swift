@@ -123,14 +123,6 @@ final class LeaderboardUITests: XCTestCase {
                 select(board)
                 let empty = anyElement("leaderboard.empty")
                 reveal(empty)
-                // Hittable can still mean "under the bottom edge's fade", which the contrast audit
-                // measures as a failure. Drag the empty state up into clear view first.
-                let window = app.windows.firstMatch.frame
-                if empty.frame.maxY > window.height * 0.8 {
-                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.7))
-                    start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -(empty.frame.maxY - window.height * 0.6))),
-                                withVelocity: .slow, thenHoldForDuration: 0.3)
-                }
                 let area = empty.frame
                 try app.performAccessibilityAudit(for: [.contrast, .sufficientElementDescription, .textClipped]) { issue in
                     guard let element = issue.element else { return false }
