@@ -627,6 +627,13 @@ do {
     c.eq(Export.filename(eventName: "Café Expo: Booth #12 (West)", format: .csv, on: day), "scanme-cafe-expo-booth-12-west-2026-09-03.csv",
          "file names are ASCII, dashed, dated, and typed")
     c.eq(Export.filename(eventName: "🎉", format: .json, on: day), "scanme-event-2026-09-03.json", "an unusable name falls back")
+    // The count shown after an export is the file's, not this phone's.
+    let csv = "Email Address,Notes\r\nada@example.com,\"Met at booth\r\nwants a demo\"\r\ngrace@example.com,\"say \"\"hi\"\"\"\r\n"
+    c.eq(Export.leadCount(in: Data(csv.utf8), format: .csv), 2, "csv lead count skips the header and quoted line breaks")
+    c.eq(Export.leadCount(in: Data("Email Address,First Name".utf8), format: .csv), 0, "a header-only csv holds no lead")
+    c.eq(Export.leadCount(in: Data("a\nb\nc".utf8), format: .csv), 2, "a csv without a trailing line break counts its last row")
+    c.eq(Export.leadCount(in: Data(#"{"event_id":"x","count":21,"leads":[]}"#.utf8), format: .json), 21, "json lead count is the body's count")
+    c.eq(Export.leadCount(in: Data("not json".utf8), format: .json), nil, "an unreadable body has no count")
     ExportFiles.removeAll()
     let url = try ExportFiles.write(Data("a,b\n".utf8), named: "x.csv")
     c.ok(FileManager.default.fileExists(atPath: url.path) && !ExportFiles.isEmpty, "an export is written to the temp folder")
