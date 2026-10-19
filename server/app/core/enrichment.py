@@ -3,9 +3,9 @@
 The `EnrichmentProvider` is swappable like the extraction provider: tests and local
 development run the deterministic stub; real lookups run Sumble people search and Claude web
 research side by side (`waterfall`), or Sumble alone (`sumble`), in local, non-production
-deployments only (a process with ENVIRONMENT=production or staging, or RENDER set, refuses it). A provider is
-pure: it takes an `EnrichmentQuery` and returns an `EnrichmentResult`; it never touches the
-database. The enrichment job owns persistence, the quota, and the write-back.
+deployments only (a process with ENVIRONMENT=production or staging, or RENDER set, refuses it).
+A provider is pure: it takes an `EnrichmentQuery` and returns an `EnrichmentResult`; it never
+touches the database. The enrichment job owns persistence, the quota, and the write-back.
 
 Only the query's fields leave the deployment: the badge name and company always, and the
 optional badge details (job title, city, state, country, LinkedIn URL) as hints for Claude's
