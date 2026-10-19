@@ -442,11 +442,22 @@ def test_failed_job_and_missing_request_id_are_retryable():
         assert err.value.retryable
 
 
-def test_garbage_response_is_retryable():
-    fake = SumbleFake(steps=[(200, ["not", "an", "object"])])
+@pytest.mark.parametrize(
+    "body",
+    [["not", "an", "object"], {}, {"status": "succeeded"}, {"people": None},
+     {"status": "succeeded", "people": {"person_id": 1}}],
+)  # fmt: skip
+def test_garbage_response_is_retryable(body):
+    fake = SumbleFake(steps=[(200, body)])
     with pytest.raises(SumbleError) as err:
         find(fake)
     assert err.value.retryable and err.value.code == "sumble_bad_response"
+
+
+def test_an_empty_people_list_is_a_clean_miss():
+    empty = (200, {"credits_used": 0, "status": "succeeded", "people": []})
+    fake = SumbleFake(steps=[empty, empty])
+    assert find(fake).email is None and len(fake.bodies) == 2
 
 
 def test_expired_deadline_sends_nothing():

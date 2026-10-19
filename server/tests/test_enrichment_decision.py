@@ -356,6 +356,60 @@ def test_waterfall_never_waits_past_its_deadline(monkeypatch):
     assert not is_writable(r)
 
 
+HINTED = EnrichmentQuery(
+    "Ann", "Lee", "Acme", job_title="CISO", city="Austin", state="TX", country="US",
+    linkedin_url="https://www.linkedin.com/in/annlee",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("sumble_email", "claude_email", "confidence"),
+    [("ann.lee@acme.com", "ann.lee@acme.com", 0.86), (None, "ann.lee@acme.com", 0.99),
+     ("ann.lee@acme.com", "alee@acme.com", 0.93), (None, "", 0.0)],
+)  # fmt: skip
+def test_hints_never_change_the_decision(sumble_email, claude_email, confidence):
+    def run(query):
+        s = SumbleFake(
+            search=hits("Ann Lee", "Acme") if sumble_email else hits("Bob Smith", "Acme"),
+            reveal=revealed(sumble_email or ""),
+        )
+        method = "inferred" if claude_email else "none"
+        c = FakeAnthropic(*claude_replies(claude_email, confidence, method))
+        return waterfall(s, c).enrich(query)
+
+    plain, hinted = run(ANN), run(HINTED)
+    assert hinted == plain
+
+
+def test_only_query_fields_leave_and_hints_go_only_to_claude():
+    # A lead carries more than the query. Only the query's fields may reach a provider.
+    lead = {
+        "first_name": "Ann", "last_name": "Lee", "company": "Acme", "job_title": "CISO",
+        "city": "Austin", "state": "TX", "country": "US",
+        "linkedin_url": "https://www.linkedin.com/in/annlee",
+        "phone_raw": "+1-555-0100-SENTINEL", "notes": "NOTES-SENTINEL talked about pricing",
+        "answers": {"budget": "ANSWER-SENTINEL"}, "email": "EMAIL-SENTINEL@acme.com",
+    }  # fmt: skip
+    with pytest.raises(TypeError):
+        EnrichmentQuery.build("Ann", "Lee", "Acme", phone="x")  # type: ignore[call-arg]
+    query = EnrichmentQuery.build(
+        lead["first_name"], lead["last_name"], lead["company"],
+        **{k: lead[k] for k in ("job_title", "city", "state", "country", "linkedin_url")},
+    )  # fmt: skip
+    assert query == HINTED
+    s = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    c = FakeAnthropic(*claude_replies("ann.lee@acme.com", 0.9))
+    waterfall(s, c).enrich(query)
+    sumble_out = repr([r.content for r in s.requests]) + repr([str(r.url) for r in s.requests])
+    claude_out = repr(c.calls)
+    for sentinel in ("SENTINEL", "pricing"):
+        assert sentinel not in sumble_out and sentinel not in claude_out
+    for hint in ("CISO", "Austin", "linkedin.com/in/annlee", '"TX"', '"US"'):
+        assert hint not in sumble_out
+    for hint in ("CISO", "Austin", "TX", "linkedin.com/in/annlee"):
+        assert hint in claude_out
+
+
 def sumble_only(fake: SumbleFake) -> SumbleOnlyProvider:
     clock = FakeClock()
     return SumbleOnlyProvider(

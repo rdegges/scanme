@@ -9,7 +9,9 @@ domain of Sumble's reveal, a person matched at the badge employer, for Claude's)
 never vouches for itself, so Claude alone is always unconfirmed.
 
 Two providers that return the same mailbox agree; their confidence is the higher of the two,
-raised to 0.90 when they cite at least two independent sites. The decision runs on the cited
+raised to 0.90 when they cite at least two independent sites. The optional badge details
+(job title, location, LinkedIn URL) go only into Claude's person prompt, as hints to pick the
+right person; the gate and the decision never see them. The decision runs on the cited
 URLs in memory; none are stored. Prompts, tools, and the agreement rules are ports of the
 enrichment benchmark (its v3 research prompt, calibrated on held-out leads).
 """
@@ -468,11 +470,36 @@ class Company:
     notes: str = ""
 
 
+_HINT_LABELS = {
+    "job_title": "job title",
+    "city": "city",
+    "state": "state",
+    "country": "country",
+    "linkedin_url": "LinkedIn URL",
+}
+
+
 def person_prompt(q: EnrichmentQuery, co: Company, candidate: str) -> str:
     lines = [
         "PERSON LOOKUP\n",
         f"Badge as scanned: first={_go_quote(q.first_name)} last={_go_quote(q.last_name)} "
         f"company={_go_quote(q.company)}",
+    ]
+    hints = q.hints()
+    if hints:
+        # Hints only help pick the right person; the decision never sees them. Absent ones are
+        # omitted, so a query without hints gets the benchmark's prompt unchanged.
+        lines.append(
+            "Details from the badge (may be incomplete or misread; use them to pick the right "
+            "person, never as proof of an address):"
+        )
+        lines += [f"  {_HINT_LABELS[k]}: {_go_quote(v)}" for k, v in hints.items()]
+        if "linkedin_url" in hints:
+            lines.append(
+                "  The LinkedIn profile, if it shows this name, is strong evidence of who the "
+                "person is. It is not evidence of an email address."
+            )
+    lines += [
         "",
         "Company research already done:",
         f"  domain={_go_quote(co.domain)} pattern={_go_quote(co.pattern)} "

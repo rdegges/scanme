@@ -10,6 +10,10 @@ Status codes: 400, 404 and 422 are Sumble refusing the query itself, so the answ
 found"; 401 and 403 (bad key, no beta access) are a non-retryable failure; 408, 425, 429, 5xx,
 and timeouts are retried with backoff inside the deadline and are retryable after it.
 
+Only the badge name and company are sent. The optional badge details are not: the benchmark
+dropped job-title searches because they added cost and found nobody new, and the search
+returns no title or location to break a tie on.
+
 The name and employer rules are a port of the enrichment benchmark's, with its test vectors.
 """
 
@@ -379,6 +383,10 @@ class SumbleClient:
                 ans.credits += credits
             status = data.get("status")
             if status in (None, "", "succeeded"):
+                # A finished job always lists people (maybe none). Without the list, a garbled
+                # answer would pass as a clean "not found" and never be retried.
+                if not isinstance(data.get("people"), list):
+                    raise SumbleError("sumble_bad_response", retryable=True)
                 return data
             if status == "failed":
                 raise SumbleError("sumble_job_failed", retryable=True)
