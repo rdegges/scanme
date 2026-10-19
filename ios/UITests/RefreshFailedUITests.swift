@@ -42,7 +42,9 @@ final class RefreshFailedUITests: XCTestCase {
         return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
-    /// Retry while the reads still fail keeps the notice and its Retry; the next Retry recovers.
+    /// Retry while the reads still fail keeps the notice and its Retry; a later Retry recovers.
+    /// The fake fails three reads in a row, so one 12 s loop round landing between the steps on a
+    /// slow runner still leaves the first Retry failing; recovery then takes one or two more taps.
     private func retryThroughOneFailureToRecovery(_ id: String) {
         let retry = app.buttons["\(id).refreshRetry"]
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
@@ -50,12 +52,15 @@ final class RefreshFailedUITests: XCTestCase {
         sleep(2)  // the failing read lands
         XCTAssertTrue(notice(id).exists, "still failing: the notice stays")
         XCTAssertTrue(retry.exists, "and Retry is still offered")
-        retry.tap()
+        for _ in 0..<3 where notice(id).exists {
+            if retry.isHittable, retry.isEnabled { retry.tap() }
+            _ = gone(notice(id), timeout: 3)
+        }
         XCTAssertTrue(gone(notice(id)), "a read that succeeds removes the notice")
     }
 
     func testEventScreenSaysItsRefreshFailedAndRecovers() {
-        launch(listFails: "0:2")
+        launch(listFails: "0:3")
         openEvent("Patchy Event")
         XCTAssertTrue(notice("event").waitForExistence(timeout: 10), "read 1 failed")
         let shot = XCTAttachment(screenshot: app.screenshot())
@@ -68,7 +73,7 @@ final class RefreshFailedUITests: XCTestCase {
     }
 
     func testLeadListSaysItsRefreshFailedAndRecovers() {
-        launch(listFails: "1:2")
+        launch(listFails: "1:3")
         openEvent("Patchy List")
         let leads = app.buttons["event.viewLeads"]
         XCTAssertTrue(leads.waitForExistence(timeout: 5))
@@ -80,7 +85,7 @@ final class RefreshFailedUITests: XCTestCase {
     }
 
     func testStatsSayTheirRefreshFailedAndRecover() {
-        launch(listFails: "1:2")
+        launch(listFails: "1:3")
         openEvent("Patchy Stats")
         let stats = app.buttons["event.stats"]
         XCTAssertTrue(stats.waitForExistence(timeout: 5))
