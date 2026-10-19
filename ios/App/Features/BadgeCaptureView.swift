@@ -64,8 +64,16 @@ struct BadgeCaptureView: View {
 
     /// People captured this session: a capture the server merged into an earlier lead is the same
     /// person, so it is not counted again.
-    private var capturedCount: Int { live.filter { outcomes[$0.clientUUID] != .merged }.count }
-    private var mergedCount: Int { live.filter { outcomes[$0.clientUUID] == .merged }.count }
+    private var capturedCount: Int { live.filter { outcome(for: $0) != .merged }.count }
+    private var mergedCount: Int { live.filter { outcome(for: $0) == .merged }.count }
+
+    /// What the strip shows for a capture now: a "nothing on it" state ends as soon as the lead has
+    /// a contact field, so a capture the rep completed by hand reads as normal again.
+    private func outcome(for lead: LeadRecord) -> CaptureOutcome {
+        let hasContact = [lead.email, lead.firstName, lead.lastName, lead.company, lead.jobTitle, lead.phoneRaw]
+            .contains { !($0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        return CaptureOutcome.current(outcomes[lead.clientUUID], localHasContact: hasContact)
+    }
 
     /// Captures that have reached the server and finished extraction, but whose outcome has not
     /// been asked for. Read from the records, so a capture that syncs later (offline at the booth,
@@ -122,7 +130,7 @@ struct BadgeCaptureView: View {
             Button("Keep it") { }
                 .accessibilityIdentifier("capture.outcome.keep")
         } message: { lead in
-            Text(outcomes[lead.clientUUID] == .unreadable
+            Text(outcome(for: lead) == .unreadable
                  ? "The photo is saved with this lead, marked Needs review. Enter the details by hand, or delete it and take a clearer photo."
                  : "scanme found no name, email, or company in this photo. It is saved as a lead marked Needs review.")
         }
@@ -267,7 +275,7 @@ struct BadgeCaptureView: View {
             if let progress = importProgress {
                 banner("Importing photo \(progress.done) of \(progress.total)…")
                     .accessibilityIdentifier("capture.importProgress")
-            } else if let latest = live.first, let outcome = outcomes[latest.clientUUID],
+            } else if let latest = live.first, case let outcome = outcome(for: latest),
                       outcome == .notABadge || outcome == .unreadable {
                 banner(outcome == .notABadge
                        ? "That photo doesn't look like a badge. Tap it below to retake or enter details."
@@ -314,7 +322,7 @@ struct BadgeCaptureView: View {
                 HStack(spacing: Theme.Spacing.sm) {
                     ForEach(live) { lead in
                         RecentCaptureChip(lead: lead,
-                                          outcome: outcomes[lead.clientUUID] ?? .saved,
+                                          outcome: outcome(for: lead),
                                           onTap: { open(lead) },
                                           onHot: { toggleHot(lead) })
                     }
@@ -328,15 +336,15 @@ struct BadgeCaptureView: View {
 
     /// A chip with nothing on it offers its options; any other opens the lead's review.
     private func open(_ lead: LeadRecord) {
-        switch outcomes[lead.clientUUID] {
-        case .notABadge?, .unreadable?: actingOn = lead
+        switch outcome(for: lead) {
+        case .notABadge, .unreadable: actingOn = lead
         default: reviewing = lead
         }
     }
 
     private func outcomeTitle(_ lead: LeadRecord?) -> String {
         guard let lead else { return "" }
-        return outcomes[lead.clientUUID] == .unreadable ? "This photo couldn't be read" : "This doesn't look like a badge"
+        return outcome(for: lead) == .unreadable ? "This photo couldn't be read" : "This doesn't look like a badge"
     }
 
     private var controls: some View {

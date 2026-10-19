@@ -261,6 +261,30 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertTrue(app.buttons["capture.shutter"].isHittable, "The shutter is ready for the retake.")
     }
 
+    /// Once the rep types the details in, the capture is a normal one: no warning, normal review.
+    func testNonBadgeEnteredByHandBecomesANormalCapture() {
+        launch(["UITEST_EXTRACTION": "non_badge"])
+        openNewEvent("Fixed Booth")
+        app.buttons["event.scan"].tapWhenHittable()
+        app.buttons["capture.shutter"].tapWhenHittable()
+        let chip = app.buttons["capture.recent.review"].firstMatch
+        let notBadge = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Not a badge?'"), object: chip)
+        XCTAssertEqual(XCTWaiter().wait(for: [notBadge], timeout: 15), .completed)
+        chip.tap()
+        app.buttons["Enter details by hand"].firstMatch.tapWhenHittable()
+        let first = app.textFields["lead.firstName"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        first.tap()
+        first.typeOnceFocused("Rosa")
+        app.buttons["lead.keyboardDone"].tapWhenHittable()
+        app.buttons["lead.save"].tapWhenHittable()
+        let named = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Rosa'"), object: chip)
+        XCTAssertEqual(XCTWaiter().wait(for: [named], timeout: 10), .completed, "Chip reads \(chip.label)")
+        XCTAssertFalse(anyElement("capture.outcomeBanner").exists, "The warning is gone once the details are in.")
+        chip.tap()
+        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5), "The chip opens normal review again.")
+    }
+
     func testNonBadgeKeepLeavesTheLeadForReview() {
         launch(["UITEST_EXTRACTION": "non_badge"])
         openNewEvent("Keep Booth")

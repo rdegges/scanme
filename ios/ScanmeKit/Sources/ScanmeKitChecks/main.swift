@@ -1196,6 +1196,12 @@ func demoPolishChecks() async {
         c.eq(try await fake.listLeads(eventId: event.id).count, 2, "the duplicate photo is not listed")
     } catch { c.ok(false, "dedup fake threw: \(error)") }
 
+    c.eq(CaptureOutcome.current(.notABadge, localHasContact: true), .saved,
+         "a not-a-badge capture the rep filled in by hand is a normal capture again")
+    c.eq(CaptureOutcome.current(.unreadable, localHasContact: false), .unreadable, "still empty: still unreadable")
+    c.eq(CaptureOutcome.current(.merged, localHasContact: true), .merged, "merged stays merged")
+    c.eq(CaptureOutcome.current(nil, localHasContact: false), .saved, "not asked yet: a normal capture")
+
     print("SyncErrorText")
     c.eq(SyncErrorText.forRep("422: request failed"),
          "This lead wasn't saved to the server. Some details weren't accepted. Open the lead, check the email and answers, then save.",

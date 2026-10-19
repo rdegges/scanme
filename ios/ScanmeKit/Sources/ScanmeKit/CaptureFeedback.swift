@@ -34,6 +34,16 @@ public enum CaptureOutcome: Sendable, Equatable {
         default: return .saved
         }
     }
+
+    /// The outcome to show now. "Not a badge" and "unreadable" describe a lead with nothing on it,
+    /// so they end once anyone fills in a contact field (the rep entering it by hand, or a pull).
+    public static func current(_ stored: CaptureOutcome?, localHasContact: Bool) -> CaptureOutcome {
+        guard let stored else { return .saved }
+        switch stored {
+        case .notABadge, .unreadable: return localHasContact ? .saved : stored
+        case .saved, .merged: return stored
+        }
+    }
 }
 
 /// Plain words for the sync errors a rep sees. `SyncService` stores "<status>: <server detail>"
