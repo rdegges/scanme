@@ -1427,9 +1427,7 @@ async def event_leads(
         rows=[
             {
                 "lead": lead,
-                "name": " ".join(p for p in (lead.first_name, lead.last_name) if p)
-                or lead.full_name_raw
-                or "",
+                "name": _lead_name(lead),
                 "captured_by": names.get(lead.captured_by, "Unknown"),
                 "captured_local": _local(lead.captured_at, event.timezone),
             }
@@ -1825,10 +1823,7 @@ async def lead_delete(
             user=user,
             event=event,
             lead=lead,
-            lead_name=" ".join(p for p in (lead.first_name, lead.last_name) if p)
-            or lead.full_name_raw
-            or lead.email
-            or "this lead",
+            lead_name=_lead_name(lead),
             csrf_token=sessions.csrf_token(secret),
         )
     try:
@@ -2220,6 +2215,7 @@ _CHECK_REFUSALS = {
 
 
 def _lead_name(lead: Lead) -> str:
+    """The one name a lead goes by on every portal page; "Unnamed lead" when it has none."""
     return (
         " ".join(p for p in (lead.first_name, lead.last_name) if p)
         or lead.full_name_raw

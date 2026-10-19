@@ -740,6 +740,20 @@ async def test_the_consent_decision_and_its_time_are_shown(browser, client):
     assert "<dt>Consent basis</dt>" in page
 
 
+async def test_a_lead_without_a_name_goes_by_one_name_everywhere(browser, client):
+    """AI-4124: the same lead was "(no name)" in the list, its email or "Lead" on its page,
+    and "Unnamed lead" on the Marketo page."""
+    o, ev = await _setup(browser, client)
+    lead = await _ingest(client, o, ev, email="nameless@example.com")
+    listing = await browser.get(f"/admin/events/{ev}/leads")
+    assert f'href="/admin/leads/{lead["id"]}">Unnamed lead</a>' in listing.text
+    assert "(no name)" not in listing.text
+    detail = await browser.get(f"/admin/leads/{lead['id']}")
+    assert "<h1>Unnamed lead</h1>" in detail.text
+    confirm = await _post(browser, f"/admin/leads/{lead['id']}/delete", detail)
+    assert "Unnamed lead" in confirm.text and "nameless@example.com" in confirm.text
+
+
 async def test_export_page_counts_and_files_match_the_api(browser, client):
     o, ev = await _setup(browser, client)
     await _ingest(

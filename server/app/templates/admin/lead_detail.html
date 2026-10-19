@@ -4,7 +4,7 @@
 {% block content %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › <a href="/admin/events/{{ event.id }}/leads">Leads</a> › Lead</nav>
 <div class="page-head">
-  <h1>{{ (values.first_name ~ " " ~ values.last_name).strip() or lead.full_name_raw or lead.email or "Lead" }}</h1>
+  <h1>{{ (values.first_name ~ " " ~ values.last_name).strip() or lead.full_name_raw or "Unnamed lead" }}</h1>
   <span class="page-actions">
     {% if photo == "stored" %}<a class="secondary button-link" href="/admin/leads/{{ lead.id }}/photo">Download original photo</a>{% endif %}
   </span>
