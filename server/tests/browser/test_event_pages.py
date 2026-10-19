@@ -150,6 +150,11 @@ async def test_an_event_is_created_edited_and_archived_with_the_keyboard_alone(
     await page.keyboard.press("Space")
     await expect(leaderboard).not_to_be_checked()
     await page.keyboard.press("Tab")
+    lookup = page.get_by_label("Auto-look-up missing work emails")
+    await expect(lookup).to_be_focused()
+    await assert_focus_is_visible(lookup)
+    await expect(lookup).not_to_be_checked()
+    await page.keyboard.press("Tab")
 
     create = page.get_by_role("button", name="Create event")
     await expect(create).to_be_focused()
