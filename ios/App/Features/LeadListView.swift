@@ -296,24 +296,31 @@ private struct LeadRow: View {
                         capturedBy: lead.capturedBy, capturedByName: lead.capturedByName,
                         updatedBy: lead.updatedBy, updatedByName: lead.updatedByName, me: me
                     ) {
+                        // Two names rarely fit one line beside the chip; wrap instead of cutting "edited by…".
                         Text(attribution)
                             .font(Theme.Typography.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("lead.attribution")
                     }
                 }
                 Spacer(minLength: Theme.Spacing.sm)
-                SyncStatusChip(status: lead.syncDisplay)
+                // Synced is the normal state, so it carries no pill: only a lead that is waiting,
+                // sending, or failed stands out in the list. The lead screen still shows every state.
+                if lead.syncDisplay != .synced {
+                    SyncStatusChip(status: lead.syncDisplay)
+                }
             }
 
             if let error = lead.lastError, !error.isEmpty {
                 // A failed lead's error and the sign-in prompt both need the rep to act.
                 if lead.lastErrorNeedsRep {
-                    Text(error)
+                    Text(SyncErrorText.forRep(error))
                         .font(Theme.Typography.caption)
                         .foregroundStyle(Theme.Palette.error)
-                        .lineLimit(2)
+                        .lineLimit(3)
+                        .accessibilityIdentifier("lead.error")
                 } else {
                     // The last send failed but is retried (or is being sent now): the lead is safe
                     // on this phone, so say that instead of showing the error in red.

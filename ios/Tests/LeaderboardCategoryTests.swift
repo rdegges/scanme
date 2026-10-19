@@ -31,7 +31,7 @@ final class LeaderboardCategoryTests: XCTestCase {
 
     func testEachBoardLeadsWithTheNumberItRanksBy() {
         let s = standing(score: 29, notes: 5, total: 6, hot: 3, noteRate: 5.0 / 6.0)
-        XCTAssertEqual(Category.mostLeads.measure(s), "29")
+        XCTAssertEqual(Category.mostLeads.measure(s), "29 pts")
         XCTAssertEqual(Category.bestNotes.measure(s), "83%")
         XCTAssertEqual(Category.mostHot.measure(s), "3 hot")
     }
@@ -50,7 +50,7 @@ final class LeaderboardCategoryTests: XCTestCase {
 
     func testSpokenMeasureCarriesTheUnit() {
         let s = standing(score: 19, notes: 3, total: 5, hot: 2, noteRate: 0.6)
-        XCTAssertEqual(Category.mostLeads.spokenMeasure(s), "score 19")
+        XCTAssertEqual(Category.mostLeads.spokenMeasure(s), "19 points")
         XCTAssertEqual(Category.bestNotes.spokenMeasure(s), "note rate 60%")
         XCTAssertEqual(Category.mostHot.spokenMeasure(s), "2 hot leads")
     }
@@ -69,6 +69,23 @@ final class LeaderboardCategoryTests: XCTestCase {
         let two = standing(notes: 1, total: 2, hot: 1, noteRate: 0.5)
         XCTAssertEqual(StandingRow(standing: two, category: .bestNotes, isMe: false).metric, "1 of 2 leads have notes")
         XCTAssertEqual(StandingRow(standing: two, category: .mostHot, isMe: false).metric, "1 of 2 leads are hot")
+    }
+
+    /// The score board names its unit and counts every lead, as `/stats/me` does: a rep with 6 leads,
+    /// 4 of them scorable, reads "6 leads", matching the "Your event" tile above it.
+    func testScoreBoardRowCountsEveryLeadWithPlurals() {
+        let six = standing(score: 11, notes: 1, total: 6)
+        XCTAssertEqual(StandingRow(standing: six, category: .mostLeads, isMe: false).metric, "6 leads · 1 with notes")
+        let one = standing(score: 3, notes: 0, total: 1)
+        XCTAssertEqual(StandingRow(standing: one, category: .mostLeads, isMe: false).metric, "1 lead · 0 with notes")
+        XCTAssertEqual(Category.mostLeads.rawValue, "Top Score", "The board ranks by points, so it says so.")
+        XCTAssertEqual(Category.mostLeads.spokenMeasure(standing(score: 1)), "1 point")
+    }
+
+    /// Reduce Motion: no confetti and no bouncing trophy; otherwise the #1 moment animates.
+    func testFirstPlaceCelebrationRespectsReduceMotion() {
+        XCTAssertFalse(EventStatsView.celebrates(reduceMotion: true))
+        XCTAssertTrue(EventStatsView.celebrates(reduceMotion: false))
     }
 
     /// Every board has its own empty message, and its icon is a real SF Symbol: an unknown symbol

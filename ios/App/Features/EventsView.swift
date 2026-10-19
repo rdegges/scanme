@@ -6,9 +6,12 @@ import SwiftUI
 struct EventsView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(SyncService.self) private var sync
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model = EventsModel()
     @State private var showingCreate = false
     @State private var showingSettings = false
+    @State private var showingHowItWorks = false
+    @State private var explainingSync = false
 
     var body: some View {
         NavigationStack {
@@ -24,6 +27,12 @@ struct EventsView: View {
                 .sheet(isPresented: $showingSettings) {
                     SettingsView()
                 }
+                .sheet(isPresented: $showingHowItWorks) { HowItWorksView() }
+                .alert(syncAlertTitle, isPresented: $explainingSync) {
+                    Button("OK", role: .cancel) { }
+                } message: {
+                    Text(syncAlertMessage)
+                }
                 .task { await model.load(api: env.api) }
                 .refreshable { await model.load(api: env.api) }
         }
@@ -35,13 +44,11 @@ struct EventsView: View {
     @ViewBuilder
     private var content: some View {
         VStack(spacing: 0) {
-            Picker("Show", selection: $model.scope) {
-                ForEach(EventScope.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
+            scopePicker
             .padding(.horizontal, Theme.Spacing.md)
             .padding(.vertical, Theme.Spacing.xs)
             .accessibilityIdentifier("events.scope")
+            if sync.failedCount > 0 { failedSyncBanner }
             if model.events.isEmpty, model.isLoading {
                 ScanmeLoadingState(label: "Loading events…")
             } else if model.events.isEmpty, let message = model.errorMessage {
@@ -65,6 +72,24 @@ struct EventsView: View {
             } else {
                 eventList
             }
+        }
+    }
+
+    /// Segments keep their system height at every text size, so accessibility sizes clip their
+    /// labels. There, a native menu shows the full label at the reader's size (as the lead list does).
+    @ViewBuilder
+    private var scopePicker: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            Picker("Show events", selection: $model.scope) {
+                ForEach(EventScope.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        } else {
+            Picker("Show", selection: $model.scope) {
+                ForEach(EventScope.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
         }
     }
 
@@ -133,27 +158,28 @@ struct EventsView: View {
                     Section(orgName) { Text(email) }
                 }
                 Button("Settings", systemImage: "gearshape") { showingSettings = true }
+                Button("How scanme works", systemImage: "questionmark.circle") { showingHowItWorks = true }
             } label: {
-                Label(orgName, systemImage: "building.2")
+                // A person, not a building: this is the rep's account, with the company named inside.
+                Label("Account", systemImage: "person.crop.circle")
                     .font(Theme.Typography.secondary)
             }
-            .accessibilityLabel("Organization \(orgName) and account menu")
+            .accessibilityLabel("Account and settings")
+            .accessibilityHint("Signed in to \(orgName)")
             .accessibilityIdentifier("events.accountMenu")
         }
 
         ToolbarItem(placement: .topBarTrailing) {
-            if sync.failedCount > 0 {
-                let queued = sync.pendingCount > 0 ? "\(sync.pendingCount) queued · " : ""
-                Label("\(queued)\(sync.failedCount) failed", systemImage: "exclamationmark.triangle")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Palette.error)
-                    .accessibilityLabel("\(sync.failedCount) leads failed to sync; open the event's lead list to retry")
-                    .accessibilityIdentifier("events.failed")
-            } else if sync.pendingCount > 0 {
-                Label("\(sync.pendingCount) queued", systemImage: "arrow.triangle.2.circlepath")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Palette.warning)
-                    .accessibilityLabel("\(sync.pendingCount) leads queued to sync")
+            // A failed sync is a red row above the events (`failedSyncBanner`): the iOS 26 glass bar
+            // draws only a toolbar item's icon, in its own color, so a red warning there said nothing.
+            if sync.pendingCount > 0 {
+                Button { explainingSync = true } label: {
+                    Label("\(StatsCopy.count(sync.pendingCount, "lead")) to sync", systemImage: "arrow.triangle.2.circlepath")
+                        .labelStyle(.titleAndIcon)
+                        .font(Theme.Typography.caption.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.warning)
+                }
+                .accessibilityIdentifier("events.queued")
             }
         }
 
@@ -167,6 +193,52 @@ struct EventsView: View {
                 .accessibilityIdentifier("events.create")
             }
         }
+    }
+
+    /// Leads the server did not take: the words and the error color, full width, where the rep
+    /// looks first. Tapping it explains what to do.
+    private var failedSyncBanner: some View {
+        Button { explainingSync = true } label: {
+            HStack(spacing: Theme.Spacing.sm) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .accessibilityHidden(true)
+                Text("\(StatsCopy.count(sync.failedCount, "lead")) not synced")
+                    .font(Theme.Typography.secondary.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Theme.Spacing.sm)
+                Text("What to do")
+                    .font(Theme.Typography.caption.weight(.semibold))
+                Image(systemName: "chevron.right")
+                    .font(Theme.Typography.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.Palette.error)
+            .padding(.horizontal, Theme.Spacing.md)
+            .padding(.vertical, Theme.Spacing.sm)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(Theme.Palette.error.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, Theme.Spacing.md)
+        .padding(.bottom, Theme.Spacing.xs)
+        .accessibilityLabel("\(StatsCopy.count(sync.failedCount, "lead")) not synced")
+        .accessibilityHint("Explains how to fix them")
+        .accessibilityIdentifier("events.failed")
+    }
+
+    private var syncAlertTitle: String {
+        sync.failedCount > 0 ? "\(StatsCopy.count(sync.failedCount, "lead")) didn't sync" : "Leads waiting to sync"
+    }
+
+    private var syncAlertMessage: String {
+        let waiting = sync.pendingCount > 0
+            ? "\(StatsCopy.count(sync.pendingCount, "lead")) \(sync.pendingCount == 1 ? "is" : "are") saved on this iPhone and will sync on their own. "
+            : ""
+        guard sync.failedCount > 0 else { return waiting + "Nothing is lost. Keep capturing." }
+        return waiting + "The server didn't accept \(sync.failedCount == 1 ? "one lead" : "some leads"). "
+            + "Open the event, tap View leads, check the lead marked Failed, then swipe left on it and tap Retry."
     }
 
     /// The deployment's company name (from /me), falling back before /me resolves.

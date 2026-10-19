@@ -60,8 +60,10 @@ jobs:
       # Per-class times from run 37729138908: shard 1 = 1239 s of UI tests, shard 2 = 1239 s of UI
       # tests, shard 3 = 1093 s of UI tests plus 7 s of unit tests. Shard 3 gets the lightest load
       # because new classes land there. To rebalance, move class names between these lists.
+      # DemoPolishUITests (about 8 min locally) went to shard 1, the fastest measured job, so
+      # shard 3 keeps its spare time for the next new class.
       SHARD1_CLASSES: >-
-        CaptureFlowUITests EventsAdminUITests LargeTextUITests LeadDetailUITests
+        CaptureFlowUITests DemoPolishUITests EventsAdminUITests LargeTextUITests LeadDetailUITests
         LocalBackendUITests LocalDataUITests SharedLeadSyncUITests SignInUITests
         StatsHourLabelUITests TeamUITests
       SHARD2_CLASSES: >-

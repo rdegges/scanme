@@ -229,9 +229,11 @@ struct ScanmeEmptyState<Actions: View>: View {
                 Text(title).font(Theme.Typography.title)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                // Not `.secondary`: on a card surface that gray only nearly reaches 4.5:1, and the
+                // accessibility audit fails it depending on where the text lands.
                 Text(message)
                     .font(Theme.Typography.secondary)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary.opacity(0.75))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }

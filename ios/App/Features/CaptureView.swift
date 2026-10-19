@@ -21,6 +21,9 @@ struct CaptureView: View {
     @State private var saveError: String?
     @State private var confirmingDiscard = false
     @State private var didFocus = false
+    @State private var showEmailError = false
+    /// The field Next is moving to. It is scrolled in first, and focused once its row exists.
+    @State private var scrollTarget: LeadEntryField?
     @FocusState private var focusedField: LeadEntryField?
 
     // Pushed onto the event's navigation stack, so it must not wrap itself in another
@@ -32,10 +35,12 @@ struct CaptureView: View {
             ScrollViewReader { proxy in
                 form
                     // The form ends at Save, so with the keyboard up it shows only a few rows
-                    // and builds no others; a row it has not built cannot take focus. Scroll the
-                    // focused field in when focus moves, and again once the keyboard settles.
-                    .onChange(of: focusedField) { _, field in
-                        if let field { proxy.scrollTo(field) }
+                    // and builds no others; a row it has not built cannot take focus. Next scrolls
+                    // the next row in and focuses it again once built (`move(to:)`): scrolling on
+                    // the focus change alone left a focus that missed its row off the form. The
+                    // keyboard settling scrolls the focused field back into view.
+                    .onChange(of: scrollTarget) { _, field in
+                        if let field { proxy.scrollTo(field, anchor: .center) }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                         if let focusedField { proxy.scrollTo(focusedField) }
@@ -56,7 +61,7 @@ struct CaptureView: View {
                     .textContentType(.givenName)
                     .focused($focusedField, equals: .firstName)
                     .submitLabel(.next)
-                    .onSubmit { focusedField = .lastName }
+                    .onSubmit { move(to: .lastName) }
                     .accessibilityIdentifier("capture.firstName")
                     .formFieldLabel("First name")
                     .id(LeadEntryField.firstName)
@@ -64,7 +69,7 @@ struct CaptureView: View {
                     .textContentType(.familyName)
                     .focused($focusedField, equals: .lastName)
                     .submitLabel(.next)
-                    .onSubmit { focusedField = .company }
+                    .onSubmit { move(to: .company) }
                     .accessibilityIdentifier("capture.lastName")
                     .formFieldLabel("Last name")
                     .id(LeadEntryField.lastName)
@@ -72,7 +77,7 @@ struct CaptureView: View {
                     .textContentType(.organizationName)
                     .focused($focusedField, equals: .company)
                     .submitLabel(.next)
-                    .onSubmit { focusedField = .jobTitle }
+                    .onSubmit { move(to: .jobTitle) }
                     .accessibilityIdentifier("capture.company")
                     .formFieldLabel("Company")
                     .id(LeadEntryField.company)
@@ -80,7 +85,7 @@ struct CaptureView: View {
                     .textContentType(.jobTitle)
                     .focused($focusedField, equals: .jobTitle)
                     .submitLabel(.next)
-                    .onSubmit { focusedField = .email }
+                    .onSubmit { move(to: .email) }
                     .accessibilityIdentifier("capture.jobTitle")
                     .formFieldLabel("Job title")
                     .id(LeadEntryField.jobTitle)
@@ -94,10 +99,25 @@ struct CaptureView: View {
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .email)
                     .submitLabel(.next)
-                    .onSubmit { focusedField = .phone }
+                    .onSubmit { move(to: .phone) }
                     .accessibilityIdentifier("capture.email")
                     .formFieldLabel("Email")
+                    .onChange(of: model.email) { _, _ in
+                        if showEmailError, !model.emailIsInvalid { showEmailError = false }
+                    }
                     .id(LeadEntryField.email)
+                if showEmailError, model.emailIsInvalid {
+                    // Verbatim, so the example address is plain text and not a mailto link.
+                    Label {
+                        Text(verbatim: "Check this email. It needs a name, an @, and a domain, like alex@example.com.")
+                    } icon: {
+                        Image(systemName: "exclamationmark.circle.fill")
+                    }
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.Palette.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("capture.emailError")
+                }
                 TextField("Phone", text: $model.phone, prompt: Text("Add phone number"))
                     .textContentType(.telephoneNumber)
                     .keyboardType(.phonePad)
@@ -269,9 +289,29 @@ struct CaptureView: View {
         .background(.bar)
     }
 
+    /// Move focus to `field` at once, which keeps the keyboard up (a return key with no new focus
+    /// dismisses it), and scroll its row in. A row that was not built yet cannot take that focus,
+    /// so focus is set again once the scroll has built it.
+    private func move(to field: LeadEntryField) {
+        focusedField = field
+        scrollTarget = field
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(60))
+            if focusedField != field { focusedField = field }
+            scrollTarget = nil
+        }
+    }
+
     /// Offline-first: insert + persist + dismiss synchronously, then sync in the background.
     private func save() {
         guard questions.isReady, model.canSave, !sync.sealed else { return }
+        if model.emailIsInvalid {
+            // Stay on the form: the server would reject this lead after it closed.
+            showEmailError = true
+            move(to: .email)
+            UIAccessibility.post(notification: .announcement, argument: "Check the email address.")
+            return
+        }
         let record = model.makeRecord(eventID: eventID)
         record.capturedBy = env.session.me?.id  // mine, before the server confirms it
         context.insert(record)

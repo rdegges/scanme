@@ -74,6 +74,9 @@ final class LocalBackendUITests: XCTestCase {
         // Tap its observed center; the server assertions below still require the exact QR data.
         XCTAssertTrue(app.frame.contains(libraryPhoto.frame))
         libraryPhoto.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // The picker takes several photos, so it confirms the selection with Add.
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["Add"].tap()
         let qr = try await waitForLead(eventID) { $0["source_type"] as? String == "qr" }
         XCTAssertEqual(qr["first_name"] as? String, "Grace")
         XCTAssertEqual(qr["last_name"] as? String, "Hopper")

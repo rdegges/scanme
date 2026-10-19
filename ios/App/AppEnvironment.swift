@@ -144,6 +144,9 @@ final class AppEnvironment {
             // UITEST_EXTRACTION_DELAY=<seconds> keeps photo extraction pending that long after ingest.
             // UITEST_LEADERBOARD_EMPTY=1 serves a leaderboard with no one on any board;
             // UITEST_LEADERBOARD_TIED=1 serves one with two reps tied for first on Best Notes.
+            // UITEST_EXTRACTION=non_badge reads every photo as having no contact details;
+            // UITEST_DEDUP=1 applies the server's one-lead-per-email rule; UITEST_STATS_MULTIDAY=1
+            // serves leads over two event days.
             // UITEST_LIST_FAILS=<skip>:<fail> fails the lead-list and stats reads after <skip> good
             // ones, <fail> times each, then lets them through (a refresh failure, then recovery).
             // UITEST_ENRICHMENT=written|review runs the server's email lookup on leads without an
@@ -162,6 +165,9 @@ final class AppEnvironment {
                 extractionDelay: .seconds(uiEnv["UITEST_EXTRACTION_DELAY"].flatMap(Double.init) ?? 0),
                 leaderboardEmpty: uiEnv["UITEST_LEADERBOARD_EMPTY"] == "1",
                 leaderboardTied: uiEnv["UITEST_LEADERBOARD_TIED"] == "1",
+                extractionNonBadge: uiEnv["UITEST_EXTRACTION"] == "non_badge",
+                dedupByEmail: uiEnv["UITEST_DEDUP"] == "1",
+                statsMultiDay: uiEnv["UITEST_STATS_MULTIDAY"] == "1",
                 readFaults: Self.readFaults(uiEnv["UITEST_LIST_FAILS"]),
                 enrichment: enrichment,
                 enrichmentDelay: .seconds(uiEnv["UITEST_ENRICHMENT_DELAY"].flatMap(Double.init) ?? 0)

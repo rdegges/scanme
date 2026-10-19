@@ -20,6 +20,9 @@ struct EventDetailView: View {
     @State private var model = Model()
     @State private var showingEdit = false
     @State private var showingExport = false
+    @State private var showingHowItWorks = false
+    /// True once the in-content title has scrolled under the bar, so the bar shows the name instead.
+    @State private var titleScrolledAway = false
 
     init(event: EventOut) {
         _event = State(initialValue: event)
@@ -37,13 +40,14 @@ struct EventDetailView: View {
                     ) { Task { await sync.pullLeads(eventID: event.id) } }
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
-                if dynamicTypeSize.isAccessibilitySize {
-                    Text(event.name)
-                        .font(.title.bold())
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                }
+                // The system large title is one line, so long names ("KubeCon NA 2026 Booth Review")
+                // were cut off. The full name wraps here instead; the bar shows it once this scrolls away.
+                Text(event.name)
+                    .font(dynamicTypeSize.isAccessibilitySize ? .title.bold() : Theme.Typography.display)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("event.title")
                 captureCard
                 statStrip
                 detailsCard
@@ -51,9 +55,14 @@ struct EventDetailView: View {
             .padding(Theme.Spacing.md)
         }
         .refreshable { await sync.pullLeads(eventID: event.id) }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top > 56
+        } action: { _, scrolled in
+            titleScrolledAway = scrolled
+        }
         .background(Theme.Palette.background)
         .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "Event" : event.name)
-        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
+        .navigationBarTitleDisplayMode(.inline)
         .task { await model.load(eventID: event.id, api: env.api) }
         // The strip reads the local store; this keeps it the team's. Read the event's leads on
         // appear, then every few seconds while the screen is visible and the app is in front, and
@@ -67,6 +76,20 @@ struct EventDetailView: View {
         }
         .onChange(of: sync.completedSyncs) { Task { await sync.pullLeads(eventID: event.id) } }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                // The name is already on screen in full; repeat it in the bar only once it scrolls off.
+                Text(dynamicTypeSize.isAccessibilitySize ? "Event" : event.name)
+                    .font(Theme.Typography.heading)
+                    .lineLimit(1)
+                    .opacity(titleScrolledAway ? 1 : 0)
+                    .accessibilityHidden(!titleScrolledAway)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showingHowItWorks = true } label: {
+                    Label("How scanme works", systemImage: "questionmark.circle")
+                }
+                .accessibilityIdentifier("event.howItWorks")
+            }
             if Role.isAdmin(env.session.role) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Edit") { showingEdit = true }
@@ -98,6 +121,7 @@ struct EventDetailView: View {
             }
         }
         .sheet(isPresented: $showingExport) { ExportSheet(event: event) }
+        .sheet(isPresented: $showingHowItWorks) { HowItWorksView() }
     }
 
     // MARK: - Capture (the money action)
@@ -147,6 +171,14 @@ struct EventDetailView: View {
                     StatTile(value: "\(leads.filter(\.needsReview).count)", label: "To review",
                              systemImage: "exclamationmark.triangle.fill", tint: Theme.Palette.warning, understated: true)
                 }
+                if unsynced > 0 {
+                    // "Captured" counts this phone's copy; Stats counts what reached the server.
+                    Text("\(StatsCopy.count(unsynced, "lead")) on this iPhone \(unsynced == 1 ? "hasn't" : "haven't") synced yet. Stats count \(unsynced == 1 ? "it" : "them") once \(unsynced == 1 ? "it reaches" : "they reach") the server.")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("event.unsynced")
+                }
                 NavigationLink {
                     LeadListView(eventID: event.id)
                 } label: {
@@ -175,6 +207,9 @@ struct EventDetailView: View {
             }
         }
     }
+
+    /// This event's leads the server does not have yet (never sent, or rejected).
+    private var unsynced: Int { leads.filter { $0.status != .synced }.count }
 
     // MARK: - Collapsed details
 

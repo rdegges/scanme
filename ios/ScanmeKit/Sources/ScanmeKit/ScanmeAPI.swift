@@ -110,6 +110,16 @@ public actor FakeAPI: ScanmeAPI {
     private let leaderboardEmpty: Bool
     /// A fourth rep ties Grace on Best Notes, which the server ranks 1, 1, 3, 4.
     private let leaderboardTied: Bool
+    /// Photo extraction finds no contact details at all, as the server does for a logo or a mug.
+    private let extractionNonBadge: Bool
+    /// The server's business dedup: a manual or QR capture whose email is already a primary lead
+    /// comes back as that lead, and a photo whose extracted email is taken is stored as a duplicate
+    /// (left out of the list, like the server's primary-only list).
+    private let dedupByEmail: Bool
+    /// Leads over time covers two event-local days with the same hours.
+    private let statsMultiDay: Bool
+    /// Photo leads that will extract to an email another lead already holds.
+    private var duplicateOnExtract: Set<UUID> = []
     /// Team reads that fail, as at a booth whose Wi-Fi comes and goes: after `skip` good reads,
     /// the next `fail` lead-list reads (and, counted apart, `fail` event-stats reads) throw a
     /// network error; later ones succeed. A test taps Retry through the failures to recovery.
@@ -138,6 +148,7 @@ public actor FakeAPI: ScanmeAPI {
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFault: IngestFault = .none,
         otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false,
         extractionDelay: Duration = .zero, leaderboardEmpty: Bool = false, leaderboardTied: Bool = false,
+        extractionNonBadge: Bool = false, dedupByEmail: Bool = false, statsMultiDay: Bool = false,
         readFaults: ReadFaults? = nil,
         enrichment: Enrichment = .none, enrichmentDelay: Duration = .zero
     ) {
@@ -164,6 +175,9 @@ public actor FakeAPI: ScanmeAPI {
         self.extractionDelay = extractionDelay
         self.leaderboardEmpty = leaderboardEmpty
         self.leaderboardTied = leaderboardTied
+        self.extractionNonBadge = extractionNonBadge
+        self.dedupByEmail = dedupByEmail
+        self.statsMultiDay = statsMultiDay
         self.readFaults = readFaults
         self.enrichment = enrichment
         self.enrichmentDelay = enrichmentDelay
@@ -424,6 +438,12 @@ public actor FakeAPI: ScanmeAPI {
         if let dup = existing.first(where: { $0.clientUuid == lead.clientUuid }) {
             return withEnrichmentInFlight(dup)  // idempotent replay
         }
+        if dedupByEmail, lead.imageObjectKey == nil, let email = lead.email?.lowercased(), !email.isEmpty,
+           let primary = existing.map(withSimulatedExtraction).first(where: {
+               $0.dedupState == "primary" && $0.email?.lowercased() == email
+           }) {
+            return primary  // business dedup: the existing lead comes back, with its own client uuid
+        }
         // Mirror the backend's truthiness: blank strings don't count toward scorability.
         let present: (String?) -> Bool = { !($0 ?? "").isEmpty }
         let hasName = (present(lead.firstName) && present(lead.lastName)) || present(lead.fullNameRaw)
@@ -447,6 +467,11 @@ public actor FakeAPI: ScanmeAPI {
         if lead.imageObjectKey != nil {
             extractable.insert(out.id)
             extractionLandsAt[out.id] = .now + extractionDelay
+            // Every simulated photo reads as the same canned badge, so a second one is a duplicate.
+            if dedupByEmail, !extractionNonBadge,
+               existing.contains(where: { $0.id != out.id && (extractable.contains($0.id) || $0.email == Self.cannedEmail) }) {
+                duplicateOnExtract.insert(out.id)
+            }
         }
         if authFault != .none { faultArmed = true }  // the next call finds the account gone or the token dead
         guard enrichment != .none, !present(lead.email), lead.imageObjectKey == nil else { return out }
@@ -507,6 +532,7 @@ public actor FakeAPI: ScanmeAPI {
         }
         (leadsByEvent[eventId] ?? []).forEach { landEnrichment($0.id) }
         let leads = (leadsByEvent[eventId] ?? []).map { withEnrichmentInFlight(withSimulatedExtraction($0)) }
+            .filter { $0.dedupState == "primary" }
         return LeadListResponse(leads: leads, count: leads.count)
     }
 
@@ -530,7 +556,8 @@ public actor FakeAPI: ScanmeAPI {
             return ExtractionStatusOut(leadId: leadId, extractionState: base.extractionState)
         }
         return ExtractionStatusOut(
-            leadId: leadId, jobId: UUID(), extractionState: extractedState, needsReview: extractionNeedsReview,
+            leadId: leadId, jobId: UUID(), extractionState: extractedState,
+            needsReview: extractionNeedsReview || extractionNonBadge,
             overallConfidence: 0.95, jobState: "done", modelUsed: "stub", attempts: 1
         )
     }
@@ -588,23 +615,24 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     /// The server's terminal `extraction_state` for a simulated extraction.
-    private var extractedState: String { extractionNeedsReview ? "needs_review" : "done" }
+    private var extractedState: String { extractionNeedsReview || extractionNonBadge ? "needs_review" : "done" }
 
     /// A photo lead as the server returns it once the (stubbed) Claude extraction has run:
     /// rep-edits-win, so only the fields left empty are filled.
     private func withSimulatedExtraction(_ base: LeadOut) -> LeadOut {
         guard extractable.contains(base.id), hasExtracted(base.id) else { return base }
         func fill(_ current: String?, _ canned: String) -> String? {
-            (current?.isEmpty ?? true) ? canned : current
+            (current?.isEmpty ?? true) && !extractionNonBadge ? canned : current
         }
         return LeadOut(
             id: base.id, clientUuid: base.clientUuid, eventId: base.eventId, capturedBy: base.capturedBy,
             email: fill(base.email, Self.cannedEmail), firstName: fill(base.firstName, Self.cannedFirst),
             lastName: fill(base.lastName, Self.cannedLast), company: fill(base.company, Self.cannedCompany),
             jobTitle: fill(base.jobTitle, Self.cannedTitle), country: fill(base.country, Self.cannedCountry),
-            notes: base.notes, hotFlag: base.hotFlag, scorable: true, sourceType: base.sourceType,
-            extractionState: extractedState, needsReview: extractionNeedsReview, consentBasis: base.consentBasis,
-            consentMethod: base.consentMethod, dedupState: base.dedupState,
+            notes: base.notes, hotFlag: base.hotFlag, scorable: !extractionNonBadge, sourceType: base.sourceType,
+            extractionState: extractedState, needsReview: extractionNeedsReview || extractionNonBadge,
+            consentBasis: base.consentBasis, consentMethod: base.consentMethod,
+            dedupState: duplicateOnExtract.contains(base.id) ? "duplicate" : base.dedupState,
             capturedAt: base.capturedAt, createdAt: base.createdAt,
             phoneRaw: base.phoneRaw, linkedinUrl: base.linkedinUrl
         )
@@ -718,11 +746,18 @@ public actor FakeAPI: ScanmeAPI {
         return EventStatsOut(
             eventId: eventId, totalLeads: 15, uniqueReps: reps.count, hotLeads: 6,
             leadsWithNotes: 9, noteRate: 0.6,
-            leadsOverTime: [
-                LeadsOverTimeBucket(hour: "2026-05-04T10:00:00", count: 5),
-                LeadsOverTimeBucket(hour: "2026-05-04T11:00:00", count: 6),
-                LeadsOverTimeBucket(hour: "2026-05-04T12:00:00", count: 4),
-            ],
+            leadsOverTime: statsMultiDay
+                ? [
+                    LeadsOverTimeBucket(hour: "2026-05-04T10:00:00", count: 5),
+                    LeadsOverTimeBucket(hour: "2026-05-04T11:00:00", count: 3),
+                    LeadsOverTimeBucket(hour: "2026-05-05T10:00:00", count: 4),
+                    LeadsOverTimeBucket(hour: "2026-05-05T11:00:00", count: 3),
+                ]
+                : [
+                    LeadsOverTimeBucket(hour: "2026-05-04T10:00:00", count: 5),
+                    LeadsOverTimeBucket(hour: "2026-05-04T11:00:00", count: 6),
+                    LeadsOverTimeBucket(hour: "2026-05-04T12:00:00", count: 4),
+                ],
             byTeammate: reps.map(teammate), computedAt: Self.computedAt
         )
     }

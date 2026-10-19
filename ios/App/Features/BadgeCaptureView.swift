@@ -29,7 +29,9 @@ struct BadgeCaptureView: View {
     @State private var phase: Phase = .preparing
     @State private var capturing = false
     @State private var flash = false
-    @State private var pickerItem: PhotosPickerItem?
+    @State private var pickerItems: [PhotosPickerItem] = []
+    /// Set while a multi-photo import runs: which photo of how many.
+    @State private var importProgress: (done: Int, total: Int)?
     /// Leads captured in THIS session, newest first — drives the counter + the confirmation strip.
     /// They're @Model objects, so the strip updates live as the SyncService merges extracted fields.
     @State private var captured: [LeadRecord] = []
@@ -37,6 +39,16 @@ struct BadgeCaptureView: View {
     @State private var captureError: String?
     @State private var hotError: String?
     @State private var pendingCapture: PendingCapture?
+    /// What the server did with each capture (by client uuid), once it has said: merged into an
+    /// existing lead, or a photo with nothing on it. Missing means a normal capture.
+    @State private var outcomes: [UUID: CaptureOutcome] = [:]
+    /// The not-a-badge capture whose options are showing.
+    @State private var actingOn: LeadRecord?
+    /// Captures whose outcome was already asked for, so each is asked once.
+    @State private var askedOutcome: Set<UUID> = []
+
+    /// Library import limit per pick: enough for a stack of business cards, small enough to sync.
+    static let maxImport = 20
 
     private enum PendingCapture {
         case photo(String)
@@ -46,6 +58,32 @@ struct BadgeCaptureView: View {
     enum Phase: Equatable { case preparing, ready, denied, failed(String) }
 
     private var hasCamera: Bool { source is CameraCaptureSource }
+
+    /// The session's captures that still exist (a pull can fold a duplicate away), newest first.
+    private var live: [LeadRecord] { captured.filter { $0.modelContext != nil && !$0.isDeleted } }
+
+    /// People captured this session: a capture the server merged into an earlier lead is the same
+    /// person, so it is not counted again.
+    private var capturedCount: Int { live.filter { outcome(for: $0) != .merged }.count }
+    private var mergedCount: Int { live.filter { outcome(for: $0) == .merged }.count }
+
+    /// What the strip shows for a capture now: a "nothing on it" state ends as soon as the lead has
+    /// a contact field, so a capture the rep completed by hand reads as normal again.
+    private func outcome(for lead: LeadRecord) -> CaptureOutcome {
+        let hasContact = [lead.email, lead.firstName, lead.lastName, lead.company, lead.jobTitle, lead.phoneRaw]
+            .contains { !($0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        return CaptureOutcome.current(outcomes[lead.clientUUID], localHasContact: hasContact)
+    }
+
+    /// Captures that have reached the server and finished extraction, but whose outcome has not
+    /// been asked for. Read from the records, so a capture that syncs later (offline at the booth,
+    /// or a slow read finished by a background retry) is asked about too.
+    private var readyForOutcome: [UUID] {
+        live.filter {
+            !askedOutcome.contains($0.clientUUID) && $0.status == .synced && $0.serverLeadID != nil
+                && $0.extractionState != .pending
+        }.map(\.clientUUID)
+    }
 
     var body: some View {
         ZStack {
@@ -69,9 +107,32 @@ struct BadgeCaptureView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task { await prepare() }
         .onDisappear { source?.stop() }
-        .onChange(of: pickerItem) { _, item in
-            guard let item else { return }
-            Task { await importFromLibrary(item) }
+        .onChange(of: readyForOutcome) { _, ready in
+            for client in ready {
+                guard let record = live.first(where: { $0.clientUUID == client }) else { continue }
+                askedOutcome.insert(client)
+                Task { await resolveOutcome(record) }
+            }
+        }
+        .onChange(of: pickerItems) { _, items in
+            guard !items.isEmpty else { return }
+            Task { await importFromLibrary(items) }
+        }
+        .confirmationDialog(
+            outcomeTitle(actingOn), isPresented: Binding(get: { actingOn != nil }, set: { if !$0 { actingOn = nil } }),
+            titleVisibility: .visible, presenting: actingOn
+        ) { lead in
+            Button("Delete and retake", role: .destructive) { Task { await retake(lead) } }
+                .accessibilityIdentifier("capture.outcome.retake")
+            Button("Enter details by hand") { reviewing = lead }
+                .accessibilityIdentifier("capture.outcome.enter")
+            // Not a cancel role: iOS 26 drops the cancel button from a dialog shown as a popover.
+            Button("Keep it") { }
+                .accessibilityIdentifier("capture.outcome.keep")
+        } message: { lead in
+            Text(outcome(for: lead) == .unreadable
+                 ? "The photo is saved with this lead, marked Needs review. Enter the details by hand, or delete it and take a clearer photo."
+                 : "scanme found no name, email, or company in this photo. It is saved as a lead marked Needs review.")
         }
         .sheet(item: $reviewing) { lead in
             NavigationStack { LeadDetailView(lead: lead, presentedAsSheet: true) }
@@ -172,10 +233,14 @@ struct BadgeCaptureView: View {
 
     private var topBar: some View {
         HStack {
-            if !captured.isEmpty {
+            if !live.isEmpty {
                 HStack(spacing: Theme.Spacing.sm) {
                     Image(systemName: "checkmark.circle.fill").font(Theme.Typography.cameraIcon)
-                    Text(dynamicTypeSize.isAccessibilitySize ? "\(captured.count)" : "\(captured.count) captured")
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Text("\(capturedCount)")
+                    } else {
+                        Text(mergedCount > 0 ? "\(capturedCount) captured · \(mergedCount) merged" : "\(capturedCount) captured")
+                    }
                 }
                     .font(Theme.Typography.secondary.weight(.semibold))
                     .foregroundStyle(.white)
@@ -183,7 +248,9 @@ struct BadgeCaptureView: View {
                     .padding(.vertical, Theme.Spacing.sm)
                     .cameraContentSurface(Capsule())
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(captured.count) captured")
+                    .accessibilityLabel(mergedCount > 0
+                        ? "\(capturedCount) captured, \(mergedCount) already captured before and merged"
+                        : "\(capturedCount) captured")
                     .accessibilityIdentifier("capture.count")
                     .transition(.scale.combined(with: .opacity))
             }
@@ -205,7 +272,16 @@ struct BadgeCaptureView: View {
         case .preparing:
             banner("Preparing camera…")
         case .ready:
-            if dynamicTypeSize.isAccessibilitySize {
+            if let progress = importProgress {
+                banner("Importing photo \(progress.done) of \(progress.total)…")
+                    .accessibilityIdentifier("capture.importProgress")
+            } else if let latest = live.first, case let outcome = outcome(for: latest),
+                      outcome == .notABadge || outcome == .unreadable {
+                banner(outcome == .notABadge
+                       ? "That photo doesn't look like a badge. Tap it below to retake or enter details."
+                       : "That photo couldn't be read. Tap it below to retake or enter details.")
+                    .accessibilityIdentifier("capture.outcomeBanner")
+            } else if dynamicTypeSize.isAccessibilitySize {
                 if captured.isEmpty { banner(hasCamera ? "Frame the badge" : "Sample badge preview") }
             } else if hasCamera {
                 banner("Frame the badge, then tap to capture. Keep scanning — tap Done when you're finished.")
@@ -230,8 +306,8 @@ struct BadgeCaptureView: View {
     /// photo and resolves from "Extracting…" to the extracted name as the merge lands.
     @ViewBuilder
     private var recentStrip: some View {
-        if dynamicTypeSize.isAccessibilitySize, let latest = captured.first {
-            Button { reviewing = latest } label: {
+        if dynamicTypeSize.isAccessibilitySize, let latest = live.first {
+            Button { open(latest) } label: {
                 Text("Review last capture")
                     .font(Theme.Typography.heading)
                     .multilineTextAlignment(.center)
@@ -240,32 +316,50 @@ struct BadgeCaptureView: View {
             }
             .cameraControlStyle()
             .accessibilityIdentifier("capture.recent.review")
-        } else if !captured.isEmpty {
+        } else if !live.isEmpty {
+            // Compact chips, so a line of several captures shows about three at a time.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Theme.Spacing.sm) {
-                    ForEach(captured) { lead in
+                    ForEach(live) { lead in
                         RecentCaptureChip(lead: lead,
-                                          onTap: { reviewing = lead },
+                                          outcome: outcome(for: lead),
+                                          onTap: { open(lead) },
                                           onHot: { toggleHot(lead) })
                     }
                 }
                 .padding(.vertical, Theme.Spacing.xs)
             }
-            .frame(height: 96)
+            .frame(height: 124)
             .transition(.opacity)
         }
+    }
+
+    /// A chip with nothing on it offers its options; any other opens the lead's review.
+    private func open(_ lead: LeadRecord) {
+        switch outcome(for: lead) {
+        case .notABadge, .unreadable: actingOn = lead
+        default: reviewing = lead
+        }
+    }
+
+    private func outcomeTitle(_ lead: LeadRecord?) -> String {
+        guard let lead else { return "" }
+        return outcome(for: lead) == .unreadable ? "This photo couldn't be read" : "This doesn't look like a badge"
     }
 
     private var controls: some View {
         HStack(spacing: Theme.Spacing.xl) {
             // Photo library — the universal path for testing additional layouts in the Simulator.
-            PhotosPicker(selection: $pickerItem, matching: .images, photoLibrary: .shared()) {
+            // Up to `maxImport` photos at once; each becomes its own capture, in the order picked.
+            PhotosPicker(selection: $pickerItems, maxSelectionCount: Self.maxImport, selectionBehavior: .ordered,
+                         matching: .images, photoLibrary: .shared()) {
                 ControlIcon(systemName: "photo.on.rectangle")
             }
             .cameraControlStyle()
             .buttonBorderShape(.circle)
             .accessibilityIdentifier("capture.library")
-            .accessibilityLabel("Import a badge photo from the library")
+            .accessibilityLabel("Import badge photos from the library")
+            .accessibilityHint("Choose up to \(Self.maxImport) photos")
             .disabled(capturing)
 
             shutter
@@ -329,28 +423,46 @@ struct BadgeCaptureView: View {
         }
     }
 
-    private func importFromLibrary(_ item: PhotosPickerItem) async {
-        pickerItem = nil
+    /// Import the picked photos one at a time, in order, each as its own capture. A photo that
+    /// cannot be read is skipped and counted; a capture this phone cannot save stops the batch, and
+    /// its alert offers to try that one again.
+    private func importFromLibrary(_ items: [PhotosPickerItem]) async {
+        pickerItems = []
         guard !capturing else { return }
         capturing = true
-        defer { capturing = false }
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self) else {
-                captureError = "Couldn't read that photo. Choose another image and try again."
-                return
+        defer {
+            capturing = false
+            importProgress = nil
+        }
+        var unreadable = 0
+        for (index, item) in items.enumerated() {
+            if items.count > 1 { importProgress = (index + 1, items.count) }
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    unreadable += 1
+                    continue
+                }
+                // QR/barcode fast-path (Wave 2): if the badge carries a decodable contact card, parse it
+                // on-device and save a complete lead instantly — no upload, no server OCR, no review.
+                // Decode off the main actor: for a badge with no barcode (the common photo path) BOTH
+                // detectors run over the full image, which would freeze the capture UI on large photos.
+                if let parsed = await Task.detached(priority: .userInitiated, operation: { Self.decodeBadge(from: data) }).value {
+                    addQRLead(parsed)
+                } else {
+                    let photo = try ImagePipeline.downscaleJPEGToDisk(data, name: "\(UUID().uuidString).jpg")
+                    addPhotoLead(imageLocalPath: photo.fileURL.path)
+                }
+                if captureError != nil { return }
+            } catch {
+                unreadable += 1
             }
-            // QR/barcode fast-path (Wave 2): if the badge carries a decodable contact card, parse it
-            // on-device and save a complete lead instantly — no upload, no server OCR, no review.
-            // Decode off the main actor: for a badge with no barcode (the common photo path) BOTH
-            // detectors run over the full image, which would freeze the capture UI on large photos.
-            if let parsed = await Task.detached(priority: .userInitiated, operation: { Self.decodeBadge(from: data) }).value {
-                addQRLead(parsed)
-            } else {
-                let photo = try ImagePipeline.downscaleJPEGToDisk(data, name: "\(UUID().uuidString).jpg")
-                addPhotoLead(imageLocalPath: photo.fileURL.path)
+        }
+        if unreadable > 0 {
+            captureError = switch (unreadable, items.count) {
+            case (1, 1): "Couldn't read that photo. Choose another image and try again."
+            case (let n, let total) where n == total: "Couldn't read those \(total) photos. Choose other images and try again."
+            case (let n, let total): "\(n) of \(total) photos couldn't be read. The other \(total - n) were saved."
             }
-        } catch {
-            captureError = "Couldn't read that photo. Choose another image and try again."
         }
     }
 
@@ -452,7 +564,36 @@ struct BadgeCaptureView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
             withAnimation(reduceMotion ? nil : Theme.Motion.quick) { flash = false }
         }
+        // Once it syncs and its read finishes, `readyForOutcome` asks the server what became of it.
         Task { await sync.sync(record) }
+    }
+
+    /// Ask the server what became of a synced capture, so the strip can say "Already captured —
+    /// merged" or "Not a badge?" instead of showing a second person or a blank "New lead". Reads
+    /// only; a failed read leaves the chip as it is.
+    private func resolveOutcome(_ record: LeadRecord) async {
+        guard record.modelContext != nil, !record.isDeleted, let serverID = record.serverLeadID,
+              record.extractionState != .pending else { return }
+        let client = record.clientUUID
+        let isPhoto = record.imageObjectKey != nil
+        guard let lead = try? await env.api.lead(serverID) else { return }
+        let status = isPhoto ? try? await env.api.extractionStatus(leadId: serverID) : nil
+        let outcome = CaptureOutcome.classify(lead: lead, status: status, localClientUUID: client)
+        guard outcome != .saved else { return }
+        withAnimation(reduceMotion ? nil : Theme.Motion.standard) { outcomes[client] = outcome }
+        if outcome != .merged { Haptics.tick() }
+    }
+
+    /// "Delete and retake": remove the capture for the team (the rep chose it), then the shutter
+    /// is right there for the next shot.
+    private func retake(_ lead: LeadRecord) async {
+        let client = lead.clientUUID
+        if let message = await sync.deleteLead(lead) {
+            hotError = message
+            return
+        }
+        captured.removeAll { $0 === lead }
+        outcomes[client] = nil
     }
 
     private func toggleHot(_ lead: LeadRecord) {
@@ -483,24 +624,26 @@ private struct ControlIcon: View {
 
 // MARK: - Recent capture chip
 
-/// One just-captured lead in the confirmation strip. Resolves live: photo → "Extracting…" → the
-/// extracted name (or "Needs review"). One tap opens review; the flame is a one-tap hot toggle.
+/// One just-captured lead in the confirmation strip: compact, so about three fit across. Resolves
+/// live: photo → "Extracting…" → the extracted name (or "Tap to review"); a capture the server
+/// merged says so, and a photo with nothing on it asks what to do. One tap opens it; the flame is a
+/// one-tap hot toggle.
 private struct RecentCaptureChip: View {
     let lead: LeadRecord
+    let outcome: CaptureOutcome
     let onTap: () -> Void
     let onHot: () -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
+        ZStack(alignment: .topTrailing) {
             Button(action: onTap) {
-                HStack(spacing: Theme.Spacing.sm) {
+                VStack(alignment: .leading, spacing: 2) {
                     thumbnail
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(Theme.Typography.caption.weight(.semibold)).lineLimit(1)
-                        subtitle
-                    }
-                    Spacer(minLength: 0)
+                        .padding(.bottom, Theme.Spacing.xxs)
+                    Text(title).font(Theme.Typography.caption.weight(.semibold)).lineLimit(1)
+                    subtitle
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .accessibilityIdentifier("capture.recent.review")
@@ -511,12 +654,13 @@ private struct RecentCaptureChip: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            .offset(x: Theme.Spacing.sm, y: -Theme.Spacing.sm)
             .accessibilityLabel(lead.hotFlag ? "Unmark hot" : "Mark hot")
             .accessibilityIdentifier("capture.recent.hot")
         }
         .buttonStyle(.plain)
         .padding(Theme.Spacing.sm)
-        .frame(width: 270, alignment: .leading)
+        .frame(width: 128, height: 112, alignment: .topLeading)
         .foregroundStyle(.white)
         .cameraContentSurface(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
     }
@@ -529,11 +673,13 @@ private struct RecentCaptureChip: View {
                 Image(systemName: "person.crop.rectangle").font(Theme.Typography.cameraIcon).foregroundStyle(.white.opacity(0.6))
             }
         }
-        .frame(width: 44, height: 44)
+        .frame(width: 40, height: 40)
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
     }
 
     private var title: String {
+        if outcome == .notABadge { return "Not a badge?" }
+        if outcome == .unreadable { return "Couldn't read" }
         let name = [lead.firstName, lead.lastName].compactMap { $0 }.joined(separator: " ")
         if !name.isEmpty { return name }
         if let email = lead.email, !email.isEmpty { return email }
@@ -542,17 +688,26 @@ private struct RecentCaptureChip: View {
 
     @ViewBuilder
     private var subtitle: some View {
-        if lead.extractionState == .pending {
-            HStack(spacing: 4) {
-                ProgressView().controlSize(.mini).tint(.white)
-                Text("Extracting…").font(Theme.Typography.caption).foregroundStyle(.white.opacity(0.8))
+        switch outcome {
+        case .merged:
+            Text("Already captured — merged").font(Theme.Typography.caption).foregroundStyle(.white.opacity(0.8))
+                .lineLimit(2).accessibilityIdentifier("capture.recent.merged")
+        case .notABadge, .unreadable:
+            Text("Tap for options").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.cameraWarning)
+                .lineLimit(1)
+        case .saved:
+            if lead.extractionState == .pending {
+                HStack(spacing: 4) {
+                    ProgressView().controlSize(.mini).tint(.white)
+                    Text("Extracting…").font(Theme.Typography.caption).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                }
+            } else if lead.needsReview {
+                Text("Tap to review").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.cameraWarning).lineLimit(1)
+            } else if let company = lead.company, !company.isEmpty {
+                Text(company).font(Theme.Typography.caption).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+            } else {
+                Text("Saved").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.cameraSuccess)
             }
-        } else if lead.needsReview {
-            Text("Tap to review").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.cameraWarning)
-        } else if let company = lead.company, !company.isEmpty {
-            Text(company).font(Theme.Typography.caption).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-        } else {
-            Text("Saved").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.cameraSuccess)
         }
     }
 }

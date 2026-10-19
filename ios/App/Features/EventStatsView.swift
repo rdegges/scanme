@@ -12,14 +12,17 @@ struct EventStatsView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(SyncService.self) private var sync
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var model = Model()
     @State private var category: Category = .mostLeads
     @State private var celebrated = false
     @State private var showConfetti = false
 
+    /// The three boards. The first ranks by the server's weighted score, not by lead count, so it
+    /// is called what it is ("Top Score", in points); the case keeps its wire name, `most_leads`.
     enum Category: String, CaseIterable, Identifiable {
-        case mostLeads = "Most Leads"
+        case mostLeads = "Top Score"
         case bestNotes = "Best Notes"
         case mostHot = "Most Hot"
         var id: String { rawValue }
@@ -27,7 +30,7 @@ struct EventStatsView: View {
         /// The number this board ranks by, so the podium and the rows lead with it.
         func measure(_ s: LeaderboardStanding) -> String {
             switch self {
-            case .mostLeads: "\(s.score)"
+            case .mostLeads: StatsCopy.points(s.score)
             case .bestNotes: EventStatsView.percent(s.noteRate)
             case .mostHot: "\(s.hotLeads) hot"
             }
@@ -36,14 +39,14 @@ struct EventStatsView: View {
         /// `measure` with its unit, for VoiceOver.
         func spokenMeasure(_ s: LeaderboardStanding) -> String {
             switch self {
-            case .mostLeads: "score \(s.score)"
+            case .mostLeads: StatsCopy.spokenPoints(s.score)
             case .bestNotes: "note rate \(EventStatsView.percent(s.noteRate))"
-            case .mostHot: "\(s.hotLeads) hot lead\(s.hotLeads == 1 ? "" : "s")"
+            case .mostHot: StatsCopy.count(s.hotLeads, "hot lead")
             }
         }
 
-        /// Best Notes and Most Hot rank only reps who qualify, so they can be empty while Most Leads
-        /// is not; Most Leads is empty only before the event's first lead. The Best Notes copy leaves
+        /// Best Notes and Most Hot rank only reps who qualify, so they can be empty while Top Score
+        /// is not; Top Score is empty only before the event's first lead. The Best Notes copy leaves
         /// out the minimum lead count: it is a server setting the leaderboard response does not carry.
         var empty: (icon: String, title: String, message: String) {
             switch self {
@@ -82,7 +85,7 @@ struct EventStatsView: View {
             }
         }
         .background(Theme.Palette.background)
-        .overlay { if showConfetti { ConfettiView().allowsHitTesting(false).transition(.opacity) } }
+        .overlay { if showConfetti, !reduceMotion { ConfettiView().allowsHitTesting(false).transition(.opacity) } }
         .navigationTitle("Stats")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.load(eventID: eventID, api: env.api) }
@@ -107,7 +110,7 @@ struct EventStatsView: View {
             Card {
                 HStack(spacing: Theme.Spacing.lg) {
                     VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                        Text(rank == 1 ? "You're in the lead" : "Your rank")
+                        Text(rank == 1 ? "You're in the lead" : "Your rank by score")
                             .font(Theme.Typography.secondary).foregroundStyle(.secondary)
                         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.xs) {
                             Text("#\(rank)")
@@ -117,10 +120,11 @@ struct EventStatsView: View {
                                 Image(systemName: "trophy.fill")
                                     .font(.title)
                                     .foregroundStyle(Theme.Palette.gold)
-                                    .symbolEffect(.bounce, value: celebrated)
+                                    // Reduce Motion: the value never changes, so the trophy stays still.
+                                    .symbolEffect(.bounce, value: Self.celebrates(reduceMotion: reduceMotion) && celebrated)
                             }
                         }
-                        Text(rankSubtitle(board: board, rank: rank))
+                        Text(StatsCopy.chaseLine(me: env.session.me?.id, board: board.mostLeads))
                             .font(Theme.Typography.secondary)
                             .foregroundStyle(.secondary)
                     }
@@ -129,27 +133,9 @@ struct EventStatsView: View {
             }
             .accessibilityIdentifier("leaderboard.myRank")
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Your rank number \(rank)")
+            .accessibilityLabel("Your rank by score: number \(rank). "
+                                + StatsCopy.chaseLine(me: env.session.me?.id, board: board.mostLeads))
         }
-    }
-
-    /// "4 points to #2" / "You're #1 — X ahead of #2". Uses the primary (most-leads) board scores.
-    private func rankSubtitle(board: LeaderboardResponse, rank: Int) -> String {
-        let rows = board.mostLeads
-        guard let mine = rows.first(where: { $0.userId == env.session.me?.id }) else {
-            return "Keep scanning to climb the board."
-        }
-        if rank == 1 {
-            if let second = rows.first(where: { $0.rank == 2 }) {
-                return "\(mine.score - second.score) pts ahead of #2. Keep it up!"
-            }
-            return "Top of the board. Keep it up!"
-        }
-        if let above = rows.first(where: { $0.rank == rank - 1 }) {
-            let gap = max(0, above.score - mine.score) + 1
-            return "\(gap) pt\(gap == 1 ? "" : "s") to catch #\(rank - 1)."
-        }
-        return "Keep scanning to climb the board."
     }
 
     // MARK: - Personal
@@ -192,19 +178,46 @@ struct EventStatsView: View {
             Card {
                 VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
                     SectionHeader(title: "Leads over time", systemImage: "chart.bar.fill")
+                    // The x value is the full event-local date and hour, so 10:00 on two days are two
+                    // bars in order; only the labels are shortened.
+                    let multiDay = LeadsOverTimeBucket.spansDays(s.leadsOverTime)
                     Chart(s.leadsOverTime) { bucket in
                         BarMark(
-                            x: .value("Hour", LeadsOverTimeBucket.hourLabel(bucket.hour)),
+                            x: .value("Hour", bucket.hour),
                             y: .value("Leads", bucket.count)
                         )
                         .foregroundStyle(Theme.Palette.accent.gradient)
                         .cornerRadius(4)
+                        .accessibilityLabel(LeadsOverTimeBucket.barLabel(bucket.hour, multiDay: multiDay))
+                        .accessibilityValue("\(bucket.count)")
+                    }
+                    .chartXAxis {
+                        AxisMarks { value in
+                            AxisValueLabel {
+                                if let hour = value.as(String.self) { axisLabel(hour, in: s.leadsOverTime, multiDay: multiDay) }
+                            }
+                        }
                     }
                     .chartYAxis { AxisMarks(position: .leading) }
                     .frame(height: 160)
                     .accessibilityLabel("Leads captured per hour")
+                    Text(multiDay ? "Hours are in the event's time zone. Each day starts with its date."
+                                  : "Hours are in the event's time zone.")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+
+    /// The hour, with the day under the first bar of each day when the chart spans days.
+    @ViewBuilder
+    private func axisLabel(_ hour: String, in buckets: [LeadsOverTimeBucket], multiDay: Bool) -> some View {
+        let day = hour.prefix(10)
+        let firstOfDay = buckets.first { $0.hour.prefix(10) == day }?.hour == hour
+        VStack(spacing: 0) {
+            Text(LeadsOverTimeBucket.hourLabel(hour))
+            if multiDay, firstOfDay { Text(LeadsOverTimeBucket.dayLabel(hour)).fontWeight(.semibold) }
         }
     }
 
@@ -232,18 +245,26 @@ struct EventStatsView: View {
                         } else {
                             let layout = PodiumLayout(rows, showsPodium: !dynamicTypeSize.isAccessibilitySize)
                             if !layout.columns.isEmpty {
-                                Podium(columns: layout.columns, category: category, meId: env.session.me?.id)
+                                Podium(columns: layout.columns, board: rows, category: category, meId: env.session.me?.id)
                             }
                             ForEach(layout.rows) { row in
-                                StandingRow(standing: row, category: category, isMe: row.userId == env.session.me?.id)
+                                StandingRow(standing: row, category: category, isMe: row.userId == env.session.me?.id,
+                                            tied: StatsCopy.isTied(row, in: rows))
+                            }
+                            if rows.contains(where: { StatsCopy.isTied($0, in: rows) }) {
+                                Text("Tied reps share a place, so the next place is skipped.")
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("leaderboard.tieNote")
                             }
                         }
-                        // Only Most Leads shows the score; the other boards lead with their own measure.
+                        // Only Top Score shows points; the other boards lead with their own measure.
                         if category == .mostLeads {
-                            Text("Score = scorable + \(board.weights.notes)×notes + "
-                                 + "\(board.weights.hot)×hot + \(board.weights.custom)×custom fields.")
+                            Text(StatsCopy.pointsRule(board.weights))
                                 .font(Theme.Typography.caption)
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("leaderboard.pointsRule")
                         }
                     } else {
                         Text("The leaderboard is turned off for this event.")
@@ -268,8 +289,12 @@ struct EventStatsView: View {
                     row("Reps", "\(s.uniqueReps)")
                     row("Hot leads", "\(s.hotLeads)")
                     row("Note rate", Self.percent(s.noteRate))
-                    Text("As of \(Self.asOf(s.computedAt))")
+                    // The event screen's "Captured" counts this phone's copy, so say what this counts.
+                    Text("Counts leads on the server. Two scans with the same email count as one person. "
+                         + "Leads still on a phone count after they sync. As of \(Self.asOf(s.computedAt)).")
                         .font(Theme.Typography.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("stats.totalsNote")
                 }
             }
         }
@@ -289,10 +314,15 @@ struct EventStatsView: View {
         }
     }
 
+    /// Whether the #1 moment animates (confetti, a bouncing trophy). With Reduce Motion the rep
+    /// gets the static trophy and the haptic only.
+    static func celebrates(reduceMotion: Bool) -> Bool { !reduceMotion }
+
     private func maybeCelebrate() {
         guard !celebrated, model.board?.enabled == true, model.board?.myRank == 1 else { return }
         celebrated = true
         Haptics.celebrate()
+        guard Self.celebrates(reduceMotion: reduceMotion) else { return }
         withAnimation(Theme.Motion.standard) { showConfetti = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
             withAnimation(Theme.Motion.standard) { showConfetti = false }
@@ -345,6 +375,8 @@ struct PodiumLayout {
 /// `standing.<rank>` so it's the primary rank surface.
 private struct Podium: View {
     let columns: [LeaderboardStanding?]
+    /// The whole board, to tell a shared rank from a lone one.
+    let board: [LeaderboardStanding]
     let category: EventStatsView.Category
     let meId: UUID?
 
@@ -359,6 +391,7 @@ private struct Podium: View {
     private func column(_ standing: LeaderboardStanding?) -> some View {
         if let s = standing {
             let rank = s.rank
+            let tied = StatsCopy.isTied(s, in: board)
             VStack(spacing: Theme.Spacing.xs) {
                 Avatar(name: s.displayName, medal: medal(rank), isMe: s.userId == meId)
                 Text(s.displayName + (s.userId == meId ? " (you)" : ""))
@@ -370,14 +403,19 @@ private struct Podium: View {
                 RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
                     .fill(medal(rank).opacity(0.22))
                     .frame(height: height(rank))
-                    .overlay(
-                        Text("#\(rank)").font(Theme.Typography.title).foregroundStyle(medal(rank))
-                    )
+                    .overlay {
+                        VStack(spacing: 0) {
+                            Text("#\(rank)").font(Theme.Typography.title).foregroundStyle(medal(rank))
+                            if tied {
+                                Text("Tie").font(Theme.Typography.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
             }
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("standing.\(rank)")
-            .accessibilityLabel("Rank \(rank), \(s.displayName)\(s.userId == meId ? " (you)" : ""), "
+            .accessibilityLabel("\(tied ? "Tied for rank" : "Rank") \(rank), \(s.displayName)\(s.userId == meId ? " (you)" : ""), "
                                 + category.spokenMeasure(s))
         } else {
             Color.clear.frame(maxWidth: .infinity)
@@ -436,14 +474,18 @@ struct StandingRow: View {
     let standing: LeaderboardStanding
     let category: EventStatsView.Category
     let isMe: Bool
+    var tied = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         standingLayout {
-            Text("#\(standing.rank)")
-                .font(Theme.Typography.heading.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 36, alignment: .leading)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("#\(standing.rank)")
+                    .font(Theme.Typography.heading.monospacedDigit())
+                if tied { Text("Tie").font(Theme.Typography.caption) }
+            }
+            .foregroundStyle(.secondary)
+            .frame(minWidth: 36, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(standing.displayName + (isMe ? " (you)" : ""))
                     .font(Theme.Typography.heading).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -462,13 +504,13 @@ struct StandingRow: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("standing.\(standing.rank)")
-        .accessibilityLabel("Rank \(standing.rank), \(standing.displayName)\(isMe ? " (you)" : ""), "
+        .accessibilityLabel("\(tied ? "Tied for rank" : "Rank") \(standing.rank), \(standing.displayName)\(isMe ? " (you)" : ""), "
                             + "\(category.spokenMeasure(standing)), \(metric)")
     }
 
     var metric: String {
         switch category {
-        case .mostLeads: "\(standing.scorableLeads) leads · \(standing.leadsWithNotes) notes"
+        case .mostLeads: StatsCopy.scoreDetail(standing)
         case .bestNotes: standing.totalLeads == 1
             ? "\(standing.leadsWithNotes) of 1 lead has notes"
             : "\(standing.leadsWithNotes) of \(standing.totalLeads) leads have notes"

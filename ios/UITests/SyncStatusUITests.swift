@@ -99,7 +99,7 @@ final class SyncStatusUITests: XCTestCase {
         XCTAssertFalse(anything(labelContainsIgnoringCase: "failed").exists, "nothing reads as Failed in any case")
 
         backToEvents()
-        XCTAssertTrue(anything(labelContains: "1 leads queued to sync").waitForExistence(timeout: 5),
+        XCTAssertTrue(anything(labelContains: "1 lead to sync").waitForExistence(timeout: 5),
                       "the toolbar counts it as queued")
         XCTAssertFalse(app.descendants(matching: .any)["events.failed"].exists, "the toolbar is not red")
     }
@@ -107,7 +107,11 @@ final class SyncStatusUITests: XCTestCase {
     func testRejectedLeadStillShowsFailed() {
         captureLead(ingestFails: "rejected")
         XCTAssertTrue(app.staticTexts["Sync status: Failed"].waitForExistence(timeout: 10), "a 4xx is Failed")
-        XCTAssertTrue(app.staticTexts["422: lead rejected"].exists, "the server's reason is shown")
+        // The reason is shown in plain words, not as the raw "422: lead rejected".
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",
+                                                           "This lead wasn't saved to the server.")).firstMatch.exists,
+                      "the reason is shown in plain words")
+        XCTAssertFalse(anything(labelContains: "422").exists, "no raw status code is shown")
         XCTAssertFalse(app.staticTexts["lead.queuedNote"].exists, "no calm note for a rejection")
         XCTAssertTrue(anything(labelContains: "1 failed").exists, "the header counts it as failed")
 
