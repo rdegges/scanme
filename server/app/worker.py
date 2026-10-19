@@ -641,10 +641,10 @@ async def enrich_leads(ctx: dict) -> int:
             run.claimed, run.count("written"), run.count("review"), run.count("not_found"),
         )
     failed = run.count("failed") + run.count("error") + run.cut_off
-    if failed or run.count("capped"):
+    if failed or run.count("timed_out") or run.count("capped"):
         logger.warning(
-            "enrichment: %d job(s) failed, %d held by ENRICHMENT_DAILY_CAP",
-            failed, run.count("capped"),
+            "enrichment: %d job(s) failed, %d timed out, %d held by ENRICHMENT_DAILY_CAP",
+            failed, run.count("timed_out"), run.count("capped"),
         )
     return run.count("written")
 

@@ -119,9 +119,11 @@ async def _claim() -> list[enrichment_jobs.Claim]:
         return (await enrichment_jobs.claim(db))[1]
 
 
+QUERY = enrichment.EnrichmentQuery("Pat", "Lane", "Fictional Co")
+
+
 def _agreed() -> EnrichmentResult:
-    query = enrichment.EnrichmentQuery("Pat", "Lane", "Fictional Co")
-    return StubEnrichmentProvider().enrich(query)
+    return StubEnrichmentProvider().enrich(QUERY)
 
 
 class _Counting:
@@ -298,11 +300,11 @@ async def test_a_late_write_after_a_takeover_is_refused(enrich_on):
     await _sql("UPDATE enrichment_job SET claim_at = :at", at=stale)
     (new,) = await _claim()
     result = _agreed()
-    assert await enrichment_jobs.apply_result(old, result, "stub") == "stale"
+    assert await enrichment_jobs.apply_result(old, QUERY, result, "stub") == "stale"
     assert (await _lead_row(lead_id)).email is None
     job = await _job(lead_id)
     assert (job.state, job.claim_token, job.candidates) == ("running", new.token, [])
-    assert await enrichment_jobs.apply_result(new, result, "stub") == "written"
+    assert await enrichment_jobs.apply_result(new, QUERY, result, "stub") == "written"
     assert (await _lead_row(lead_id)).email == STUB_EMAIL
 
 
@@ -340,11 +342,22 @@ async def test_an_attempt_past_its_deadline_is_a_retryable_failure(monkeypatch, 
             time.sleep(1)
             return StubEnrichmentProvider().enrich(query)
 
-    lead_id = await _queued_lead()
-    assert (await enrichment_jobs.run_due(Slow())).outcomes == ("queued",)
+    monkeypatch.setattr(settings, "enrichment_concurrency", 1)
+    owner = await _owner()
+    event_id = await _event(owner)
+    lead_id = await _queued_lead(owner, event_id)
+    other = await _queued_lead(owner, event_id, last_name="Moss")
+    assert (await enrichment_jobs.run_due(Slow())).outcomes == ("timed_out",)
+    # The thread cannot be stopped, so the job keeps its slot until the claim goes stale.
     job = await _job(lead_id)
-    assert (job.state, job.error) == ("queued", "attempt_deadline")
-    assert (await _lead_row(lead_id)).email is None
+    assert (job.state, job.error, job.attempts) == ("running", "attempt_deadline", 1)
+    assert (await enrichment_jobs.run_due()).claimed == 0
+    assert (await _job(other)).state == "queued"
+    stale = datetime.now(UTC) - timedelta(seconds=enrichment_jobs.STALE_CLAIM_SECONDS + 1)
+    await _sql("UPDATE enrichment_job SET claim_at = :at WHERE lead_id = :id", at=stale, id=lead_id)
+    assert (await enrichment_jobs.run_due()).outcomes == ("written",)
+    assert (await _job(lead_id)).attempts == 2
+    assert (await _lead_row(lead_id)).email == STUB_EMAIL
 
 
 async def test_a_provider_that_raises_is_retried(enrich_on):
@@ -532,9 +545,21 @@ async def test_an_email_that_arrives_during_the_lookup_is_kept(enrich_on):
     (claim,) = await _claim()
     await _sql("UPDATE lead SET email = 'pat@fictional.example' WHERE id = :id", id=lead_id)
     result = _agreed()
-    assert await enrichment_jobs.apply_result(claim, result, "stub") == "no_change"
+    assert await enrichment_jobs.apply_result(claim, QUERY, result, "stub") == "no_change"
     assert (await _job(lead_id)).reason == "email_present"
     assert (await _lead_row(lead_id)).email == "pat@fictional.example"
+
+
+async def test_a_result_for_a_changed_name_or_company_is_not_kept(enrich_on):
+    lead_id = await _queued_lead()
+    (claim,) = await _claim()
+    await _sql("UPDATE lead SET last_name = 'Lane-Moss' WHERE id = :id", id=lead_id)
+    assert await enrichment_jobs.apply_result(claim, QUERY, _agreed(), "stub") == "no_change"
+    job = await _job(lead_id)
+    assert (job.state, job.reason, job.candidates, job.email) == (
+        "no_change", "input_changed", [], None,
+    )
+    assert (await _lead_row(lead_id)).email is None
 
 
 async def test_a_lead_that_got_an_email_before_its_attempt_spends_nothing(enrich_on):
@@ -647,7 +672,7 @@ async def test_a_deleted_lead_ends_its_attempt_without_a_write(enrich_on):
     (claim,) = await _claim()
     await _sql("DELETE FROM lead WHERE id = :id", id=lead_id)
     result = _agreed()
-    assert await enrichment_jobs.apply_result(claim, result, "stub") == "missing"
+    assert await enrichment_jobs.apply_result(claim, QUERY, result, "stub") == "missing"
 
 
 # --- Marketo ------------------------------------------------------------------------------- #

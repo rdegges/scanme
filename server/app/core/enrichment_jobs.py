@@ -14,7 +14,9 @@ same mailbox at or above the threshold, on an address that is not consumer mail.
 Timing: one attempt is cut off after ATTEMPT_DEADLINE_SECONDS (D, 240), the cron run that holds
 it after 300 seconds (T, app.worker), and only a claim older than STALE_CLAIM_SECONDS (S, 600)
 may be taken over. D < T < S, so an attempt has stopped before another worker can claim its job,
-and the run's write-backs fit inside T.
+and the run's write-backs fit inside T. A provider call runs in a thread, which cannot be stopped:
+an attempt cut off at D keeps its job `running` (and its concurrency slot) until the claim goes
+stale, by which time the provider's own deadline has ended the thread.
 
 Locks: every write-back follows the total order lead -> capture_image -> enrichment_job ->
 marketo_sync -> marketo_person (it never takes a photo). The claim takes only job rows, under
@@ -297,7 +299,8 @@ async def _prepare(claim: Claim, provider: EnrichmentProvider | None):
 
 async def run_one(claim: Claim, provider: EnrichmentProvider | None) -> str:
     """One claimed attempt. Returns what happened: written, review, not_found, no_change,
-    queued (a retry), failed, skipped, capped, stale (the claim was taken over), or missing."""
+    queued (a retry), timed_out (retried once its claim is stale), failed, skipped, capped,
+    stale (the claim was taken over), or missing."""
     query, outcome = await _prepare(claim, provider)
     if query is None:
         return outcome
@@ -306,19 +309,26 @@ async def run_one(claim: Claim, provider: EnrichmentProvider | None) -> str:
             asyncio.to_thread(provider.enrich, query), timeout=ATTEMPT_DEADLINE_SECONDS
         )
     except TimeoutError:
-        result = EnrichmentResult(reason=REASON_ERROR, error="attempt_deadline", retryable=True)
+        # The thread may still be calling the provider: keep the slot, let the claim go stale.
+        async with _session() as db:
+            await db.execute(
+                update(EnrichmentJob)
+                .where(EnrichmentJob.id == claim.job_id, EnrichmentJob.claim_token == claim.token)
+                .values(error="attempt_deadline", reason=REASON_ERROR)
+            )
+        return "timed_out"
     except Exception as exc:  # noqa: BLE001 — a provider should return errors; retry if it raises
         result = EnrichmentResult(
             reason=REASON_ERROR, error=f"provider_raised: {type(exc).__name__}", retryable=True
         )
     try:
         try:
-            return await apply_result(claim, result, provider.name)
+            return await apply_result(claim, query, result, provider.name)
         except IntegrityError as exc:
             if "uq_lead_event_email" not in str(exc.orig):
                 raise
             # Another capture took the address between the check and the write.
-            return await apply_result(claim, result, provider.name, collided=True)
+            return await apply_result(claim, query, result, provider.name, collided=True)
     except Exception as exc:  # noqa: BLE001 — the claim goes stale and is retried or failed
         # The type only: a database error's text can carry the address.
         logger.warning("enrichment write-back failed (%s); retried once stale", type(exc).__name__)
@@ -336,10 +346,17 @@ def _stored(candidate: Candidate) -> dict:
 
 
 async def apply_result(
-    claim: Claim, result: EnrichmentResult, provider_name: str, *, collided: bool = False
+    claim: Claim,
+    query: EnrichmentQuery,
+    result: EnrichmentResult,
+    provider_name: str,
+    *,
+    collided: bool = False,
 ) -> str:
     """Record the result under the lead lock and the claim token (lead, then job, in the
-    total order). A claim that was taken over writes nothing at all."""
+    total order). A claim that was taken over writes nothing at all, and neither does a result
+    for a name or company a rep has changed since the query was sent: its candidates belong to
+    someone else."""
     async with _session() as db:
         try:
             lead = await lock_lead(db, claim.lead_id)
@@ -353,6 +370,9 @@ async def apply_result(
         job.provider_version = (result.provider_version or "")[:80] or None
         job.reason = result.reason
         job.claim_token = None
+        if EnrichmentQuery.build(lead.first_name, lead.last_name, lead.company) != query:
+            job.state, job.reason, job.finished_at = "no_change", "input_changed", stamp
+            return "no_change"
         if result.error:
             job.error = result.error[:200]
             if result.retryable and job.attempts < settings.enrichment_max_tries:
