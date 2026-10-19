@@ -47,22 +47,27 @@ _CUSTOM_FIELDS = [
 ]
 
 
+async def ensure_owner(db, label: str = "seed") -> User:
+    """Ensure an owner user for SEED_EMAIL (create, or promote an existing member). Shared
+    with the demo kit (app.demo), which needs the same owner to set up its event."""
+    user = (await db.execute(select(User).where(User.email == SEED_EMAIL))).scalar_one_or_none()
+    if user is None:
+        user = User(email=SEED_EMAIL, full_name="Demo Owner", role="owner")
+        db.add(user)
+        await db.flush()
+        print(f"{label}: created owner user {SEED_EMAIL}")
+    elif user.role != "owner":
+        user.role = "owner"
+        print(f"{label}: promoted {SEED_EMAIL} to owner")
+    else:
+        print(f"{label}: owner user {SEED_EMAIL} already present")
+    return user
+
+
 async def seed() -> None:
     async with SessionLocal() as db, db.begin():
-        # 1) Ensure an owner user for SEED_EMAIL (create, or promote an existing member).
-        user = (
-            await db.execute(select(User).where(User.email == SEED_EMAIL))
-        ).scalar_one_or_none()
-        if user is None:
-            user = User(email=SEED_EMAIL, full_name="Demo Owner", role="owner")
-            db.add(user)
-            await db.flush()
-            print(f"seed: created owner user {SEED_EMAIL}")
-        elif user.role != "owner":
-            user.role = "owner"
-            print(f"seed: promoted {SEED_EMAIL} to owner")
-        else:
-            print(f"seed: owner user {SEED_EMAIL} already present")
+        # 1) Ensure an owner user for SEED_EMAIL.
+        user = await ensure_owner(db)
 
         # 2) Create one active demo event if none exists.
         existing = (
