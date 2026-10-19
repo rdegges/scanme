@@ -582,3 +582,107 @@ def test_live_check_exits_nonzero_without_both_keys(present):
     )
     assert done.returncode == 1 and "missing:" in done.stderr
     assert "PASS" not in done.stdout
+
+
+# --- Agreement floor, failure combinations, and reuse ----------------------------------------
+
+
+def test_agreement_floor_ignores_how_unsure_claude_was():
+    # Regression pin of the U4 rule as written: two answers that cite independent sites reach
+    # 0.90 whatever Claude's own confidence, so a 0.30 guess that matches Sumble is written.
+    r = decide(
+        [sumble("ann.lee@acme.com"), claude("ann.lee@acme.com", 0.30, ["https://linkedin.com/x"])],
+        V,
+    )
+    assert r.decision == "agreed" and r.confidence == AGREE_CONFIDENCE and is_writable(r)
+    # Without a second site the pair keeps its own best confidence and is not written.
+    r = decide([sumble("ann.lee@acme.com"), claude("ann.lee@acme.com", 0.30, [])], V)
+    assert r.confidence == 0.80 and r.reason == "low_confidence" and not is_writable(r)
+
+
+def test_consumer_reveal_against_a_work_address_is_a_conflict_that_never_writes():
+    r = decide([sumble("ann.lee@gmail.com"), claude("ann.lee@acme.com", 0.95)], V)
+    assert r.decision == "conflict" and not is_writable(r)
+    assert [(c.email, c.gate) for c in r.candidates] == [
+        ("ann.lee@acme.com", "unconfirmed"),  # gmail vouches for nothing
+        ("ann.lee@gmail.com", "consumer_mail"),
+    ]
+
+
+def test_candidates_are_capped_and_ranked_by_strength():
+    answers = [Answer(f"p{i}", f"a{i}@acme.com", c, "found", "", ["https://x.test"])
+               for i, c in enumerate((0.5, 0.9, 0.7, 0.6))]  # fmt: skip
+    r = decide(answers, V)
+    assert [c.email for c in r.candidates] == ["a1@acme.com", "a2@acme.com", "a3@acme.com"]
+    assert r.decision == "conflict" and not is_writable(r)
+
+
+def test_waterfall_both_legs_fail_forbidden_wins_and_nothing_retries():
+    request = httpx.Request("POST", "https://api.anthropic.test/v1/messages")
+    s = SumbleFake(steps=[(403, {})])
+    c = FakeAnthropic(anthropic.APIConnectionError(request=request))
+    r = waterfall(s, c).enrich(ANN)
+    assert r.error == "sumble_forbidden+claude_unavailable"
+    assert r.reason == "provider_forbidden" and not r.retryable and r.candidates == []
+
+
+def test_waterfall_a_lone_survivor_is_never_kept_when_the_other_leg_fails():
+    s = SumbleFake(steps=[(503, {})] * 6)
+    c = FakeAnthropic(*claude_replies("ann.lee@acme.com", 0.99, "found"))
+    r = waterfall(s, c).enrich(ANN)
+    assert r.error == "sumble_unavailable" and r.retryable and r.reason == "provider_error"
+    assert r.candidates == [] and r.email is None and not is_writable(r)
+
+
+def test_waterfall_provider_is_reusable_and_deterministic():
+    s = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    c = FakeAnthropic(*claude_replies("ann.lee@acme.com", 0.86), *claude_replies(
+        "ann.lee@acme.com", 0.86))  # fmt: skip
+    provider = waterfall(s, c)
+    first, second = provider.enrich(ANN), provider.enrich(ANN)
+    assert first == second and is_writable(first)
+    assert s.reveals == 2 and len(c.calls) == 4
+
+
+@pytest.mark.parametrize("provider", ["stub", "waterfall", "sumble"])
+def test_hosted_api_boot_refuses_every_enrichment_provider(provider, monkeypatch):
+    from app.core.guardrails import check_production_runtime
+
+    monkeypatch.delenv("RENDER", raising=False)
+    with pytest.raises(RuntimeError, match=f"ENRICHMENT_PROVIDER={provider}"):
+        check_production_runtime(Settings(environment="production", enrichment_provider=provider))
+    # Locally the API boots with any provider.
+    check_production_runtime(Settings(environment="development", enrichment_provider=provider))
+
+
+def test_waterfall_unexpected_leg_failure_fails_closed():
+    class BrokenClaude:
+        model_id = "fake"
+
+        def research(self, query, *, deadline):
+            raise KeyError("PRIVATE payload detail")
+
+    s = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    provider = waterfall(s, FakeAnthropic())
+    provider.claude = BrokenClaude()  # type: ignore[assignment]
+    r = provider.enrich(ANN)
+    assert r.error == "provider_error" and not r.retryable and r.candidates == []
+    assert "PRIVATE" not in repr(r)
+
+
+def test_unknown_provider_value_that_skipped_validation_raises(configure):
+    configure(enrichment_provider="zoominfo", sumble_api_key="k")
+    with pytest.raises(ValueError, match="zoominfo"):
+        get_enrichment_provider()
+
+
+@pytest.mark.parametrize(
+    ("value", "want"),
+    [("no-at-sign", "no-at-sign"), ("A@B.com", "a@b.com"), ("a+b+c@x.io", "a@x.io")],
+)
+def test_mailbox_edges(value, want):
+    assert mailbox(value) == want
+
+
+def test_unparseable_source_urls_cite_nothing():
+    assert independent([["https://[bad"], ["http://[::1"]]) == 0

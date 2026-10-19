@@ -1,7 +1,7 @@
 """Offline fakes for the enrichment tests: no test may reach Sumble or Anthropic.
 
-`refuse_network` makes every real httpx transport and every real Anthropic client fail, so a
-code path that forgot its injected fake fails the test instead of spending money. The fakes
+`refuse_network` makes every real httpx and httpx2 transport and every real Anthropic client
+fail, so a code path that forgot its injected fake sends nothing and spends no money. The fakes
 script Sumble over `httpx.MockTransport` and Claude as an object with `messages.create`.
 """
 
@@ -25,6 +25,11 @@ def refuse_network(monkeypatch):
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", refuse)
+    # The Anthropic SDK sends through httpx2, not httpx, so the patches above never see it.
+    import httpx2
+
+    monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", refuse)
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", refuse)
     import anthropic
 
     monkeypatch.setattr(anthropic, "Anthropic", refuse)
