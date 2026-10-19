@@ -1041,3 +1041,212 @@ final class TeamSyncGateTests: XCTestCase {
         XCTAssertFalse(byID.keys.contains(gone), "an answer for a field the event no longer has is not sent")
     }
 }
+
+/// Second acceptance-gate round (after the REVISE at db3e17e): the drain's new "sent something"
+/// read across a sign-out, the auth-fatal edit path, the enrichment-sync guarantee through the
+/// watcher (not only a pull), and overlapping stats loads.
+@MainActor
+final class TeamSyncGateRound2Tests: XCTestCase {
+    private var container: ModelContainer!
+
+    override func setUp() async throws {
+        container = try ModelContainer(
+            for: LeadRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+    }
+
+    override func tearDown() async throws {
+        container = nil
+        EventsCache.clear()
+    }
+
+    private func makeEvent(_ api: any ScanmeAPI, _ name: String) async throws -> UUID {
+        try await api.createEvent(EventCreate(name: name, timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")).id
+    }
+
+    private func waitUntil(
+        _ what: String, timeout: Duration = .seconds(5), _ condition: () async -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !(await condition()) {
+            guard ContinuousClock.now < deadline else { return XCTFail("timed out waiting for \(what)") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static func screenText(_ r: LeadRecord) -> [LeadField: String?] {
+        [.firstName: r.firstName, .lastName: r.lastName, .company: r.company, .jobTitle: r.jobTitle,
+         .email: r.email, .phoneRaw: r.phoneRaw, .country: r.country, .notes: r.notes]
+    }
+
+    // MARK: The drain's "sent something" check across a sign-out
+
+    /// `syncPending` now reads every drained record's status after the loop. A sign-out mid-drain
+    /// batch-deletes those records; the drain must still end cleanly and write nothing back.
+    func testSignOutDuringADrainEndsTheDrainCleanly() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "Wiped drain")
+        let ada = LeadRecord(eventID: eventID, email: "ada@example.com", firstName: "Ada")
+        let grace = LeadRecord(eventID: eventID, email: "grace@example.com", firstName: "Grace")
+        [ada, grace].forEach(container.mainContext.insert)
+        try container.mainContext.save()
+        await api.setIngestDelay(.milliseconds(400))
+        let drain = Task { await sync.syncPending() }
+        try await waitUntil("the first send to leave") { ada.status == .syncing || grace.status == .syncing }
+
+        XCTAssertTrue(sync.wipeLocalData())
+        await drain.value
+
+        XCTAssertFalse(sync.isSyncing)
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<LeadRecord>()).isEmpty,
+                      "the wiped leads are not written back by the drain")
+        XCTAssertTrue(sync.pullStates.isEmpty)
+    }
+
+    // MARK: syncEdit's auth-fatal path
+
+    /// A 401 on the PATCH ends the edit run: nothing landed, so it reports no send, keeps the
+    /// edit queued for after re-auth, and the drain does not tell the team screens to read.
+    func testUnauthorizedPatchKeepsTheEditQueuedAndSignalsNothing() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "Expired edit")
+        let lead = LeadRecord(eventID: eventID, email: "ada@example.com", firstName: "Ada")
+        container.mainContext.insert(lead)
+        await sync.sync(lead)
+        XCTAssertEqual(lead.status, .synced)
+        let before = sync.completedSyncs
+        await api.setPatchError(APIError(status: 401, message: "token expired"))
+        LeadDetailView.commit(text: [.notes: "Call Tuesday"], hotFlag: nil, answers: [:], fields: [], to: lead)
+
+        let sent = await sync.syncEdit(lead)
+        XCTAssertFalse(sent, "a rejected PATCH is not a send")
+        XCTAssertTrue(lead.pendingEditSync, "the edit stays queued for after re-auth")
+        XCTAssertEqual(lead.dirtyFields, [.notes])
+        XCTAssertNil(lead.lastError, "a 401 is not a stalled edit")
+
+        await sync.syncPending()
+        XCTAssertEqual(sync.completedSyncs, before, "nothing landed, so the team screens are not told to read")
+
+        await api.setPatchError(nil)
+        let resent = await sync.syncEdit(lead)
+        XCTAssertTrue(resent)
+        XCTAssertFalse(lead.pendingEditSync)
+        XCTAssertTrue(lead.dirtyFields.isEmpty)
+    }
+
+    /// A capture the server rejects in a drain sent nothing either.
+    func testADrainWhoseOnlyCaptureIsRejectedSignalsNothing() async throws {
+        let api = ControlAPI(base: FakeAPI(ingestFault: .rejected))
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "Rejected drain")
+        container.mainContext.insert(LeadRecord(eventID: eventID, email: "bad@example.com"))
+        try container.mainContext.save()
+
+        await sync.syncPending()
+
+        XCTAssertEqual(sync.completedSyncs, 0)
+        XCTAssertEqual(sync.unsentCounts(eventID: eventID).rejected, 1)
+    }
+
+    // MARK: The #40 guarantee through the enrichment watcher
+
+    /// #40's stated limit: before this branch, a Save with no change PATCHed every field, which
+    /// could send `email: null` over the email the lookup wrote. Here the email arrives through
+    /// the enrichment watcher (not a pull) while the lead screen is open. An unchanged Save, and
+    /// a stored edit flag with no dirty field (an older build's Save), both send nothing; a notes
+    /// Save sends only the notes. The server keeps the written email throughout.
+    func testWatcherWrittenEmailSurvivesAnUnchangedSaveAndALegacyEditFlag() async throws {
+        let base = FakeAPI(teammate: .present, enrichment: .written, enrichmentDelay: .milliseconds(200))
+        let api = ControlAPI(base: base)
+        let sync = SyncService(api: api, context: container.mainContext,
+                               enrichmentPollInterval: .milliseconds(50))
+        defer { _ = sync.wipeLocalData() }
+        let eventID = try await makeEvent(api, "Watched lookup")
+        await sync.pullLeads(eventID: eventID)
+        let grace = try XCTUnwrap(try container.mainContext.fetch(FetchDescriptor<LeadRecord>()).first { $0.firstName == "Grace" })
+        let serverID = try XCTUnwrap(grace.serverLeadID)
+        XCTAssertNil(grace.email, "precondition: the lookup has not landed")
+        var draft = LeadTextDraft(record: Self.screenText(grace))  // the screen opens now
+
+        let watch = try XCTUnwrap(sync.enrichmentWatch(for: serverID), "the pull starts the watcher")
+        await watch.value
+        let written = try XCTUnwrap(grace.email, "the watcher applied the lookup's email")
+        XCTAssertTrue(grace.dirtyFields.isEmpty, "a server write is not a local edit")
+        draft.absorb(record: Self.screenText(grace))
+
+        LeadDetailView.commit(text: draft.edits, hotFlag: nil, answers: [:], fields: [], to: grace)
+        XCTAssertFalse(grace.pendingEditSync, "an unchanged Save queues nothing")
+
+        grace.pendingEditSync = true  // what an older build's unchanged Save left in the store
+        await sync.syncPending()
+        var patches = await api.patches
+        XCTAssertTrue(patches.isEmpty, "no PATCH, so no email: null: \(patches)")
+        XCTAssertFalse(grace.pendingEditSync, "the empty flag is dropped")
+
+        draft[.notes] = "Asked for pricing"
+        LeadDetailView.commit(text: draft.edits, hotFlag: nil, answers: [:], fields: [], to: grace)
+        await sync.syncEdit(grace)
+        patches = await api.patches
+        var notesOnly = LeadPatch()
+        notesOnly.notes = .set("Asked for pricing")
+        XCTAssertEqual(patches, [notesOnly])
+        let server = try await base.lead(serverID)
+        XCTAssertEqual(server.email, written, "the server keeps the lookup's email")
+        XCTAssertEqual(grace.email, written)
+    }
+
+    /// The merge kept both wipe steps: a sign-out while the watcher runs and a team read is in
+    /// flight drops the watcher, the read's state, and the rows, and the late read writes nothing.
+    func testSignOutStopsTheWatcherAndTheReadTogether() async throws {
+        let base = FakeAPI(teammate: .present, enrichment: .written, enrichmentDelay: .seconds(5))
+        let api = ControlAPI(base: base)
+        let sync = SyncService(api: api, context: container.mainContext,
+                               enrichmentPollInterval: .milliseconds(50))
+        let eventID = try await makeEvent(api, "Wipe both")
+        await sync.pullLeads(eventID: eventID)
+        let grace = try XCTUnwrap(try container.mainContext.fetch(FetchDescriptor<LeadRecord>()).first)
+        let serverID = try XCTUnwrap(grace.serverLeadID)
+        let watch = try XCTUnwrap(sync.enrichmentWatch(for: serverID))
+        await api.setListLeadsDelay(.milliseconds(400))
+        let pull = Task { await sync.pullLeads(eventID: eventID) }
+        try await waitUntil("the read to start") { sync.pullStates[eventID]?.isLoading == true }
+
+        XCTAssertTrue(sync.wipeLocalData())
+        await pull.value
+        await watch.value
+
+        XCTAssertNil(sync.enrichmentWatch(for: serverID))
+        XCTAssertNil(sync.pullStates[eventID])
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<LeadRecord>()).isEmpty)
+    }
+
+    // MARK: Overlapping stats loads
+
+    /// The 12 s loop, the after-sync read, pull to refresh, and Retry can each start a stats load
+    /// while another is running. An older load that fails after a newer one succeeded should not
+    /// put the "Couldn't refresh" notice over the newer numbers. Today it does (the last answer
+    /// to land wins), for up to one loop round. Kept as a proposal, not a defect proof: it fails
+    /// expectedly and stays green whichever way the maker resolves it.
+    func testPROPOSED_CONTRACT_anOlderFailedStatsLoadDoesNotOverrideANewerSuccess() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let eventID = try await makeEvent(api, "Overlap")
+        let model = EventStatsView.Model()
+        await model.load(eventID: eventID, api: api)
+        XCTAssertNotNil(model.stats)
+
+        await api.setStatsDelay(.milliseconds(600))
+        let older = Task { await model.load(eventID: eventID, api: api) }
+        try await Task.sleep(for: .milliseconds(50))
+        await api.setStatsDelay(nil)
+        await model.load(eventID: eventID, api: api)  // the newer load lands first
+        XCTAssertFalse(model.refreshFailed)
+        await api.setFailStats(true)  // the older one fails when it wakes
+        await older.value
+
+        XCTExpectFailure("PROPOSED CONTRACT: the newest load's outcome wins (gate round 2)", strict: false)
+        XCTAssertFalse(model.refreshFailed, "an older failure must not mark the newer numbers stale")
+    }
+}
