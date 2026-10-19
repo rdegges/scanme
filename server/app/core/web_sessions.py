@@ -269,6 +269,29 @@ async def current_session(db: AsyncSession, secret: str) -> tuple[WebSession, Us
     return row, user
 
 
+async def signed_in_manager(db: AsyncSession, secret: str) -> User | None:
+    """The owner or admin a live browser session belongs to, for page chrome only (an error
+    page's navigation). Unlike current_session it locks nothing and does not extend the
+    session, so it never grants access: every route still calls current_session."""
+    if not secret or len(secret) > 128:
+        return None
+    now = security.now()
+    return (
+        await db.execute(
+            select(User)
+            .join(WebSession, WebSession.user_id == User.id)
+            .where(
+                WebSession.token_hash == security.hash_token(secret),
+                WebSession.revoked_at.is_(None),
+                WebSession.idle_expires_at > now,
+                WebSession.absolute_expires_at > now,
+                User.disabled_at.is_(None),
+                User.role.in_(("owner", "admin")),
+            )
+        )
+    ).scalar_one_or_none()
+
+
 async def expire_browser_credentials(db: AsyncSession, batch_size: int = 200) -> int:
     """Remove at most two batches per sweep; expiry enforcement never depends on this job."""
     now = security.now()

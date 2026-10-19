@@ -63,7 +63,7 @@ def clear_cookie(response, name: str) -> None:
     )
 
 
-def error_page(request: Request, status_code: int, message: str | None = None):
+def error_page(request: Request, status_code: int, message: str | None = None, *, user=None):
     messages = {
         400: "This sign-in has expired or was already used. Start again.",
         401: "Your session ended. Sign in again to continue.",
@@ -86,6 +86,7 @@ def error_page(request: Request, status_code: int, message: str | None = None):
         status_code=status_code,
         title="Access denied" if status_code == 403 else "Unable to continue",
         message=message or messages.get(status_code, messages[500]),
+        user=user,
     )
     if status_code == 401:
         clear_cookie(response, SESSION_COOKIE)

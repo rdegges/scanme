@@ -100,6 +100,11 @@ services:
       MARKETO_FIELD_LIST_UPLOAD_OPT_IN: ${MARKETO_FIELD_LIST_UPLOAD_OPT_IN:-}
       MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
       MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
+      # Email enrichment (docs/self-hosting.md). Off unless server/.env sets ENRICHMENT_PROVIDER.
+      # The api only queues lookups, but its boot check refuses a provider without its keys.
+      ENRICHMENT_PROVIDER: ${ENRICHMENT_PROVIDER:-disabled}
+      ENRICHMENT_DAILY_CAP: ${ENRICHMENT_DAILY_CAP:-}
+      SUMBLE_API_KEY: ${SUMBLE_API_KEY:-}
     ports:
       - "8000:8000"
     # `make dev` uses `up --wait`; without this the api counts as ready while migrations
@@ -151,6 +156,15 @@ services:
       MARKETO_FIELD_LIST_UPLOAD_OPT_IN: ${MARKETO_FIELD_LIST_UPLOAD_OPT_IN:-}
       MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
       MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
+      # Email enrichment (docs/self-hosting.md). Off unless server/.env sets ENRICHMENT_PROVIDER.
+      ENRICHMENT_PROVIDER: ${ENRICHMENT_PROVIDER:-disabled}
+      ENRICHMENT_DAILY_CAP: ${ENRICHMENT_DAILY_CAP:-}
+      ENRICHMENT_MODEL_ID: ${ENRICHMENT_MODEL_ID:-claude-opus-5-5}
+      ENRICHMENT_CONFIDENCE_THRESHOLD: ${ENRICHMENT_CONFIDENCE_THRESHOLD:-0.90}
+      ENRICHMENT_MAX_TRIES: ${ENRICHMENT_MAX_TRIES:-3}
+      ENRICHMENT_CONCURRENCY: ${ENRICHMENT_CONCURRENCY:-2}
+      SUMBLE_API_KEY: ${SUMBLE_API_KEY:-}
+      SUMBLE_BASE_URL: ${SUMBLE_BASE_URL:-https://api.sumble.com/v9}
     volumes:
       - .:/app
     depends_on:

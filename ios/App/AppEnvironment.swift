@@ -144,6 +144,13 @@ final class AppEnvironment {
             // UITEST_EXTRACTION=non_badge reads every photo as having no contact details;
             // UITEST_DEDUP=1 applies the server's one-lead-per-email rule; UITEST_STATS_MULTIDAY=1
             // serves leads over two event days.
+            // UITEST_ENRICHMENT=written|review runs the server's email lookup on leads without an
+            // email; UITEST_ENRICHMENT_DELAY=<seconds> keeps it running that long.
+            let enrichment: FakeAPI.Enrichment = switch uiEnv["UITEST_ENRICHMENT"] {
+            case "written": .written
+            case "review": .review
+            default: .none
+            }
             let fake = FakeAPI(
                 authMethods: methods, teammate: teammate, role: uiEnv["UITEST_ROLE"] ?? "owner", authFault: fault,
                 eventsOffline: uiEnv["UITEST_EVENTS_OFFLINE"] == "1",
@@ -155,7 +162,9 @@ final class AppEnvironment {
                 leaderboardTied: uiEnv["UITEST_LEADERBOARD_TIED"] == "1",
                 extractionNonBadge: uiEnv["UITEST_EXTRACTION"] == "non_badge",
                 dedupByEmail: uiEnv["UITEST_DEDUP"] == "1",
-                statsMultiDay: uiEnv["UITEST_STATS_MULTIDAY"] == "1"
+                statsMultiDay: uiEnv["UITEST_STATS_MULTIDAY"] == "1",
+                enrichment: enrichment,
+                enrichmentDelay: .seconds(uiEnv["UITEST_ENRICHMENT_DELAY"].flatMap(Double.init) ?? 0)
             )
             // UITEST_APPEARANCE=dark renders the whole app in dark mode for the screenshot tour.
             forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil

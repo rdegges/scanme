@@ -152,6 +152,7 @@ class EventCreate(BaseModel):
     consent_basis: str | None = None
     notice_version: str | None = None
     leaderboard_enabled: bool = True
+    auto_enrich: bool = False
 
 
 class EventPatch(BaseModel):
@@ -167,6 +168,7 @@ class EventPatch(BaseModel):
     campaign_name: str | None = Field(default=None, max_length=200)
     status: Literal["active", "archived"] | None = None
     leaderboard_enabled: bool | None = None
+    auto_enrich: bool | None = None
     # Consent settings (spec CON-2): the mode, and the complete ordered notice list (the first
     # is the default region). Changing them never rewrites a lead's evidence.
     consent_mode: Literal["event_default", "attendee_opt_in"] | None = None
@@ -179,7 +181,7 @@ class EventPatch(BaseModel):
         # Omitted means "leave it"; null clears optional fields, including the end date.
         for name in (
             "name", "timezone", "starts_at", "status", "leaderboard_enabled", "consent_mode",
-            "consent_notice_ids",
+            "consent_notice_ids", "auto_enrich",
         ):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null")
@@ -237,6 +239,7 @@ class EventOut(ORMModel):
     notice_version: str
     consent_mode: str = "event_default"
     leaderboard_enabled: bool
+    auto_enrich: bool = False
     created_by: uuid.UUID
     created_at: datetime
 
@@ -385,6 +388,23 @@ class LeadWarning(BaseModel):
     as_of: datetime
 
 
+class LeadEnrichmentOut(BaseModel):
+    """The lead's email lookup (spec ENR-2): the job that wrote its email, else the latest one.
+    Only the best candidate ships; a consumer-mail address never does (`email` is null).
+    `written` is true while the lead's email is the one this job wrote; `simulated` marks the
+    offline stub provider."""
+
+    state: str  # queued | running | done | no_change | not_found | failed | skipped
+    decision: str | None = None  # agreed | single | conflict | none
+    email: str | None = None
+    confidence: float | None = None
+    providers: list[str] = []
+    reason: str | None = None
+    written: bool = False
+    simulated: bool = False
+    finished_at: datetime | None = None
+
+
 class LeadOut(ORMModel):
     has_capture_image: bool = False
     id: uuid.UUID
@@ -432,6 +452,8 @@ class LeadOut(ORMModel):
     marketo_last_attempt_at: datetime | None = None
     pipeline_updated_at: datetime | None = None
     warnings: list[LeadWarning] = []
+    # Email lookup status, filled by app.core.lead_views; null when the lead never had a job.
+    enrichment: LeadEnrichmentOut | None = None
 
 
 class LeadListResponse(BaseModel):

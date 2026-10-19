@@ -150,6 +150,11 @@ async def test_an_event_is_created_edited_and_archived_with_the_keyboard_alone(
     await page.keyboard.press("Space")
     await expect(leaderboard).not_to_be_checked()
     await page.keyboard.press("Tab")
+    lookup = page.get_by_label("Auto-look-up missing work emails")
+    await expect(lookup).to_be_focused()
+    await assert_focus_is_visible(lookup)
+    await expect(lookup).not_to_be_checked()
+    await page.keyboard.press("Tab")
 
     create = page.get_by_role("button", name="Create event")
     await expect(create).to_be_focused()
@@ -161,7 +166,7 @@ async def test_an_event_is_created_edited_and_archived_with_the_keyboard_alone(
     await page.keyboard.press("Enter")
 
     await expect(page.get_by_role("heading", name=LONG_NAME)).to_be_visible()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_role("status")).to_have_text("Event saved.")
     await expect(page.get_by_text(LONG_LOCATION, exact=False).first).to_be_visible()
     await page.screenshot(
         path=str(ARTIFACTS / f"event-overview-long-{width}-{theme}.png"), full_page=True
@@ -364,6 +369,60 @@ async def test_an_event_form_holding_unsaved_entries_warns_before_it_is_abandone
     assert await page.evaluate(armed) is True, "the conflict re-render is not armed"
 
 
+async def test_a_one_button_form_after_a_refused_entry_submits_without_a_leave_prompt(
+    portal, browser_page
+):
+    """AI-4124: after a refused Add (the page starts armed to keep the typed entry), pressing
+    Move up, Retire, or Restore popped the browser's "Leave site?" dialog, because those small
+    forms carry no data-warn-unsaved and so never told the guard a submit was under way. The
+    same happened to Sign out after a Company error. A submit is never an accidental exit."""
+    page = browser_page
+    prompts = []
+
+    async def on_dialog(dialog):
+        prompts.append(dialog.type)
+        await dialog.accept()
+
+    page.on("dialog", on_dialog)
+    await otp_sign_in(page, portal, "owner@example.com")
+    event_id = await create_event_in_browser(page, portal, name="RSAC 2027")
+    await page.goto(portal + f"/admin/events/{event_id}/questions")
+    for label in ("Budget", "Interest"):
+        await page.get_by_label("Question", exact=True).fill(label)
+        await page.get_by_role("button", name="Add question").click()
+        await expect(page.get_by_role("status")).to_have_text("Questions saved.")
+
+    async def refuse_an_add():
+        await page.get_by_label("Question", exact=True).fill("???")
+        await page.get_by_role("button", name="Add question").click()
+        await expect(page.get_by_role("alert")).to_contain_text("Latin letter")
+        await page.wait_for_load_state("networkidle")
+
+    await refuse_an_add()
+    await page.get_by_role("button", name="Move Budget down").click()
+    await expect(page.get_by_role("status")).to_have_text("Questions saved.")
+    labels = await page.locator(".preview-label").all_inner_texts()
+    assert [t.split(" *")[0].strip() for t in labels] == ["Interest", "Budget"]
+
+    await refuse_an_add()
+    await page.get_by_role("button", name="Retire Interest").click()
+    await expect(page.get_by_role("heading", name="Retired")).to_be_visible()
+
+    await refuse_an_add()
+    await page.get_by_role("button", name="Restore").click()
+    await expect(page.get_by_role("status")).to_have_text("Questions saved.")
+    await expect(page.get_by_role("heading", name="Retired")).to_have_count(0)
+
+    await page.goto(portal + "/admin/company")
+    await page.get_by_label("Privacy policy URL", exact=False).fill("http://example.com")
+    await page.get_by_role("button", name="Save").click()
+    await expect(page.get_by_role("alert")).to_be_visible()
+    await page.wait_for_load_state("networkidle")
+    await page.get_by_role("button", name="Sign out").click()
+    await expect(page.get_by_role("button", name="Send sign-in code")).to_be_visible()
+    assert prompts == [], f"a submit raised a leave-page prompt: {prompts}"
+
+
 @pytest.mark.parametrize("javascript_enabled", [False])
 async def test_the_event_pages_work_with_scripting_switched_off(
     portal, browser_page, javascript_enabled
@@ -383,12 +442,33 @@ async def test_the_event_pages_work_with_scripting_switched_off(
     await page.get_by_role("link", name="Settings").click()
     await page.get_by_label("Location", exact=False).fill("Booth 12")
     await page.get_by_role("button", name="Save", exact=True).click()
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 2.")
+    await expect(page.get_by_role("status")).to_have_text("Event settings saved.")
     await page.get_by_role("button", name="Archive event").click()
     await expect(page.get_by_text("No active events")).to_be_visible()
     await page.get_by_role("link", name="Settings").click()
     await page.get_by_role("button", name="Restore event").click()
     await expect(page.get_by_text("Nothing archived yet")).to_be_visible()
+
+
+async def test_the_settings_column_lines_up_with_its_row(portal, browser_page):
+    """AI-4124: `.row-actions { display: flex }` turned the Settings cell of the Events and
+    Team tables into a flex box, so it left the row's table grid and its bottom border sat
+    above the rest of the row."""
+    page = browser_page
+    await otp_sign_in(page, portal, "owner@example.com")
+    await create_event_in_browser(page, portal, name="RSAC 2027", location=LONG_LOCATION)
+    for path in ("/admin/events", "/admin/team"):
+        await page.goto(portal + path)
+        cell = page.locator(".data-table td.row-actions").first
+        await expect(cell).to_be_visible()
+        assert await cell.evaluate("e => getComputedStyle(e).display") == "table-cell", path
+        first = await page.locator(".data-table tbody tr").first.locator("td").first.bounding_box()
+        box = await cell.bounding_box()
+        assert abs(box["y"] - first["y"]) <= 1 and abs(box["height"] - first["height"]) <= 1, (
+            path,
+            box,
+            first,
+        )
 
 
 @pytest.mark.parametrize("width", [1280, 375])

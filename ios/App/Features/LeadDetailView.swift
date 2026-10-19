@@ -16,6 +16,7 @@ struct LeadDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Draft copies — committed to the record only on Save.
     @State private var draft: LeadTextDraft
@@ -106,6 +107,10 @@ struct LeadDetailView: View {
                     .accessibilityIdentifier("lead.phone")
                     .formFieldLabel("Phone")
                 CountryField(label: "Country", value: $draft[.country]).accessibilityIdentifier("lead.country")
+            }
+
+            if let lookup = lead.enrichment.flatMap(EnrichmentPresentation.init) {
+                Section("Email lookup") { enrichmentRow(lookup) }
             }
 
             if !customFields.isEmpty {
@@ -269,6 +274,89 @@ struct LeadDetailView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Email lookup
+
+    /// The server's email lookup, updated by the sync watcher while the screen is open. "Use this
+    /// email" only fills the form; Save sends it like a typed edit.
+    @ViewBuilder
+    private func enrichmentRow(_ lookup: EnrichmentPresentation) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+            // At accessibility sizes the label goes under the title instead of squeezing it.
+            let header = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Spacing.sm))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm))
+            header {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
+                    // A symbol, not a ProgressView: a list row can drop a spinner when it redraws.
+                    Image(systemName: enrichmentSymbol(lookup.kind))
+                        .foregroundStyle(enrichmentTint(lookup.kind))
+                        .symbolEffect(.pulse, isActive: lookup.kind == .lookingUp && !reduceMotion)
+                        .accessibilityHidden(true)
+                    Text(lookup.title)
+                        .font(Theme.Typography.heading)
+                        .accessibilityLabel(lookup.accessibilityTitle)
+                        .accessibilityIdentifier("lead.enrichment.title")
+                }
+                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                if lookup.simulated {
+                    Chip("Simulated", tint: Theme.Palette.accent)
+                        .accessibilityLabel("Simulated result")
+                        .accessibilityIdentifier("lead.enrichment.simulated")
+                }
+            }
+            if let email = lookup.email {
+                Text(email)
+                    .font(Theme.Typography.body)
+                    .textSelection(.enabled)
+                    .accessibilityLabel("Email \(email)")
+                    .accessibilityIdentifier("lead.enrichment.email")
+            }
+            if let detail = lookup.detail {
+                Text(detail)
+                    .font(Theme.Typography.secondary)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lead.enrichment.detail")
+            }
+        }
+        .padding(.vertical, Theme.Spacing.xs)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lead.enrichment")
+        // Its own row, so a tap on the text above never fills the form.
+        if lookup.canUseEmail, let email = lookup.email, !sameEmail(email, draft[.email]) {
+            Button("Use this email") {
+                draft[.email] = email
+                emailInvalid = false
+            }
+            .accessibilityHint("Puts this email in the Email field. Save to keep it.")
+            .accessibilityIdentifier("lead.enrichment.use")
+        }
+    }
+
+    private func enrichmentSymbol(_ kind: EnrichmentPresentation.Kind) -> String {
+        switch kind {
+        case .lookingUp: "magnifyingglass"
+        case .found: "checkmark.seal.fill"
+        case .candidate: "questionmark.circle.fill"
+        case .noEmail: "envelope.badge"
+        case .failed: "exclamationmark.circle.fill"
+        }
+    }
+
+    private func enrichmentTint(_ kind: EnrichmentPresentation.Kind) -> Color {
+        switch kind {
+        case .lookingUp: Theme.Palette.accent
+        case .found: Theme.Palette.success
+        case .candidate: Theme.Palette.warning
+        case .noEmail: .secondary
+        case .failed: Theme.Palette.error
+        }
+    }
+
+    private func sameEmail(_ a: String, _ b: String) -> Bool {
+        a.trimmingCharacters(in: .whitespaces).lowercased() == b.trimmingCharacters(in: .whitespaces).lowercased()
     }
 
     private var contactLayout: AnyLayout {

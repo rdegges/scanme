@@ -180,7 +180,8 @@ async def test_with_marketo_off_the_program_and_status_can_still_be_saved(browse
     event = await _get(event_id)
     assert (event.marketo_program_id, event.marketo_member_status) == (1001, "Visited Booth")
     page = await browser.get(r.headers["location"])
-    assert "Saved." in page.text and 'disabled>Run Check' in page.text.replace("\n", "")
+    assert "Marketo settings saved." in page.text
+    assert 'disabled>Run Check' in page.text.replace("\n", "")
 
 
 # --- the per-lead table ---------------------------------------------------------------------- #
@@ -273,9 +274,9 @@ async def test_retry_and_preview_never_reach_another_events_leads(browser, marke
     r = await _post(
         browser, f"/admin/events/{event_id}/marketo/retry", page, lead_id=str(other_lead)
     )
-    assert r.status_code == 303 and r.headers["location"].endswith("?retried=0")
+    assert r.status_code == 303 and r.headers["location"].endswith("?retried=0#leads")
     r = await _post(browser, f"/admin/events/{event_id}/marketo/retry", page)
-    assert r.headers["location"].endswith("?retried=0")
+    assert r.headers["location"].endswith("?retried=0#leads")
     row = await _row(other_lead)
     assert (row.state, row.attempts) == ("failed", 5)
     missing = uuid.uuid4()
@@ -418,3 +419,78 @@ async def test_a_dry_run_row_says_so_and_blank_settings_clear_the_program(
     event = await _get(event_id)
     assert (event.marketo_program_id, event.marketo_member_status) == (None, None)
     assert (event.marketo_enabled, event.marketo_checked_at) == (False, None)
+
+
+# --- AI-4124: a refused Check comes back as a code in the URL, never as text -------------- #
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "<script>alert(1)</script>",
+        "marketo-<b>call 555-0100</b>",
+        "marketo-Call support at evil.example",
+        "marketo-1234567",  # longer than any Marketo code
+        "marketo-" + "6" * 60,  # past the length bound
+        "STALE",
+        " stale",
+        "off\n",
+    ],
+)
+async def test_a_forged_check_result_link_shows_no_free_text(browser, marketo_on, stub, value):
+    _, event_id = await _signed_in(browser, marketo_on, enabled=False)
+    page = await browser.get(f"/admin/events/{event_id}/marketo", params={"check_failed": value})
+    assert page.status_code == 200
+    for fragment in ("<script>", "<b>call", "555-0100", "evil.example", "1234567", "6" * 60):
+        assert fragment not in page.text, (value, fragment)
+    alert = re.search(r'<p class="error" role="alert">([^<]*)</p>', page.text)
+    if value.startswith("marketo-") and len(value) <= 48:
+        # Anything after the prefix that is not a known code is reported as "unknown".
+        assert alert is not None and alert.group(1).startswith("Check failed: Marketo unknown:")
+    else:
+        assert alert is None, (value, alert.group(0))
+    assert 'data-warn-unsaved=""' in page.text
+    assert stub.calls == []
+
+
+async def test_saved_and_check_passed_notices_can_both_show(browser, marketo_on, stub):
+    """Saved and Check passed now live in separate cards; a link carrying both must show both,
+    each only when it matches the event's current revision and check time."""
+    from app.core import leads as corrections
+
+    _, event_id = await _signed_in(browser, marketo_on)  # enabled and checked
+    event = await _get(event_id)
+    checked = corrections.iso(event.marketo_checked_at)
+    page = await browser.get(
+        f"/admin/events/{event_id}/marketo",
+        params={"saved": str(event.configuration_revision), "checked": checked},
+    )
+    assert "Marketo settings saved." in page.text and "Check passed." in page.text
+    assert page.text.index("Marketo settings saved.") < page.text.index('id="check-title"')
+    assert page.text.index('id="check-title"') < page.text.index("Check passed.")
+    page = await browser.get(
+        f"/admin/events/{event_id}/marketo", params={"saved": "999", "checked": "2000-01-01"}
+    )
+    assert "Marketo settings saved." not in page.text and "Check passed." not in page.text
+
+
+async def test_check_with_marketo_unavailable_redirects_to_the_off_message(
+    browser, marketo_on, stub, monkeypatch
+):
+    """MarketoUnavailable (the provider turned off between page and Check) gets the same
+    POST-redirect-GET as every other refusal, with the fixed "off" sentence."""
+    _, event_id = await _signed_in(browser, marketo_on, enabled=False)
+    page = await browser.get(f"/admin/events/{event_id}/marketo")
+
+    async def unavailable(*args, **kwargs):
+        raise marketo_sync.MarketoUnavailable()
+
+    monkeypatch.setattr(marketo_sync, "check_event", unavailable)
+    r = await _post(
+        browser, f"/admin/events/{event_id}/marketo/check", page, expected_revision=_revision(page)
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == f"/admin/events/{event_id}/marketo?check_failed=off#check"
+    landed = await browser.get(r.headers["location"])
+    assert "Marketo is off in this deployment" in landed.text
+    assert stub.closes == 1  # the client is still closed on this path

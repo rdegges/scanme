@@ -140,7 +140,7 @@ async def test_company_page_save_and_conflict(portal, browser_page, width):
     await page.screenshot(path=str(ARTIFACTS / f"company-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
     await page.get_by_role("button", name="Save").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 1.")
+    await expect(page.get_by_role("status")).to_have_text("Company details saved.")
     await expect(page.get_by_label("Company name")).to_have_value("Acme Events")
 
     # A colleague saves through the API while this form is open.
@@ -166,7 +166,7 @@ async def test_company_page_save_and_conflict(portal, browser_page, width):
     await page.screenshot(path=str(ARTIFACTS / f"company-conflict-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
     await page.get_by_role("button", name="Save").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 3.")
+    await expect(page.get_by_role("status")).to_have_text("Company details saved.")
 
 
 async def test_conflict_render_warns_before_leaving(portal, browser_page):
@@ -204,7 +204,7 @@ async def test_conflict_render_warns_before_leaving(portal, browser_page):
     assert await page.evaluate(armed) is True  # the conflict render starts armed
     # Submitting the form (saving again) disarms it so the navigation is not blocked.
     await page.get_by_role("button", name="Save").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 2.")
+    await expect(page.get_by_role("status")).to_have_text("Company details saved.")
 
 
 @pytest.mark.parametrize("width", [1280, 375])
@@ -221,7 +221,7 @@ async def test_team_page_add_and_remove_access(portal, browser_page, width):
     await page.get_by_label("Display name").fill("Grace Hopper")
     await page.get_by_label("Role").select_option("admin")
     await page.get_by_role("button", name="Add teammate").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_role("status")).to_have_text("Teammate added.")
     await expect(page.get_by_text("Grace Hopper")).to_be_visible()
     await page.screenshot(path=str(ARTIFACTS / f"team-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
@@ -230,8 +230,8 @@ async def test_team_page_add_and_remove_access(portal, browser_page, width):
     await expect(page.get_by_text("grace@example.com")).to_be_visible()
     await page.screenshot(path=str(ARTIFACTS / f"team-remove-{width}.png"), full_page=True)
     await page.get_by_role("button", name="Remove access").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
-    await expect(page.get_by_text("Removed")).to_be_visible()
+    await expect(page.get_by_role("status")).to_have_text("Access removed.")
+    await expect(page.get_by_text("Removed", exact=True)).to_be_visible()
     await expect(page.get_by_role("button", name="Restore access")).to_be_visible()
 
 
@@ -396,13 +396,13 @@ async def test_event_create_edit_and_archive(portal, browser_page, width):
     await assert_no_horizontal_overflow(page)
     await page.get_by_role("button", name="Create event").click()
     await expect(page.get_by_role("heading", name="RSAC 2027")).to_be_visible()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_role("status")).to_have_text("Event saved.")
     await page.screenshot(path=str(ARTIFACTS / f"event-overview-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
     await page.get_by_role("link", name="Settings").click()
     await page.get_by_label("Event name").fill("RSAC 2027 (Booth 4)")
     await page.get_by_role("button", name="Save", exact=True).click()
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 2.")
+    await expect(page.get_by_role("status")).to_have_text("Event settings saved.")
     await page.get_by_role("button", name="Archive event").click()
     await expect(page.get_by_role("heading", name="Events", exact=True)).to_be_visible()
     await expect(page.get_by_text("No active events")).to_be_visible()
@@ -442,12 +442,12 @@ async def test_questions_editor_keyboard_add_reorder_retire(portal, browser_page
     await page.get_by_label("Answer type").select_option("number")
     await page.get_by_label("Question", exact=True).focus()
     await page.keyboard.press("Enter")  # submit the add form from the keyboard
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 2.")
+    await expect(page.get_by_role("status")).to_have_text("Questions saved.")
     await page.get_by_label("Question", exact=True).fill("Interest")
     await page.get_by_label("Answer type").select_option("single_select")
     await page.get_by_label("Options", exact=False).last.fill("Platform\nPricing")
     await page.get_by_role("button", name="Add question").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 3.")
+    await expect(page.get_by_role("status")).to_have_text("Questions saved.")
     await page.screenshot(path=str(ARTIFACTS / f"questions-{width}.png"), full_page=True)
     # Move up follows the row's hidden inputs and Move down does not; both sit on one row.
     up_box = await page.get_by_role("button", name="Move Budget (USD) up").bounding_box()
@@ -456,11 +456,11 @@ async def test_questions_editor_keyboard_add_reorder_retire(portal, browser_page
     await assert_no_horizontal_overflow(page)
     await page.get_by_role("button", name="Move Budget (USD) down").focus()
     await page.keyboard.press("Enter")
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 4.")
+    await expect(page.get_by_role("status")).to_have_text("Questions saved.")
     labels = await page.locator(".preview-label").all_inner_texts()
     assert [t.split(" *")[0].strip() for t in labels] == ["Interest", "Budget (USD)"]
     await page.get_by_role("button", name="Retire Interest").click()
-    await expect(page.get_by_role("status")).to_have_text("Saved. Revision 5.")
+    await expect(page.get_by_role("status")).to_have_text("Questions saved.")
     await expect(page.get_by_role("heading", name="Retired")).to_be_visible()
     await page.screenshot(path=str(ARTIFACTS / f"questions-retired-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
@@ -531,7 +531,7 @@ async def test_lead_list_detail_and_export_page(portal, browser_page, width):
     await page.get_by_label("Notes").fill("Wants a demo")
     await page.get_by_label("Notes").press("Tab")
     await page.get_by_role("button", name="Save", exact=True).click()
-    await expect(page.get_by_role("status")).to_have_text("Saved.")
+    await expect(page.get_by_role("status")).to_have_text("Lead saved.")
     await expect(page.get_by_label("Company")).to_have_value("Analytical Engines Ltd")
     await page.screenshot(path=str(ARTIFACTS / f"lead-detail-{width}.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
@@ -644,7 +644,7 @@ async def test_activity_page_lists_administration_actions(portal, browser_page, 
     await page.get_by_role("link", name="Company").click()
     await page.get_by_label("Company name").fill("Acme Events Secret Name")
     await page.get_by_role("button", name="Save").click()
-    await expect(page.get_by_role("status")).to_contain_text("Saved.")
+    await expect(page.get_by_role("status")).to_contain_text("Company details saved.")
     await page.get_by_role("link", name="Activity").click()
     await expect(page.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
     await expect(page.get_by_text("Company details saved")).to_be_visible()

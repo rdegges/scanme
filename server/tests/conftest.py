@@ -28,6 +28,20 @@ for _name in (
     os.environ[_name] = ""
 for _name in ("MARKETO_MAX_TRIES", "MARKETO_LEASE_SECONDS"):
     os.environ.pop(_name, None)
+# Nor Sumble or Anthropic for enrichment: tests that want a provider build it with fakes (or
+# select the stub) themselves.
+os.environ["ENRICHMENT_PROVIDER"] = "disabled"
+for _name in (
+    "SUMBLE_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "SUMBLE_BASE_URL",
+    "ENRICHMENT_MODEL_ID",
+    "ENRICHMENT_DAILY_CAP",
+    "ENRICHMENT_CONFIDENCE_THRESHOLD",
+    "ENRICHMENT_MAX_TRIES",
+    "ENRICHMENT_CONCURRENCY",
+):
+    os.environ.pop(_name, None)
 
 # Override to run two suites side by side against one Postgres (each recreates its database).
 _TEST_DB = os.environ.get("SCANME_TEST_DB", "scanme_test")
@@ -52,6 +66,26 @@ import asyncpg  # noqa: E402
 import httpx  # noqa: E402
 import pytest  # noqa: E402
 from sqlalchemy import text  # noqa: E402
+
+from app import config as _config  # noqa: E402
+
+# Importing app.config builds the settings once, reading a developer's server/.env, so an
+# invalid value in that file still fails the suite here, at import. The .env values are then
+# discarded before any test builds settings: the rebuilt settings, which every later import
+# sees, and every Settings() a test builds read no .env file (real provider keys included).
+_config.Settings.model_config["env_file"] = None
+_config.get_settings.cache_clear()
+_config.settings = _config.get_settings()
+
+_PROVIDER_KEYS = ("SUMBLE_API_KEY", "ANTHROPIC_API_KEY")
+
+
+@pytest.fixture(autouse=True)
+def no_provider_keys(monkeypatch):
+    """No test starts with a provider key in its environment, whatever a previous test or the
+    container set; a test that needs one passes a fake."""
+    for name in _PROVIDER_KEYS:
+        monkeypatch.delenv(name, raising=False)
 
 
 async def _recreate_test_db() -> None:
@@ -95,7 +129,7 @@ _TABLES = (
     "lead_custom_value, lead, event_consent_notice, consent_notice, event_custom_field, event, "
     "idempotency_key, extraction_job, capture_image, refresh_token, auth_request, "
     "web_session, web_auth_transaction, admin_activity, company_settings, app_user, "
-    "marketo_connection"
+    "marketo_connection, enrichment_quota"
 )
 
 
