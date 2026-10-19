@@ -238,6 +238,7 @@ async def test_checked_1_claims_nothing_once_the_marketo_connection_changes(
     assert "Check passed" not in page
     assert "does not match the current Marketo connection" in page
     assert not re.search(r'class="status" role="status">[^<]*Check', page)
+    assert "Save the program id and the member status above first." not in page
 
 
 
