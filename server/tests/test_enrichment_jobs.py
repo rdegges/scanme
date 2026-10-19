@@ -562,6 +562,47 @@ async def test_a_result_for_a_changed_name_or_company_is_not_kept(enrich_on):
     assert (await _lead_row(lead_id)).email is None
 
 
+async def test_the_query_carries_the_badge_details_present_and_nothing_else(enrich_on):
+    owner = await _owner()
+    event_id = await _event(owner)
+    full = await _lead(
+        event_id, owner, job_title=" Staff  Engineer ", city="Portland", state="OR",
+        country="United States", linkedin_url="https://www.linkedin.com/in/pat-lane-example",
+        job_title_raw="RAW TITLE", company_raw="RAW CO", full_name_raw="RAW NAME",
+        phone_raw="+1 555 0100", notes="met at booth", hot_flag=True,
+    )
+    bare = await _lead(event_id, owner, last_name="Moss", city="", country="  ")
+    seen = []
+
+    class Recording:
+        name, version = "stub", "recording-1"
+
+        def enrich(self, query, *, deadline_seconds=200.0):
+            seen.append(query)
+            return StubEnrichmentProvider().enrich(query)
+
+    for lead_id in (full, bare):
+        await _queue(lead_id)
+    await enrichment_jobs.run_due(Recording())
+    by_last = {q.last_name: q for q in seen}
+    assert by_last["Lane"] == enrichment.EnrichmentQuery(
+        "Pat", "Lane", "Fictional Co", job_title="Staff Engineer", city="Portland", state="OR",
+        country="United States", linkedin_url="https://www.linkedin.com/in/pat-lane-example",
+    )
+    assert by_last["Moss"] == enrichment.EnrichmentQuery("Pat", "Moss", "Fictional Co")
+    assert by_last["Moss"].hints() == {}
+    sent = repr(seen)
+    for private in ("RAW", "555", "booth", "@"):
+        assert private not in sent
+
+
+async def test_a_corrected_hint_does_not_discard_the_result(enrich_on):
+    lead_id = await _queued_lead()
+    (claim,) = await _claim()
+    await _sql("UPDATE lead SET job_title = 'Director' WHERE id = :id", id=lead_id)
+    assert await enrichment_jobs.apply_result(claim, QUERY, _agreed(), "stub") == "written"
+
+
 async def test_a_lead_that_got_an_email_before_its_attempt_spends_nothing(enrich_on):
     lead_id = await _queued_lead()
     await _sql("UPDATE lead SET email = 'pat@fictional.example' WHERE id = :id", id=lead_id)

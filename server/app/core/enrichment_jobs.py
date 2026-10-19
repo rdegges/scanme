@@ -6,8 +6,9 @@ phone receives already says `queued`. The worker cron claims due jobs, reserves 
 per attempt, calls the provider outside any transaction, and writes the result back under the
 claim token: a worker whose claim was taken over writes nothing.
 
-Only the lead's first name, last name, and company leave the deployment. A job keeps at most
-three ranked candidates and never the sources a provider cited. The lead's email is the one
+Only the query leaves the deployment (`query_for`): the lead's name and company, plus its job
+title, city, state, country, and LinkedIn URL when present. A job keeps at most three ranked
+candidates and never the sources a provider cited. The lead's email is the one
 lead field this module writes, and only when `is_writable` says so: both providers returned the
 same mailbox at or above the threshold, on an address that is not consumer mail.
 
@@ -93,13 +94,35 @@ def enabled() -> bool:
     return settings.enrichment_provider != "disabled"
 
 
+def query_for(lead: Lead) -> EnrichmentQuery | None:
+    """The lookup query from the lead's current cleaned columns (never the *_raw ones), or None
+    when the name or company is missing. Phone, email, notes, answers, and anything else a rep
+    typed stay in the deployment."""
+    return EnrichmentQuery.build(
+        lead.first_name,
+        lead.last_name,
+        lead.company,
+        job_title=lead.job_title,
+        city=lead.city,
+        state=lead.state,
+        country=lead.country,
+        linkedin_url=lead.linkedin_url,
+    )
+
+
+def _identity(query: EnrichmentQuery | None) -> tuple | None:
+    """Who a query looks for. A changed hint (a corrected title) does not make the answer
+    someone else's; a changed name or company does."""
+    return None if query is None else (query.first_name, query.last_name, query.company)
+
+
 async def _skip_reason(db: AsyncSession, lead: Lead) -> str | None:
     """Why this lead gets no provider call, or None. A lead with an email needs none; a lead
     without a full query has nothing to send; a lead whose attendee has not agreed to processing
     (a consent hold, spec CON-6) must not reach a third party."""
     if lead.email:
         return "email_present"
-    if EnrichmentQuery.build(lead.first_name, lead.last_name, lead.company) is None:
+    if query_for(lead) is None:
         return "insufficient_input"
     return await consent.processing_hold(db, lead)
 
@@ -294,7 +317,7 @@ async def _prepare(claim: Claim, provider: EnrichmentProvider | None):
                 )
             )
             return None, "capped"
-        return EnrichmentQuery.build(lead.first_name, lead.last_name, lead.company), None
+        return query_for(lead), None
 
 
 async def run_one(claim: Claim, provider: EnrichmentProvider | None) -> str:
@@ -370,7 +393,7 @@ async def apply_result(
         job.provider_version = (result.provider_version or "")[:80] or None
         job.reason = result.reason
         job.claim_token = None
-        if EnrichmentQuery.build(lead.first_name, lead.last_name, lead.company) != query:
+        if _identity(query_for(lead)) != _identity(query):
             job.state, job.reason, job.finished_at = "no_change", "input_changed", stamp
             return "no_change"
         if result.error:
