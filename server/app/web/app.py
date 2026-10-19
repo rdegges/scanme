@@ -1855,6 +1855,7 @@ async def lead_delete(
     return RedirectResponse(f"/admin/events/{event.id}/leads?deleted=1", status_code=303)
 
 
+_PHOTO_STORAGE_DOWN = "Photo storage did not respond. Try again in a moment."
 # Inline display only for types every browser renders; anything else is still downloadable.
 _PHOTO_INLINE = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
 
@@ -1896,23 +1897,30 @@ async def lead_photo(
     oversized object, and a storage failure (spec LEAD-1)."""
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
-    await _manager(request, db)
+    user = await _manager(request, db)
     lead = await _lead_or_404(db, lead_id)
     if not lead.image_object_key:
-        return error_page(request, 404, "No original photo is attached to this lead.")
+        return error_page(
+            request, 404, "No original photo is attached to this lead.", user=user
+        )
     try:
         data = await asyncio.to_thread(storage.get_object, lead.image_object_key)
     except storage.ObjectTooLarge:
-        return error_page(request, 413, "The original photo is larger than the download limit.")
+        return error_page(
+            request, 413, "The original photo is larger than the download limit.", user=user
+        )
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code")
         if code in {"NoSuchKey", "NotFound", "404"}:
             return error_page(
-                request, 404, "The original photo is no longer stored; it may have been cleaned up."
+                request,
+                404,
+                "The original photo is no longer stored; it may have been cleaned up.",
+                user=user,
             )
-        return error_page(request, 503, "Photo storage did not respond. Try again in a moment.")
+        return error_page(request, 503, _PHOTO_STORAGE_DOWN, user=user)
     except Exception:  # noqa: BLE001 — never expose credentials or storage details
-        return error_page(request, 503, "Photo storage did not respond. Try again in a moment.")
+        return error_page(request, 503, _PHOTO_STORAGE_DOWN, user=user)
     sniffed = _photo_extension(data)
     # An unrecognised format keeps the extension its upload key was minted with (alphanumeric).
     _, dot, minted = lead.image_object_key.rsplit("/", 1)[-1].rpartition(".")
@@ -1923,7 +1931,9 @@ async def lead_photo(
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     if request.query_params.get("inline") == "1":
         if sniffed not in _PHOTO_INLINE:
-            return error_page(request, 415, "This photo cannot be shown here. Download it instead.")
+            return error_page(
+                request, 415, "This photo cannot be shown here. Download it instead.", user=user
+            )
         return Response(
             data,
             media_type=_PHOTO_INLINE[sniffed],
