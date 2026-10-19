@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -411,10 +412,14 @@ async def apply_result(
             job.state, job.reason, job.error = "failed", REASON_ERROR, "unknown_decision"
             job.finished_at = stamp
             return "failed"
-        # Invalid or overlong addresses never become candidates; drop any before storing.
+        # Invalid, overlong, or out-of-range-confidence candidates are dropped before storing
+        # (never clamped): the job row could not store them.
         candidates = [
             c for c in result.candidates
-            if valid_email(c.email) and len(c.email) <= MAX_EMAIL_LENGTH
+            if valid_email(c.email)
+            and len(c.email) <= MAX_EMAIL_LENGTH
+            and math.isfinite(c.confidence)
+            and 0 <= c.confidence <= 1
         ][:MAX_CANDIDATES]
         best = candidates[0] if candidates else None
         job.error, job.finished_at = None, stamp
