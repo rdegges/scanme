@@ -1804,6 +1804,7 @@ async def _lead_page(
         user=user,
         event=event,
         lead=lead,
+        lead_name=_lead_name(lead),
         values=shown,
         answers=shown_answers,
         active=active,

@@ -245,3 +245,22 @@ async def test_save_and_check_land_on_short_flags_with_true_messages(browser, ma
     await _save(browser, event_id, page, program_id=str(PROGRAM + 1), member_status=STATUS)
     stale = (await browser.get(f"{path}?checked=1")).text
     assert "Check passed" not in stale and "Not checked yet." in stale
+
+
+# --- 10. favicon and the lead page's tab title ------------------------------------------ #
+
+
+async def test_every_page_names_a_favicon_and_the_lead_tab_names_the_lead(
+    browser, marketo_on, stub
+):
+    icon = await browser.get("/admin/static/favicon.svg")
+    assert icon.status_code == 200
+    assert icon.headers["content-type"].startswith("image/svg+xml")
+    assert icon.text.startswith("<svg ") and "<script" not in icon.text
+    link = '<link rel="icon" href="/admin/static/favicon.svg" type="image/svg+xml">'
+    assert link in (await browser.get("/admin/auth/sign-in")).text  # signed out, too
+    owner, event_id = await _signed_in(browser, marketo_on)
+    lead_id = await _lead(event_id, owner, email="tab@example.com")
+    page = (await browser.get(f"/admin/leads/{lead_id}")).text
+    assert link in page
+    assert "<title>Pat Lane · scanme</title>" in page
