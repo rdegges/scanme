@@ -17,6 +17,7 @@ from app.demo.api import DemoAPI, DemoError
 from app.demo.seed import backlog_window, seed_demo
 from app.demo.simulator import Simulator, run
 from app.models import Event, ExtractionJob, Lead, User
+from app.seed import SEED_EMAIL
 from tests.helpers import auth
 
 # 18:30 UTC on the demo day is 11:30 in Los Angeles: a booth morning behind it.
@@ -245,3 +246,42 @@ async def test_run_skips_a_failed_action_and_keeps_going(api, db_session):
     made = (await _counts(db_session))[2] - before[2]
     assert made == sim.captured == len(calls) - 1
     assert f"stopped after {made} new lead" in lines[-1]
+
+
+async def _delete_as_owner(api, client, lead_id: str) -> None:
+    owner = await api.sign_in(SEED_EMAIL)
+    r = await client.delete(f"/v1/leads/{lead_id}", headers=auth(owner))
+    assert r.status_code == 204
+
+
+async def test_report_extractions_drops_a_lead_deleted_while_extracting(api, client):
+    lines: list[str] = []
+
+    async def record(url, body, content_type):
+        pass
+
+    sim = await _simulator(api, photo_share=1.0, upload=record)
+    sim.out = lines.append
+    await sim.tick()
+    ((lead_id, _),) = sim.pending.items()
+    await _delete_as_owner(api, client, lead_id)
+    await sim.report_extractions()
+    assert sim.pending == {} and lead_id not in sim.leads
+    assert any(f"lead {lead_id[:8]} was deleted" in line for line in lines)
+
+
+async def test_follow_up_on_a_deleted_lead_falls_through_to_a_capture(api, client, db_session):
+    sim = await _simulator(api, photo_share=0.0)
+    sim.follow_up_share = 1.0
+    mate = sim.teammates[0]
+    sim.teammates = [mate]
+    lead = next(
+        lead for lead in sim.leads.values()
+        if lead["captured_by"] == mate.user_id and not lead["hot_flag"]
+    )
+    sim.leads = {lead["id"]: lead}
+    await _delete_as_owner(api, client, lead["id"])
+    before = await _counts(db_session)
+    await sim.tick()
+    assert await _counts(db_session) == (before[0], before[1], before[2] + 1)
+    assert lead["id"] not in sim.leads and len(sim.leads) == 1  # only the new capture
