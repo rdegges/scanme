@@ -633,7 +633,8 @@ async def test_the_photo_is_offered_only_while_storage_still_has_it(
     monkeypatch.setattr(storage, "object_size", lambda key: 2048)
     page = await browser.get(f"/admin/leads/{lead_id}")
     assert "Download original photo" in page.text
-    assert f'<img class="badge-photo" src="/admin/leads/{lead_id}/photo?inline=1" alt="' in page.text
+    img = f'<img class="badge-photo" src="/admin/leads/{lead_id}/photo?inline=1" alt="'
+    assert img in page.text
 
     def down(key):
         raise RuntimeError("storage credentials in a message")
@@ -769,7 +770,9 @@ async def test_an_error_page_keeps_the_navigation_for_a_signed_in_manager(browse
     assert "Return to sign-in" not in page.text
     # A member is not a manager: the page stays signed out.
     async with SessionLocal() as db, db.begin():
-        await db.execute(update(User).where(User.email == "owner@example.com").values(role="member"))
+        await db.execute(
+            update(User).where(User.email == "owner@example.com").values(role="member")
+        )
     page = await browser.get(missing)
     assert page.status_code == 403 and 'aria-label="Management"' not in page.text
 

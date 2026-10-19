@@ -180,7 +180,8 @@ async def test_with_marketo_off_the_program_and_status_can_still_be_saved(browse
     event = await _get(event_id)
     assert (event.marketo_program_id, event.marketo_member_status) == (1001, "Visited Booth")
     page = await browser.get(r.headers["location"])
-    assert "Marketo settings saved." in page.text and 'disabled>Run Check' in page.text.replace("\n", "")
+    assert "Marketo settings saved." in page.text
+    assert 'disabled>Run Check' in page.text.replace("\n", "")
 
 
 # --- the per-lead table ---------------------------------------------------------------------- #

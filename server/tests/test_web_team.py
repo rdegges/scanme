@@ -57,9 +57,8 @@ async def test_team_page_lists_policy_and_adds_a_teammate(browser, client, monke
     )
     assert r.status_code == 303 and r.headers["location"] == "/admin/team?saved=added"
     page = await browser.get("/admin/team?saved=added")
-    assert (
-        "Teammate added." in page.text and "Grace Hopper" in page.text and "grace@example.com" in page.text
-    )
+    assert "Teammate added." in page.text
+    assert "Grace Hopper" in page.text and "grace@example.com" in page.text
     # Duplicates and bad addresses come back as page errors with the entries kept.
     r = await _post(
         browser, "/admin/team", page, email="grace@example.com", full_name="", role="member"
