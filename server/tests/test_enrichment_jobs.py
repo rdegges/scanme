@@ -511,6 +511,23 @@ async def test_a_decision_outside_the_contract_fails_without_a_retry(enrich_on):
     assert (await _lead_row(lead_id)).email is None
 
 
+async def test_an_overlong_reason_is_cut_to_fit_the_job_row(enrich_on):
+    class Wordy:
+        name, version = "stub", "wordy-1"
+
+        def enrich(self, query, *, deadline_seconds=200.0):
+            result = _agreed()
+            result.reason = "r" * 60
+            return result
+
+    lead_id = await _queued_lead()
+    outcome = (await enrichment_jobs.run_due(Wordy())).outcomes
+    assert outcome != ("error",)
+    job = await _job(lead_id)
+    assert (job.reason, job.claim_token) == ("r" * 40, None)
+    assert job.state != "running"
+
+
 async def test_nobody_found_is_not_found(enrich_on):
     lead_id = await _queued_lead(company="Nobody Labs")
     assert (await enrichment_jobs.run_due()).outcomes == ("not_found",)

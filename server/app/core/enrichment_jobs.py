@@ -394,7 +394,7 @@ async def apply_result(
         stamp = now()
         job.provider = provider_name
         job.provider_version = (result.provider_version or "")[:80] or None
-        job.reason = result.reason
+        job.reason = (result.reason or "")[:40] or None
         job.claim_token = None
         if _identity(query_for(lead)) != _identity(query):
             job.state, job.reason, job.finished_at = "no_change", "input_changed", stamp
