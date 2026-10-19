@@ -11,7 +11,8 @@ never vouches for itself, so Claude alone is always unconfirmed.
 Two providers that return the same mailbox agree; their confidence is the higher of the two,
 raised to 0.90 when they cite at least two independent sites. The optional badge details
 (job title, location, LinkedIn URL) go only into Claude's person prompt, as hints to pick the
-right person; the gate and the decision never see them. The decision runs on the cited
+right person. The gate and decision code never read them; they only shape Claude's research
+prompt, so they can change Claude's answer and its confidence. The decision runs on the cited
 URLs in memory; none are stored. Prompts, tools, and the agreement rules are ports of the
 enrichment benchmark (its v3 research prompt, calibrated on held-out leads).
 """

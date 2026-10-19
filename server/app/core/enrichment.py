@@ -57,8 +57,9 @@ REASON_ERROR = "provider_error"
 @dataclass(frozen=True)
 class EnrichmentQuery:
     """Everything a provider may send out of the deployment. The name and company are
-    required. The optional details are disambiguation hints only: they help pick the right
-    person and never raise confidence or change the decision by themselves."""
+    required. The optional details are disambiguation hints only: the gate and decision code
+    never read them; they only shape Claude's research prompt, so they can change Claude's
+    answer and its confidence."""
 
     first_name: str
     last_name: str

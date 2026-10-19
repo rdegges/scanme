@@ -368,7 +368,11 @@ HINTED = EnrichmentQuery(
     [("ann.lee@acme.com", "ann.lee@acme.com", 0.86), (None, "ann.lee@acme.com", 0.99),
      ("ann.lee@acme.com", "alee@acme.com", 0.93), (None, "", 0.0)],
 )  # fmt: skip
-def test_hints_never_change_the_decision(sumble_email, claude_email, confidence):
+def test_gate_and_decision_never_read_hints(sumble_email, claude_email, confidence):
+    """The fake Claude ignores the prompt and returns the same answer with or without hints, so
+    this proves only that the gate and decision code path ignores the hints. Real Claude reads
+    them, and its answer and confidence can change."""
+
     def run(query):
         s = SumbleFake(
             search=hits("Ann Lee", "Acme") if sumble_email else hits("Bob Smith", "Acme"),
