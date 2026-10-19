@@ -308,3 +308,11 @@ async def test_rerun_refuses_a_demo_event_left_half_seeded(api, monkeypatch):
     again = await seed_demo(api, fresh=True, now=NOW, rng=random.Random(3), out=lambda _: None)
     assert again.leads_created == BACKLOG
     await seed_demo(api, now=NOW, rng=random.Random(4), out=lambda _: None)
+
+
+@pytest.mark.parametrize("interval", ["0", "-5"])
+def test_interval_below_one_second_exits_2(capsys, interval):
+    with pytest.raises(SystemExit) as exc:
+        cli.parser().parse_args(["teammates", "--interval", interval])
+    assert exc.value.code == 2
+    assert "must be at least 1 second" in capsys.readouterr().err
