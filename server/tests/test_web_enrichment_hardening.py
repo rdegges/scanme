@@ -198,6 +198,8 @@ async def test_a_conflict_led_by_a_personal_address_never_asks_to_check_a_hidden
     card = _card(page)
     assert "gmail" not in page.text  # the hiding itself works
     assert CHECK_IT not in card or "Best match" in card, card
+    assert "Not found" in card and "Couldn’t finish" not in card, card
+    assert "The strongest answer was a personal email, so nothing was added." in card, card
 
 
 async def test_hostile_provider_text_is_escaped(browser, client, enrich_on):
