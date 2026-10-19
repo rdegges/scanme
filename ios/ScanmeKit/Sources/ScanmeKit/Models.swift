@@ -572,6 +572,68 @@ public struct LeaderboardResponse: Codable, Sendable, Equatable {
     public let computedAt: String
 }
 
+/// The server's email lookup for a lead captured without one (`LeadOut.enrichment`). The lookup
+/// runs only on the server; the app shows what it reports. Decoding never throws: an older or
+/// newer server, or a malformed value, must not make the lead list fail. A state this build does
+/// not know keeps its raw value and is hidden (`state == nil`).
+public struct LeadEnrichment: Codable, Sendable, Equatable {
+    public enum State: String, Sendable, CaseIterable {
+        case queued, running, done
+        case noChange = "no_change"
+        case notFound = "not_found"
+        case failed, skipped
+    }
+
+    public let stateRaw: String
+    public let decision: String?
+    /// The best candidate. The server sends null for a personal (consumer) address.
+    public let email: String?
+    public let confidence: Double?
+    public let providers: [String]
+    public let reason: String?
+    /// True when the server wrote `email` to the lead.
+    public let written: Bool
+    public let simulated: Bool
+    public let finishedAt: String?
+
+    public var state: State? { State(rawValue: stateRaw) }
+    /// Still queued or running on the server: the app keeps asking until it ends.
+    public var isInFlight: Bool { state == .queued || state == .running }
+
+    public init(
+        state: String, decision: String? = nil, email: String? = nil, confidence: Double? = nil,
+        providers: [String] = [], reason: String? = nil, written: Bool = false, simulated: Bool = false,
+        finishedAt: String? = nil
+    ) {
+        self.stateRaw = state; self.decision = decision; self.email = email; self.confidence = confidence
+        self.providers = providers; self.reason = reason; self.written = written; self.simulated = simulated
+        self.finishedAt = finishedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case stateRaw = "state"
+        case decision, email, confidence, providers, reason, written, simulated, finishedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+            self.init(state: "")
+            return
+        }
+        func string(_ key: CodingKeys) -> String? { try? c.decodeIfPresent(String.self, forKey: key) }
+        func bool(_ key: CodingKeys) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: key)) ?? false }
+        let confidence = try? c.decodeIfPresent(Double.self, forKey: .confidence)
+        let providers = (try? c.decodeIfPresent([JSONValue].self, forKey: .providers)) ?? []
+        self.init(
+            state: string(.stateRaw) ?? "", decision: string(.decision), email: string(.email),
+            confidence: confidence.flatMap { $0.isFinite ? $0 : nil },
+            providers: providers.compactMap { if case .string(let s) = $0 { s } else { nil } },
+            reason: string(.reason), written: bool(.written), simulated: bool(.simulated),
+            finishedAt: string(.finishedAt)
+        )
+    }
+}
+
 public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
     public var hasCaptureImage: Bool? = nil
     public let id: UUID
@@ -603,6 +665,8 @@ public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
     public var capturedByName: String? = nil
     public var updatedByName: String? = nil
     public var customValues: [LeadCustomValueOut]? = nil
+    // The server's email lookup for this lead; nil when there is none or the server predates it.
+    public var enrichment: LeadEnrichment? = nil
 
     public init(
         id: UUID, clientUuid: UUID, eventId: UUID, capturedBy: UUID, email: String?, firstName: String?,
@@ -611,7 +675,8 @@ public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
         consentBasis: String, consentMethod: String, dedupState: String, capturedAt: String,
         createdAt: String, phoneRaw: String? = nil, linkedinUrl: String? = nil, updatedAt: String? = nil,
         updatedBy: UUID? = nil, capturedByName: String? = nil, updatedByName: String? = nil,
-        customValues: [LeadCustomValueOut]? = nil, hasCaptureImage: Bool? = nil
+        customValues: [LeadCustomValueOut]? = nil, hasCaptureImage: Bool? = nil,
+        enrichment: LeadEnrichment? = nil
     ) {
         self.id = id; self.clientUuid = clientUuid; self.eventId = eventId; self.capturedBy = capturedBy
         self.email = email; self.firstName = firstName; self.lastName = lastName; self.company = company
@@ -623,5 +688,6 @@ public struct LeadOut: Codable, Sendable, Equatable, Identifiable {
         self.updatedBy = updatedBy; self.capturedByName = capturedByName; self.updatedByName = updatedByName
         self.customValues = customValues
         self.hasCaptureImage = hasCaptureImage
+        self.enrichment = enrichment
     }
 }
