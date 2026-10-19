@@ -14,7 +14,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models import User, WebSession
 from tests.helpers import auth, otp_login
-from tests.test_web_auth import ORIGIN, csrf, web_login
+from tests.test_web_auth import ORIGIN, csrf, signed_out, web_login
 from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 HOSTILE_NAME = '"><script>alert(1)</script>'
@@ -275,7 +275,7 @@ async def test_browser_sessions_are_revoked_by_row_not_by_generation(browser, cl
         "/v1/auth/logout", json={"all_devices": True}, headers=auth(native["access_token"])
     )
     assert r.status_code == 204
-    assert (await browser.get("/admin/team")).status_code == 401
+    assert signed_out(await browser.get("/admin/team"))
     async with SessionLocal() as db:
         revoked = (
             await db.execute(select(WebSession.revoked_at).order_by(WebSession.created_at))
@@ -309,7 +309,7 @@ async def test_removing_access_ends_the_portal_session_and_restoring_does_not_re
     assert (
         await client.patch(f"/v1/users/{admin_id}", json={"disabled": True}, headers=owner)
     ).status_code == 200
-    assert (await browser.get("/admin/team")).status_code == 401
+    assert signed_out(await browser.get("/admin/team"))
     assert (
         await client.patch(f"/v1/users/{admin_id}", json={"disabled": False}, headers=owner)
     ).status_code == 200

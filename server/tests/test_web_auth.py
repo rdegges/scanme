@@ -46,6 +46,13 @@ def csrf(response):
     return HiddenInputs(response.text).values["csrf_token"]
 
 
+def signed_out(response) -> bool:
+    """A page read without a live session: sent to sign-in, which says the session ended."""
+    return response.status_code == 303 and (
+        response.headers["location"] == "/admin/auth/sign-in?ended=1"
+    )
+
+
 @pytest.fixture
 async def browser(monkeypatch):
     from app.main import app
@@ -241,7 +248,7 @@ async def test_expired_revoked_sessions_never_grant_access(browser, expiry):
     async with SessionLocal.begin() as db:
         await db.execute(update(WebSession).values({expiry: security.now() - timedelta(seconds=1)}))
     response = await browser.get("/admin/")
-    assert response.status_code == 401
+    assert signed_out(response)
     assert sessions.SESSION_COOKIE not in browser.cookies
 
 
@@ -271,7 +278,7 @@ async def test_logout_requires_csrf_and_revokes_session(browser):
     assert response.status_code == 303
     assert sessions.SESSION_COOKIE not in browser.cookies
     browser.cookies.set(sessions.SESSION_COOKIE, secret, domain="portal.example.com", path="/admin")
-    assert (await browser.get("/admin/")).status_code == 401
+    assert signed_out(await browser.get("/admin/"))
 
 
 async def test_account_logout_revokes_browser_and_rotation_changes_secret(browser, client):
@@ -294,7 +301,7 @@ async def test_account_logout_revokes_browser_and_rotation_changes_secret(browse
         "/v1/auth/logout", headers=auth(native["access_token"]), json={"all_devices": True}
     )
     assert response.status_code == 204
-    assert (await browser.get("/admin/")).status_code == 401
+    assert signed_out(await browser.get("/admin/"))
 
 
 async def test_offboarding_revokes_browser_without_reactivation_revival(browser, client):
@@ -312,7 +319,7 @@ async def test_offboarding_revokes_browser_without_reactivation_revival(browser,
             json={"disabled": disabled},
         )
         assert response.status_code == 200
-    assert (await browser.get("/admin/")).status_code == 401
+    assert signed_out(await browser.get("/admin/"))
     assert (await web_login(browser)).status_code == 303
     await client.patch(
         f"/v1/users/{user['id']}", headers=auth(owner["access_token"]), json={"role": "member"}

@@ -30,6 +30,7 @@ LEAD_EMAIL = "grace.hopper@example.com"
 LEAD_NOTES = "PRIVATE budget conversation about the Mark I"
 ANSWER = "PRIVATE-answer-text"
 DOMAIN = "portal.example.com"
+ENDED = "/admin/auth/sign-in?ended=1"
 
 FLAT_PAGES = (
     "/admin/",
@@ -215,7 +216,8 @@ async def test_a_forged_session_cookie_gets_no_page_and_no_usable_token(browser,
     for path in ("/admin/", "/admin/activity", "/admin/company"):
         browser.cookies.set(sessions.SESSION_COOKIE, "not-a-session", domain=DOMAIN)
         response = await browser.get(path)
-        assert response.status_code == 401, (path, response.status_code)
+        assert response.status_code == 303, (path, response.status_code)
+        assert response.headers["location"] == ENDED, path
         assert hidden_tokens(response.text) == [], path
     browser.cookies.set(sessions.SESSION_COOKIE, "not-a-session", domain=DOMAIN)
     denied = await browser.post(
@@ -285,15 +287,15 @@ async def test_the_landing_page_redirects_expires_revokes_and_denies(browser, cl
             update(WebSession).values(idle_expires_at=security.now() - timedelta(seconds=1))
         )
     expired = await browser.get("/admin/")
-    assert expired.status_code == 401, expired.text
-    assert "Your session ended" in expired.text
-    assert "<h1>Events</h1>" not in expired.text
-    assert sessions.SESSION_COOKIE not in browser.cookies  # a 401 clears the cookie
+    assert expired.status_code == 303, expired.text
+    assert expired.headers["location"] == ENDED
+    assert sessions.SESSION_COOKIE not in browser.cookies  # the redirect clears the cookie
 
     await web_login(browser, "owner@example.com")
     async with SessionLocal.begin() as db:
         await db.execute(update(WebSession).values(revoked_at=security.now()))
-    assert (await browser.get("/admin/")).status_code == 401
+    revoked = await browser.get("/admin/")
+    assert revoked.status_code == 303 and revoked.headers["location"] == ENDED
 
     await web_login(browser, "owner@example.com")
     async with SessionLocal.begin() as db:
@@ -304,6 +306,48 @@ async def test_the_landing_page_redirects_expires_revokes_and_denies(browser, cl
     assert "<h1>Events</h1>" not in demoted.text
     assert hidden_tokens(demoted.text) == []  # no sign-out form on an access-denied page
     assert "portal-nav" not in demoted.text
+
+
+async def test_a_signed_out_page_read_goes_to_sign_in_and_a_post_keeps_its_401(
+    browser, client
+):
+    """AI-4124: an expired session opened any portal page as a dead end ("Unable to
+    continue"). Every page read now goes to sign-in, which says the session ended; a form post
+    keeps its 401 page, so nothing typed is silently dropped by a redirect."""
+    _, event, lead = await _portal(browser, client)
+    async with SessionLocal.begin() as db:
+        await db.execute(
+            update(WebSession).values(idle_expires_at=security.now() - timedelta(seconds=1))
+        )
+    secret = session_cookie(browser)
+    pages = all_pages(event, lead) + [
+        f"/admin/events/{event}/marketo",
+        f"/admin/events/{event}/marketo/leads/{lead}",
+        f"/admin/leads/{lead}/photo",
+    ]
+    for path in pages:
+        browser.cookies.set(sessions.SESSION_COOKIE, secret, domain=DOMAIN, path="/admin")
+        response = await browser.get(path)
+        assert response.status_code == 303, (path, response.status_code)
+        assert response.headers["location"] == ENDED, path
+        assert sessions.SESSION_COOKIE not in browser.cookies, path
+    sign_in = await browser.get(ENDED)
+    assert sign_in.status_code == 200
+    assert '<p class="status" role="status">Your session ended. Sign in again.</p>' in sign_in.text
+    assert 'action="/admin/auth/email/start"' in sign_in.text
+    # A plain visit to sign-in, and a browser with no cookie at all, get no note.
+    assert "Your session ended" not in (await browser.get("/admin/auth/sign-in")).text
+    fresh = await browser.get("/admin/events")
+    assert fresh.status_code == 303 and fresh.headers["location"] == "/admin/auth/sign-in"
+
+    browser.cookies.set(sessions.SESSION_COOKIE, secret, domain=DOMAIN, path="/admin")
+    posted = await browser.post(
+        f"/admin/events/{event}/settings",
+        headers={"Origin": ORIGIN},
+        data={"csrf_token": sessions.csrf_token(secret), "expected_revision": "1"},
+    )
+    assert posted.status_code == 401
+    assert "Your session ended. Sign in again to continue." in posted.text
 
 
 async def test_a_member_reaches_no_portal_page_and_no_activity(browser, client):

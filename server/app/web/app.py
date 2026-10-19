@@ -78,6 +78,13 @@ async def _navigating_user(request: Request) -> User | None:
 
 @web.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException):
+    # Every page read that finds no live session lands here, so this is the one place that
+    # sends a signed-out browser to sign-in instead of a dead end (the sign-in page says the
+    # session ended). A form post keeps its 401 page: a redirect would drop what was typed.
+    if exc.status_code == 401 and request.method in ("GET", "HEAD"):
+        response = RedirectResponse("/admin/auth/sign-in?ended=1", status_code=303)
+        clear_cookie(response, sessions.SESSION_COOKIE)
+        return response
     # Do not reflect request values or provider exception messages. A signed-in manager keeps
     # the navigation; a session or sign-in failure (401, 400) is by definition signed out.
     user = None if exc.status_code in (400, 401) else await _navigating_user(request)
@@ -176,7 +183,7 @@ def session_secret(request: Request) -> str:
     return request.cookies.get(sessions.SESSION_COOKIE, "")
 
 
-def login_page(request: Request, secret: str, *, status_code=200, error=None):
+def login_page(request: Request, secret: str, *, status_code=200, error=None, notice=None):
     return page(
         request,
         "login.html",
@@ -185,6 +192,7 @@ def login_page(request: Request, secret: str, *, status_code=200, error=None):
         oidc_enabled=settings.web_oidc_enabled,
         email_enabled=settings.email_otp_enabled,
         error=error,
+        notice=notice,
     )
 
 
@@ -193,7 +201,10 @@ async def sign_in(request: Request, db: AsyncSession = Depends(get_db, scope="fu
     # A code this browser already asked for rides along, so "start again" cannot strand it.
     pending = await sessions.take_pending_email(db, transaction_secret(request))
     secret = await sessions.create_transaction(db, pending)
-    response = login_page(request, secret)
+    ended = request.query_params.get("ended") == "1"
+    response = login_page(
+        request, secret, notice="Your session ended. Sign in again." if ended else None
+    )
     set_cookie(response, sessions.TRANSACTION_COOKIE, secret, sessions.TRANSACTION_TTL)
     return response
 
