@@ -634,6 +634,18 @@ do {
     c.eq(Export.leadCount(in: Data("a\nb\nc".utf8), format: .csv), 2, "a csv without a trailing line break counts its last row")
     c.eq(Export.leadCount(in: Data(#"{"event_id":"x","count":21,"leads":[]}"#.utf8), format: .json), 21, "json lead count is the body's count")
     c.eq(Export.leadCount(in: Data("not json".utf8), format: .json), nil, "an unreadable body has no count")
+    // Bytes from Python's csv.DictWriter (the server's writer, QUOTE_MINIMAL, \r\n rows): CRLF, LF and a
+    // lone CR inside quoted notes, doubled quotes with a comma, unicode, a formula-like cell, an empty
+    // last cell. Six leads.
+    let pythonCSV = Data(base64Encoded: "RW1haWwgQWRkcmVzcyxGaXJzdCBOYW1lLE5vdGVzDQphZGFAZXhhbXBsZS5jb20sQWRhLCJNZXQgYXQgYm9vdGgNCndhbnRzIGEgZGVtbyINCmdyYWNlQGV4YW1wbGUuY29tLEdyYWNlLCJzYXkgIiJoaSIiLCB0aGVuCmxlYXZlIg0Ka0BleGFtcGxlLmNvbSxLYXRoZXJpbmUsImxvbmUNY2FycmlhZ2UiDQp6b8OrQGV4YW1wbGUuY29tLFpvw6ss5p2x5LqsIPCfjokNCmVAZXhhbXBsZS5jb20sLD0xKzENCmZAZXhhbXBsZS5jb20sRiwNCg==")!
+    c.eq(Export.leadCount(in: pythonCSV, format: .csv), 6, "csv lead count matches Python csv.DictWriter output")
+    c.eq(Export.leadCount(in: Data("\u{FEFF}Email Address\r\nada@example.com\r\n".utf8), format: .csv), 1, "a byte-order mark does not add a row")
+    c.eq(Export.leadCount(in: Data("Email Address\r\nada@example.com\r\n\r\n\n".utf8), format: .csv), 1, "trailing blank lines are not leads")
+    c.eq(Export.leadCount(in: Data("Email Address\rada@example.com\rgrace@example.com".utf8), format: .csv), 2, "CR-only line ends")
+    c.eq(Export.leadCount(in: Data([0x45, 0x0A, 0xFF, 0xFE, 0x0A]), format: .csv), nil, "a csv that is not UTF-8 has no count")
+    c.eq(Export.leadCount(in: Data(#"{"event_id":"x","leads":[]}"#.utf8), format: .json), nil, "json without a count has no count")
+    c.eq(Export.leadCount(in: Data(#"{"count":"21"}"#.utf8), format: .json), nil, "a non-integer json count is not trusted")
+    c.eq(Export.leadCount(in: Data(#"{"count":0,"leads":[]}"#.utf8), format: .json), 0, "an empty json export counts zero")
     ExportFiles.removeAll()
     let url = try ExportFiles.write(Data("a,b\n".utf8), named: "x.csv")
     c.ok(FileManager.default.fileExists(atPath: url.path) && !ExportFiles.isEmpty, "an export is written to the temp folder")

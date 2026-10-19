@@ -14,8 +14,22 @@ private actor ControlAPI: ScanmeAPI {
     private var failListEvents = false
     private var failStats = false
     private var answers: [LeadCustomValueOut]?
+    // Gate additions: hold a send or read in flight, and fail a read or a create on demand.
+    private var ingestDelay: Duration?
+    private var patchDelay: Duration?
+    private var listLeadsDelay: Duration?
+    private var statsDelay: Duration?
+    private var listLeadsError: (any Error)?
+    private var failCreateEvent = false
 
     init(base: FakeAPI) { self.base = base }
+
+    func setIngestDelay(_ delay: Duration?) { ingestDelay = delay }
+    func setPatchDelay(_ delay: Duration?) { patchDelay = delay }
+    func setListLeadsDelay(_ delay: Duration?) { listLeadsDelay = delay }
+    func setStatsDelay(_ delay: Duration?) { statsDelay = delay }
+    func setListLeadsError(_ error: (any Error)?) { listLeadsError = error }
+    func setFailCreateEvent(_ fail: Bool) { failCreateEvent = fail }
 
     func setFailListLeads(_ fail: Bool) { failListLeads = fail }
     func setFailListEvents(_ fail: Bool) { failListEvents = fail }
@@ -24,9 +38,12 @@ private actor ControlAPI: ScanmeAPI {
 
     func patchLead(_ id: UUID, _ patch: LeadPatch) async throws -> LeadOut {
         patches.append(patch)
+        if let patchDelay { try await Task.sleep(for: patchDelay) }
         return try await base.patchLead(id, patch)
     }
     func listLeads(eventId: UUID) async throws -> LeadListResponse {
+        if let listLeadsDelay { try await Task.sleep(for: listLeadsDelay) }
+        if let listLeadsError { throw listLeadsError }
         if failListLeads { throw URLError(.notConnectedToInternet) }
         return try await base.listLeads(eventId: eventId)
     }
@@ -36,6 +53,7 @@ private actor ControlAPI: ScanmeAPI {
     }
     func createEvent(_ event: EventCreate) async throws -> EventOut {
         createEventCalls += 1
+        if failCreateEvent { throw APIError(status: 503, message: "server unavailable") }
         return try await base.createEvent(event)
     }
     func lead(_ id: UUID) async throws -> LeadOut {
@@ -44,6 +62,7 @@ private actor ControlAPI: ScanmeAPI {
         return out
     }
     func eventStats(eventId: UUID) async throws -> EventStatsOut {
+        if let statsDelay { try await Task.sleep(for: statsDelay) }
         if failStats { throw URLError(.notConnectedToInternet) }
         return try await base.eventStats(eventId: eventId)
     }
@@ -78,7 +97,8 @@ private actor ControlAPI: ScanmeAPI {
         try await base.exportLeads(eventId: eventId, format: format)
     }
     func ingestLead(eventId: UUID, lead: LeadCreate) async throws -> LeadOut {
-        try await base.ingestLead(eventId: eventId, lead: lead)
+        if let ingestDelay { try await Task.sleep(for: ingestDelay) }
+        return try await base.ingestLead(eventId: eventId, lead: lead)
     }
     func leadImage(_ id: UUID) async throws -> Data { try await base.leadImage(id) }
     func deleteLead(_ id: UUID) async throws { try await base.deleteLead(id) }
@@ -396,5 +416,396 @@ final class TeamSyncCorrectnessTests: XCTestCase {
 
         LeadDetailView.commit(text: [:], hotFlag: nil, answers: [next: ""], fields: fields, to: lead)
         XCTAssertEqual(lead.customValues.map(\.fieldId), [role], "clearing one answer removes only it")
+    }
+}
+
+/// Acceptance-gate coverage for PR #37's seams the tests above leave open: a send already in
+/// flight when the admin prepares an export, the wait's timeout, a 401 or wiped team read, the
+/// rep's cleared review flag under the new whole-record refresh, the stats screen's first load
+/// and cancellation, a failed create, and the edges of the per-field commit.
+@MainActor
+final class TeamSyncGateTests: XCTestCase {
+    private var container: ModelContainer!
+
+    override func setUp() async throws {
+        container = try ModelContainer(
+            for: LeadRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+    }
+
+    override func tearDown() async throws {
+        container = nil
+        EventsCache.clear()
+    }
+
+    private func makeEvent(_ api: any ScanmeAPI, _ name: String) async throws -> EventOut {
+        let id = try await api.createEvent(EventCreate(name: name, timezone: "UTC", startsAt: "2026-09-07T10:00:00Z")).id
+        let events = try await api.listEvents()
+        return try XCTUnwrap(events.first { $0.id == id })
+    }
+
+    /// Yields the main actor until `condition` holds; fails after `timeout`.
+    private func waitUntil(
+        _ what: String, timeout: Duration = .seconds(5), _ condition: () async -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !(await condition()) {
+            guard ContinuousClock.now < deadline else { return XCTFail("timed out waiting for \(what)") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func exportedJSON(_ model: ExportModel) throws -> [String: Any] {
+        let url = try XCTUnwrap(model.fileURL)
+        return try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    }
+
+    private static func question(_ id: UUID, key: String) throws -> CustomFieldOut {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(CustomFieldOut.self, from: Data("""
+        {"id":"\(id)","key":"\(key)","label":"\(key)","field_type":"text","options":null,
+         "required":false,"scope":"lead","sort_order":0}
+        """.utf8))
+    }
+
+    // MARK: Export joins sends already in flight (db3e17e)
+
+    /// The capture's own send is mid-request when the admin taps Prepare. `syncPending` skips a
+    /// `.syncing` record, so without the join the export would race it and miss the lead.
+    func testExportWaitsForACaptureSendAlreadyInFlight() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let event = try await makeEvent(api, "In-flight capture")
+        let lead = LeadRecord(eventID: event.id, email: "ada@example.com", firstName: "Ada")
+        container.mainContext.insert(lead)
+        try container.mainContext.save()
+        await api.setIngestDelay(.milliseconds(800))
+        let send = Task { await sync.sync(lead) }
+        try await waitUntil("the capture send to start") { lead.status == .syncing }
+
+        let model = ExportModel()
+        await model.prepare(event: event, format: .json, api: api, sync: sync)
+        defer { model.reset() }
+        await send.value
+
+        XCTAssertEqual(model.exportedCount, 1, "the lead whose send was in flight is in the file")
+        XCTAssertEqual(model.unsent.captures, 0)
+        XCTAssertEqual((try exportedJSON(model)["leads"] as? [[String: Any]])?.first?["first_name"] as? String, "Ada")
+    }
+
+    /// A queue drain is running (another caller's `syncPending`); Prepare's own `syncPending`
+    /// would return at its `isSyncing` guard, so it has to wait for the drain first.
+    func testExportWaitsForAQueueDrainAlreadyRunning() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let event = try await makeEvent(api, "In-flight drain")
+        for name in ["Ada", "Grace", "Katherine"] {
+            container.mainContext.insert(LeadRecord(eventID: event.id, email: "\(name.lowercased())@example.com", firstName: name))
+        }
+        try container.mainContext.save()
+        await api.setIngestDelay(.milliseconds(300))
+        let drain = Task { await sync.syncPending() }
+        try await waitUntil("the drain to start") { sync.isSyncing }
+
+        let model = ExportModel()
+        await model.prepare(event: event, format: .csv, api: api, sync: sync)
+        defer { model.reset() }
+        await drain.value
+
+        XCTAssertEqual(model.exportedCount, 3, "every lead the running drain was sending is in the file")
+        XCTAssertEqual(model.unsent.captures, 0)
+    }
+
+    /// The rep saved an edit and its PATCH is in flight when Prepare runs: the file must hold
+    /// the edited value, and the edit is not reported as unsent.
+    func testExportWaitsForAnEditAlreadyInFlight() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let event = try await makeEvent(api, "In-flight edit")
+        let lead = LeadRecord(eventID: event.id, email: "ada@example.com", firstName: "Ada")
+        container.mainContext.insert(lead)
+        await sync.sync(lead)
+        XCTAssertEqual(lead.status, .synced)
+        LeadDetailView.commit(text: [.notes: "Wants a demo – 東京 🎉"], hotFlag: nil, answers: [:], fields: [], to: lead)
+        try container.mainContext.save()
+        await api.setPatchDelay(.milliseconds(800))
+        let edit = Task { await sync.syncEdit(lead) }
+        try await waitUntil("the PATCH to leave") { await api.patches.count == 1 }
+
+        let model = ExportModel()
+        await model.prepare(event: event, format: .json, api: api, sync: sync)
+        defer { model.reset() }
+        await edit.value
+
+        let leads = try XCTUnwrap(try exportedJSON(model)["leads"] as? [[String: Any]])
+        XCTAssertEqual(leads.first?["notes"] as? String, "Wants a demo – 東京 🎉", "the file holds the edit that was in flight")
+        XCTAssertEqual(model.unsent.edits, 0)
+        let patches = await api.patches
+        XCTAssertEqual(patches.count, 1, "Prepare's own drain does not send the same edit twice")
+    }
+
+    /// A send that never answers does not hold Prepare for ever: the wait gives up at its limit.
+    func testWaitForSendsInFlightGivesUpAtItsTimeout() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let event = try await makeEvent(api, "Stuck send")
+        let lead = LeadRecord(eventID: event.id, email: "ada@example.com")
+        container.mainContext.insert(lead)
+        await api.setIngestDelay(.seconds(30))
+        let send = Task { await sync.sync(lead) }
+        try await waitUntil("the capture send to start") { lead.status == .syncing }
+
+        let start = ContinuousClock.now
+        await sync.waitForSendsInFlight(eventID: event.id, timeout: .milliseconds(500))
+        let waited = ContinuousClock.now - start
+
+        XCTAssertGreaterThanOrEqual(waited, .milliseconds(450), "it waited for the send")
+        XCTAssertLessThan(waited, .seconds(3), "and stopped at its limit")
+        XCTAssertEqual(lead.status, .syncing, "the send is still going; the export will name it")
+        XCTAssertEqual(sync.unsentCounts(eventID: event.id).captures, 1)
+        send.cancel()
+        await send.value
+    }
+
+    /// The wait is per event: a send for another event does not delay this export.
+    func testWaitForSendsInFlightIgnoresAnotherEventsSend() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let exported = try await makeEvent(api, "Exported")
+        let other = try await makeEvent(api, "Other booth")
+        let lead = LeadRecord(eventID: other.id, email: "ada@example.com")
+        container.mainContext.insert(lead)
+        await api.setIngestDelay(.seconds(30))
+        let send = Task { await sync.sync(lead) }
+        try await waitUntil("the other event's send to start") { lead.status == .syncing }
+
+        let start = ContinuousClock.now
+        await sync.waitForSendsInFlight(eventID: exported.id, timeout: .seconds(5))
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
+        send.cancel()
+        await send.value
+    }
+
+    /// The counts are per event and tell a lead the server rejected (a capture it lacks) from a
+    /// synced lead with a stalled edit.
+    func testUnsentCountsArePerEventAndSplitCapturesFromEdits() async throws {
+        let api = ControlAPI(base: FakeAPI(ingestFault: .rejected))
+        let sync = SyncService(api: api, context: container.mainContext)
+        let event = try await makeEvent(api, "Counts")
+        let rejected = LeadRecord(eventID: event.id, email: "bad@example.com")
+        let edited = LeadRecord(eventID: event.id, email: "ada@example.com")
+        edited.status = .synced
+        edited.serverLeadID = UUID()
+        edited.notes = "unsent"
+        edited.markDirty(.notes)
+        let clean = LeadRecord(eventID: event.id, email: "grace@example.com")
+        clean.status = .synced
+        clean.serverLeadID = UUID()
+        let elsewhere = LeadRecord(eventID: UUID(), email: "elsewhere@example.com")
+        [rejected, edited, clean, elsewhere].forEach(container.mainContext.insert)
+        await sync.sync(rejected)
+        XCTAssertNotEqual(rejected.status, .synced)
+
+        let counts = sync.unsentCounts(eventID: event.id)
+        XCTAssertEqual(counts.captures, 1, "the rejected capture; the other event's lead is not counted")
+        XCTAssertEqual(counts.edits, 1, "the queued edit; a clean synced lead is not counted")
+    }
+
+    // MARK: Team read state
+
+    func testA401TeamReadIsReportedAsFailed() async throws {
+        let api = ControlAPI(base: FakeAPI(teammate: .present))
+        let sync = SyncService(api: api, context: container.mainContext)
+        let event = try await makeEvent(api, "Expired session")
+        await api.setListLeadsError(APIError(status: 401, message: "token expired"))
+        await sync.pullLeads(eventID: event.id)
+        let state = try XCTUnwrap(sync.pullStates[event.id])
+        XCTAssertTrue(state.failed)
+        XCTAssertFalse(state.isLoading)
+        XCTAssertNil(state.lastRefreshed)
+    }
+
+    /// A sign-out wipes the read states; a read still in flight must not bring its entry back
+    /// for the next account.
+    func testAReadThatOutlivesAWipeDoesNotBringBackItsState() async throws {
+        let api = ControlAPI(base: FakeAPI(teammate: .present))
+        let sync = SyncService(api: api, context: container.mainContext)
+        let event = try await makeEvent(api, "Wiped mid-read")
+        await api.setListLeadsDelay(.milliseconds(400))
+        let pull = Task { await sync.pullLeads(eventID: event.id) }
+        try await waitUntil("the read to start") { sync.pullStates[event.id]?.isLoading == true }
+
+        XCTAssertTrue(sync.wipeLocalData())
+        await pull.value
+
+        XCTAssertNil(sync.pullStates[event.id], "no state from the wiped session")
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<LeadRecord>()).isEmpty, "and no rows")
+    }
+
+    /// A drain that sent only an edit still tells the list and stats to read again.
+    func testADrainThatSentOnlyAnEditSignalsTheTeamScreens() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let event = try await makeEvent(api, "Edit signal")
+        let lead = LeadRecord(eventID: event.id, email: "ada@example.com")
+        container.mainContext.insert(lead)
+        await sync.sync(lead)
+        let before = sync.completedSyncs
+        LeadDetailView.commit(text: [.company: "Northwind"], hotFlag: nil, answers: [:], fields: [], to: lead)
+
+        await sync.syncPending()
+
+        let patches = await api.patches
+        XCTAssertEqual(patches.count, 1)
+        XCTAssertEqual(sync.completedSyncs, before + 1)
+        XCTAssertFalse(lead.pendingEditSync)
+    }
+
+    // MARK: Whole-record refresh keeps the rep's cleared review flag (I6)
+
+    /// `refreshFromServer` used to keep `needsReview` by checking `pendingEditSync`; it now relies
+    /// on the field being dirty. A Save on a needs-review lead clears and dirties it, so a refresh
+    /// before the PATCH lands must not raise the flag again, while the teammate's other
+    /// corrections still land.
+    func testRefreshKeepsTheReviewFlagTheRepClearedUntilItsPatchLands() async throws {
+        let base = FakeAPI(teammate: .present)
+        let api = ControlAPI(base: base)
+        let sync = SyncService(api: api, context: container.mainContext)
+        let event = try await makeEvent(api, "Review")
+        await sync.pullLeads(eventID: event.id)
+        let grace = try XCTUnwrap(try container.mainContext.fetch(FetchDescriptor<LeadRecord>()).first)
+        let serverID = try XCTUnwrap(grace.serverLeadID)
+        var flag = LeadPatch()
+        flag.needsReview = .set(true)
+        _ = try await base.patchLead(serverID, flag)
+        await sync.refreshFromServer(grace)
+        XCTAssertTrue(grace.needsReview, "precondition: the server's review flag landed")
+
+        LeadDetailView.commit(text: [:], hotFlag: nil, answers: [:], fields: [], to: grace)
+        XCTAssertEqual(grace.dirtyFields, [.needsReview], "Save completes review and sends only that")
+        var teammate = LeadPatch()
+        teammate.company = .set("Northwind Bank")
+        _ = try await base.patchLead(serverID, teammate)
+
+        await sync.refreshFromServer(grace)
+
+        XCTAssertFalse(grace.needsReview, "the rep's cleared flag is kept until its PATCH lands")
+        XCTAssertEqual(grace.company, "Northwind Bank", "the teammate's correction still lands")
+    }
+
+    // MARK: Stats first load and cancellation
+
+    func testStatsFirstLoadFailureShowsTheErrorAndTheNextGoodLoadClearsIt() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let event = try await makeEvent(api, "Board")
+        let model = EventStatsView.Model()
+        await api.setFailStats(true)
+        await model.load(eventID: event.id, api: api)
+        XCTAssertNotNil(model.errorMessage, "with nothing on screen, the failure is the screen")
+        XCTAssertFalse(model.refreshFailed)
+        XCTAssertFalse(model.isLoading)
+
+        await api.setFailStats(false)
+        await model.load(eventID: event.id, api: api)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertNotNil(model.stats)
+        XCTAssertFalse(model.refreshFailed)
+    }
+
+    /// Leaving the screen cancels the load: that is not an error to show next time.
+    func testCancelledStatsLoadShowsNoError() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let event = try await makeEvent(api, "Board")
+        let model = EventStatsView.Model()
+        await model.load(eventID: event.id, api: api)
+        await api.setStatsDelay(.seconds(5))
+        let first = Task { await model.load(eventID: event.id, api: api) }
+        try await Task.sleep(for: .milliseconds(100))
+        first.cancel()
+        await first.value
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.refreshFailed, "a cancelled refresh is not a failed one")
+        XCTAssertNotNil(model.stats, "the numbers stay")
+
+        let fresh = EventStatsView.Model()
+        let initial = Task { await fresh.load(eventID: event.id, api: api) }
+        try await Task.sleep(for: .milliseconds(100))
+        initial.cancel()
+        await initial.value
+        XCTAssertNil(fresh.errorMessage, "a cancelled first load shows no error")
+        XCTAssertFalse(fresh.isLoading)
+    }
+
+    // MARK: Event create
+
+    func testFailedCreateKeepsTheSheetOpenAndListsNothing() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        await api.setFailCreateEvent(true)
+        let model = EventsModel()
+        let closed = await model.create(
+            event: EventCreate(name: "Booth", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z"), api: api
+        )
+        XCTAssertFalse(closed, "no event exists, so the sheet stays for a retry")
+        XCTAssertTrue(model.events.isEmpty)
+        XCTAssertEqual(model.errorMessage, "server unavailable")
+    }
+
+    func testCreatedEventIsListedOnceWhenTheReloadSucceeds() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let model = EventsModel()
+        let closed = await model.create(
+            event: EventCreate(name: "Booth", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z"), api: api
+        )
+        XCTAssertTrue(closed)
+        XCTAssertEqual(model.events.filter { $0.name == "Booth" }.count, 1, "the inserted copy is replaced, not doubled")
+        XCTAssertFalse(model.showingCached)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    // MARK: Per-field commit edges
+
+    func testCommitOfOnlyTheHotFlagSendsOnlyTheHotFlag() throws {
+        let lead = LeadRecord(eventID: UUID(), company: "US Navy", hotFlag: false)
+        lead.status = .synced
+        container.mainContext.insert(lead)
+        LeadDetailView.commit(text: [:], hotFlag: true, answers: [:], fields: [], to: lead)
+        XCTAssertEqual(lead.dirtyFields, [.hotFlag])
+        var patch = LeadPatch()
+        patch.hotFlag = .set(true)
+        XCTAssertEqual(lead.toLeadPatch(), patch)
+    }
+
+    /// The hot flag passed equals the stored one (a teammate set it meanwhile): nothing to send.
+    func testCommitOfAHotFlagThatAlreadyMatchesSendsNothing() throws {
+        let lead = LeadRecord(eventID: UUID(), hotFlag: true)
+        lead.status = .synced
+        container.mainContext.insert(lead)
+        LeadDetailView.commit(text: [:], hotFlag: true, answers: [:], fields: [], to: lead)
+        XCTAssertTrue(lead.dirtyFields.isEmpty)
+        XCTAssertFalse(lead.pendingEditSync)
+    }
+
+    /// Answers that change nothing (blank over no answer, the stored value with spaces round it,
+    /// or a field this event no longer has) mark nothing; a unicode answer is stored exactly.
+    func testCommitOfAnswersThatChangeNothingSendsNothing() throws {
+        let role = UUID(), next = UUID(), gone = UUID()
+        let fields = [try Self.question(role, key: "role"), try Self.question(next, key: "next_step")]
+        let lead = LeadRecord(eventID: UUID())
+        lead.status = .synced
+        container.mainContext.insert(lead)
+        lead.customValues = [LeadCustomValueIn(fieldId: role, key: "role", value: .string("CISO"))]
+
+        LeadDetailView.commit(text: [:], hotFlag: nil, answers: [next: "   ", role: " CISO ", gone: "x"], fields: fields, to: lead)
+        XCTAssertTrue(lead.dirtyFields.isEmpty, "\(lead.customValues)")
+        XCTAssertFalse(lead.pendingEditSync)
+
+        LeadDetailView.commit(text: [:], hotFlag: nil, answers: [next: "Café – 東京 🎉"], fields: fields, to: lead)
+        XCTAssertEqual(lead.dirtyFields, [.customValues])
+        let byID = Dictionary(uniqueKeysWithValues: lead.customValues.map { ($0.fieldId, $0.value) })
+        XCTAssertEqual(byID[next], .string("Café – 東京 🎉"))
+        XCTAssertEqual(byID[role], .string("CISO"))
+        XCTAssertFalse(byID.keys.contains(gone), "an answer for a field the event no longer has is not sent")
     }
 }
