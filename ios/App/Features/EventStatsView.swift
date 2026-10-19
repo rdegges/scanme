@@ -532,13 +532,13 @@ extension EventStatsView {
         var lastLoaded: Date?
         var isRefreshing = false
 
-        /// Only the first load shows the spinner or the full-screen error. A refresh keeps the
-        /// numbers on screen (no flicker) and swaps them in one step when the answer lands.
+        /// Only the very first load (no numbers and no error yet) shows the spinner. A refresh keeps
+        /// what is on screen, the numbers or the error, until an answer lands, so a 12 s loop
+        /// during an outage does not flash the spinner over the error (no flicker).
         func load(eventID: UUID, api: any ScanmeAPI) async {
             let showing = stats != nil && personal != nil && board != nil
-            if !showing {
+            if !showing, errorMessage == nil {
                 isLoading = true
-                errorMessage = nil
             } else {
                 isRefreshing = true
             }
@@ -548,6 +548,7 @@ extension EventStatsView {
                 async let p = api.myStats(eventId: eventID)
                 async let b = api.leaderboard(eventId: eventID)
                 (stats, personal, board) = try await (s, p, b)
+                errorMessage = nil
                 refreshFailed = false
                 lastLoaded = .now
             } catch {

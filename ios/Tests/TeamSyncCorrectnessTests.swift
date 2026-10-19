@@ -344,6 +344,31 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         XCTAssertFalse(model.refreshFailed)
     }
 
+    /// The first load failed, so the error is the screen. The loop's next round, which also
+    /// fails, must keep the error on screen: never the spinner, so the screen does not flash.
+    func testStatsLoopDuringAnOutageNeverShowsTheSpinnerOverTheError() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let eventID = try await makeEvent(api, "Outage")
+        let model = EventStatsView.Model()
+        await api.setFailStats(true)
+        await model.load(eventID: eventID, api: api)
+        XCTAssertNotNil(model.errorMessage)
+
+        await api.setStatsDelay(.milliseconds(400))
+        let round = Task { await model.load(eventID: eventID, api: api) }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(model.isLoading, "no spinner while the error is on screen")
+        XCTAssertNotNil(model.errorMessage, "the error stays during the round")
+        await round.value
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNotNil(model.errorMessage, "still failing: still the error")
+
+        await api.setFailStats(false)
+        await model.load(eventID: eventID, api: api)
+        XCTAssertNil(model.errorMessage, "a good load replaces the error with the numbers")
+        XCTAssertNotNil(model.stats)
+    }
+
     // MARK: Item 5 — export sends first and counts the file
 
     /// The capture is still on this phone when the admin prepares the export. Prepare sends it
