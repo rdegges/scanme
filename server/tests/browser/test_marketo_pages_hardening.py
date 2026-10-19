@@ -71,7 +71,9 @@ async def test_long_content_holds_and_the_connection_notice_fit(
     await expect(notice).to_be_visible()
     assert await notice.evaluate(CONTRAST) >= 4.5
     await expect(page.get_by_role("table")).to_contain_text("Correct this lead’s email")
-    await expect(page.get_by_role("table")).to_contain_text("membership failed (1013)")
+    await expect(page.get_by_role("table")).to_contain_text(
+        "Added to Marketo, program status not set (Marketo 1013)"
+    )
     await page.screenshot(
         path=str(ARTIFACTS / f"marketo-long-{width}-{theme}.png"), full_page=True
     )

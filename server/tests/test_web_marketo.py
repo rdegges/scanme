@@ -562,7 +562,8 @@ async def test_counts_holds_and_the_per_lead_table(browser, marketo_on, stub):
     # https://snyksec.atlassian.net/browse/AI-4108.
     assert "Correct this lead’s email" in page.text
     assert "Use existing person" not in page.text
-    assert "membership failed (1013)" in page.text and "Marketo 1013" in page.text
+    assert "Added to Marketo, program status not set (Marketo 1013)" in page.text
+    assert "Marketo 1013: unrecognized Marketo error" in page.text
     assert f'/admin/events/{event_id}/marketo/leads/{ids["failing"]}' in page.text
     assert stub.calls == []
 
@@ -661,10 +662,12 @@ async def test_the_preview_is_rendered_live_and_never_stored(browser, marketo_on
     assert "firstName" in page.text and "Preview" in page.text
     assert "company" in page.text and "Fictional Preview Co" in page.text
     assert "listUploadOptIn__c" in page.text
-    assert "Rendered now from the lead as it is. scanme does not store this preview." in page.text
     # Plain words first; Marketo's API names, the request type, and sizes only in the
     # technical disclosure (AI-4124).
     plain, technical = page.text.split("<summary>Technical details</summary>")
+    assert "builds this preview from the lead when you open the page and does not store" in (
+        technical
+    )
     assert "<dt>First name</dt><dd>Preview</dd>" in plain
     assert "<dt>Company</dt><dd>Fictional Preview Co</dd>" in plain
     assert "<dt>List upload opt-in</dt><dd>Yes</dd>" in plain

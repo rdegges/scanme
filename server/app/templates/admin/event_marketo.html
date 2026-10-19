@@ -62,7 +62,7 @@
   {% if check_current %}<p>Check passed at {{ checked_local }} ({{ event.timezone }}) for this connection, program, and status.</p>
   {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }} ({{ event.timezone }}), does not match the current Marketo connection. Run Check again before the push can continue.</p>
   {% else %}<p>Not checked yet.</p>{% endif %}
-  <p class="field-help">Save the program id and the member status above first. Check asks Marketo for that program and its member status with this deployment’s credentials. A pass means they worked at that time. It does not prove that every field mapping works: Marketo refuses an unknown field per lead, with code 1006.</p>
+  <p class="field-help">Save the program id and the member status above first. Check asks Marketo whether scanme can reach this program and its member status. A pass means they worked at that time. It does not test every field: Marketo can still refuse a lead if one of its fields has a name Marketo does not know.</p>
   <form action="/admin/events/{{ event.id }}/marketo/check" method="post" class="actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
@@ -82,8 +82,8 @@
     {% for key, label in hold_labels.items() %}{% if counts.holds.get(key) %}<div><dt>{{ label }}</dt><dd>{{ counts.holds[key] }}</dd></div>{% endif %}{% endfor %}
   </dl>
   {% endif %}
-  {% else %}<p class="field-help">No lead is in Marketo sync yet. When the push is on, the sync worker adds this event’s leads shortly. Reload this page to see them.</p>{% endif %}
-  <p class="field-help">Queued leads wait for the sync worker. Synced means Marketo accepted the lead and reports the person at or past the program status, under the current connection and settings. It does not mean the person is mailable now, that a smart list picked them up, or that later edits were sent. A dry run sends nothing.</p>
+  {% else %}<p class="field-help">No lead is in Marketo sync yet. When the push is on, scanme adds this event’s leads shortly. Reload this page to see them.</p>{% endif %}
+  <p class="field-help">Queued leads are waiting their turn to be sent. Synced means Marketo has the person, at the program status or further along, with the current Marketo connection and settings. It does not mean that Marketo can email them now, that they show up in your Marketo lists, or that edits made later were sent. A dry run sends nothing.</p>
 </section>
 
 <section class="card" id="leads" aria-labelledby="rows-title">
@@ -133,7 +133,7 @@
   </table>
   </div>
   {% if total > rows | length %}<p class="field-help">Showing {{ rows | length }} of {{ total }} leads, the ones that need attention first. Choose a state to narrow the list.</p>{% endif %}
-  <p class="field-help">Retry gives a failed lead its attempts back. A lead that failed after Upserted exists in Marketo without the program status: Retry resumes there and does not repeat the upsert.</p>
+  <p class="field-help">Retry sends a failed lead again. If Marketo already has the person but not the program status, Retry only sets the status.</p>
   {% elif counts.total %}<p class="field-help">No lead is in this state.</p>{% endif %}
 </section>
 <script src="/admin/static/forms.js" defer></script>

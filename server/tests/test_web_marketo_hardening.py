@@ -411,7 +411,7 @@ async def test_a_dry_run_row_says_so_and_blank_settings_clear_the_program(
     )
     page = await browser.get(f"/admin/events/{event_id}/marketo")
     [row] = _body_rows(page.text)
-    assert "Dry run recorded" in row and "Complete · dry run" in row
+    assert "Dry run recorded" in row and "Dry run, nothing sent" in row
     assert "Push: <strong>On, as a dry run</strong>" in page.text
     # Both fields blank: the program and the status are cleared, the push goes off.
     r = await _save(browser, event_id, page, program_id="  ", member_status="")

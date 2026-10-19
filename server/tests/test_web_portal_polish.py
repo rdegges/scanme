@@ -53,3 +53,63 @@ async def test_a_synced_row_shows_no_attempt_count_and_a_failing_row_does(
     assert _cell(rows["synced@example.com"], "Attempts") == "—"
     assert _cell(rows["failed@example.com"], "Attempts") == "5"
     assert _cell(rows["queued@example.com"], "Attempts") == "2"
+
+
+# --- 3. plain marketer words ----------------------------------------------------------- #
+
+JARGON = (
+    "code 1006",
+    "deployment’s credentials",
+    "sync worker",
+    "smart list",
+    "mailable",
+    "after Upserted",
+    "upsert",
+    "membership applied",
+    "Rendered now",
+    "payload",
+)
+
+
+async def test_the_marketo_pages_and_the_lead_card_use_plain_words(browser, marketo_on, stub):
+    """The dry run found engineer words on the Marketo page, its preview, and the lead's
+    Marketo card. API names and the request type stay behind Technical details."""
+    owner, event_id = await _signed_in(browser, marketo_on)
+    lead_id = await _lead(event_id, owner, email="plain@example.com")
+    failing = await _lead(event_id, owner, email="failing@example.com")
+    await sweep_marketo_eligibility({})
+    await _sql(
+        "UPDATE marketo_sync SET state = 'synced', phase = 'complete', "
+        "upsert_outcome = 'created', membership_outcome = 'applied', last_attempt_at = now() "
+        "WHERE lead_id = :id",
+        id=lead_id,
+    )
+    await _sql(
+        "UPDATE marketo_sync SET state = 'failed', attempts = 5, phase = 'upserted', "
+        "upsert_outcome = 'updated', membership_outcome = 'failed', membership_code = 1013, "
+        "last_error = 'Marketo 1013: unrecognized Marketo error' WHERE lead_id = :id",
+        id=failing,
+    )
+    page = (await browser.get(f"/admin/events/{event_id}/marketo")).text
+    preview = (await browser.get(f"/admin/events/{event_id}/marketo/leads/{lead_id}")).text
+    plain_preview = preview.split("<summary>Technical details</summary>")[0]
+    card = (await browser.get(f"/admin/leads/{lead_id}")).text
+    card = card.split('id="marketo-title"', 1)[1].split("</section>", 1)[0]
+    for words in JARGON:
+        for name, text in (("page", page), ("preview", plain_preview), ("card", card)):
+            assert words.lower() not in text.lower(), (name, words)
+    rows = _rows(page)
+    assert _cell(rows["plain@example.com"], "Outcome") == "Added to Marketo and to the program"
+    assert _cell(rows["failing@example.com"], "Outcome").startswith(
+        "Updated in Marketo, program status not set (Marketo 1013)"
+    )
+    assert (
+        "Retry sends a failed lead again. If Marketo already has the person but not the "
+        "program status, Retry only sets the status."
+    ) in page
+    assert "Check asks Marketo whether scanme can reach this program and its member" in page
+    assert "See what scanme sends to Marketo" in card
+    # The request type and the Marketo id are still there for whoever needs them.
+    technical = preview.split("<summary>Technical details</summary>")[1]
+    assert "<dt>Marketo request</dt>" in technical and "createOrUpdate" in technical
+    assert "does not store it." in technical

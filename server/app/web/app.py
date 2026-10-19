@@ -2339,7 +2339,23 @@ _HOLD_HELP = {
         "lead’s email or the other lead’s to continue."
     ),
 }
-_PHASES = {None: "Not sent", "upserted": "Upserted", "complete": "Complete"}
+# A row's outcome in plain words. Marketo's codes stay only on a failure, where support needs
+# them; the row note beside it carries the code's sentence.
+_PHASES = {
+    None: "Not sent yet",
+    "upserted": "In Marketo; program status not set yet",
+    "complete": "Sent",
+}
+_UPSERT_TEXT = {
+    "created": "Added to Marketo",
+    "updated": "Updated in Marketo",
+    "failed": "Marketo did not accept the person",
+}
+_MEMBERSHIP_TEXT = {
+    "applied": "added to the program",
+    "already_at_or_past": "already at this program status or further",
+    "failed": "program status not set",
+}
 # Marketo's standard REST names, as the preview shows them; custom ones come from settings.
 _MARKETO_FIELD_LABELS = {
     "firstName": "First name",
@@ -2385,16 +2401,30 @@ def _lead_name(lead: Lead) -> str:
 
 
 def _outcome(row) -> str:
-    parts = [_PHASES.get(row.phase, row.phase)]
-    if row.upsert_outcome:
-        code = f" ({row.upsert_code})" if row.upsert_code is not None else ""
-        parts.append(f"upsert {row.upsert_outcome}{code}")
-    if row.membership_outcome:
-        code = f" ({row.membership_code})" if row.membership_code is not None else ""
-        parts.append(f"membership {row.membership_outcome.replace('_', ' ')}{code}")
+    def said(table, outcome, code):
+        text = table.get(outcome, str(outcome).replace("_", " "))
+        return f"{text} (Marketo {code})" if outcome == "failed" and code is not None else text
+
+    upsert = row.upsert_outcome and said(_UPSERT_TEXT, row.upsert_outcome, row.upsert_code)
+    member = row.membership_outcome and said(
+        _MEMBERSHIP_TEXT, row.membership_outcome, row.membership_code
+    )
+    if (row.upsert_outcome, row.membership_outcome) == ("created", "applied"):
+        text = "Added to Marketo and to the program"
+    elif upsert and member:
+        text = f"{upsert}, {member}"
+    elif upsert:
+        pending = row.phase == "upserted" and row.upsert_outcome != "failed"
+        text = f"{upsert}; program status not set yet" if pending else upsert
+    elif member:
+        text = member[0].upper() + member[1:]
+    else:
+        text = _PHASES.get(row.phase, row.phase)
     if row.sent_mode == "dry_run":
-        parts.append("dry run")
-    return " · ".join(parts)
+        if upsert or member:  # a dry run keeps the facts of an earlier real send
+            return f"Dry run, nothing sent. Before that: {text}"
+        return "Dry run, nothing sent"
+    return text
 
 
 def _attempts(row) -> int | None:
