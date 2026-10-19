@@ -64,7 +64,7 @@
     {% if f.field_type == "multi_select" %}
     <fieldset id="cf_{{ f.id }}" class="checkbox-group" aria-describedby="cf-help-{{ f.id }}">
       <legend>{{ f.label }}{% if f.required %} <span class="required-mark" aria-label="required">*</span>{% endif %}</legend>
-      {% for opt in (f.options or []) %}<label><input type="checkbox" name="cf_{{ f.id }}" value="{{ opt }}" {% if current and opt in current %}checked{% endif %}> {{ opt }}</label>{% endfor %}
+      {% for opt in (f.options or []) %}<label><input type="checkbox" name="cf_{{ f.id }}" value="{{ opt }}" {% if opt in (current or []) %}checked{% endif %}> {{ opt }}</label>{% endfor %}
     </fieldset>
     {% else %}
     <label for="cf_{{ f.id }}">{{ f.label }}{% if f.required %} <span class="required-mark" aria-label="required">*</span>{% endif %}</label>

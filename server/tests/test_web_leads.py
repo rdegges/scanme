@@ -6,6 +6,7 @@ import csv
 import html
 import io
 import json
+import re
 import uuid
 from datetime import datetime
 from urllib.parse import urlencode
@@ -423,6 +424,87 @@ async def test_multi_select_and_boolean_answers_round_trip(browser, client):
         **_form(after, **{f"cf_{flag['id']}": "maybe"}),
     )
     assert r.status_code == 422 and "Choose Yes or No" in r.text
+
+
+def _checked_options(page, field_id) -> list[str]:
+    """The ticked boxes of one multiple-choice question, in page order."""
+    return re.findall(
+        rf'<input type="checkbox" name="cf_{field_id}" value="([^"]*)" checked>', page.text
+    )
+
+
+async def test_a_phone_multi_select_ticks_only_its_exact_options(browser, client):
+    """AI-4124: the phone stores a multiple-choice answer as "GenAI, ML". The page tested
+    `"AI" in "GenAI, ML"`, so AI showed ticked too, and an untouched save stored it."""
+    o, ev = await _setup(browser, client)
+    multi = (
+        await client.post(
+            f"/v1/events/{ev}/custom-fields",
+            json={
+                "key": "topics",
+                "label": "Topics",
+                "field_type": "multi_select",
+                "options": ["AI", "GenAI", "ML"],
+            },
+            headers=o,
+        )
+    ).json()
+    lead = await _ingest(
+        client,
+        o,
+        ev,
+        email="ada@example.com",
+        custom_values=[{"field_id": multi["id"], "key": "topics", "value": "GenAI, ML"}],
+    )
+    page = await browser.get(f"/admin/leads/{lead['id']}")
+    ticked = _checked_options(page, multi["id"])
+    assert ticked == ["GenAI", "ML"], ticked
+    # Save the form exactly as shown: only the options the attendee chose are stored.
+    pairs = [(k, v) for k, v in _form(lead).items()]
+    pairs += [(f"cf_{multi['id']}", option) for option in ticked]
+    r = await _post_multi(browser, f"/admin/leads/{lead['id']}", page, pairs)
+    assert r.status_code == 303, r.text
+    after = (await client.get(f"/v1/leads/{lead['id']}", headers=o)).json()
+    assert {cv["key"]: cv["value"] for cv in after["custom_values"]} == {"topics": ["GenAI", "ML"]}
+
+
+async def test_an_email_refusal_keeps_every_answer_on_the_form(browser, client):
+    """AI-4124: email was checked before the answers were read, so its refusal page showed
+    every question blank and the next save erased the stored answers."""
+    o, ev = await _setup(browser, client)
+    fields = {}
+    for key, body in (
+        ("interest", {"field_type": "text"}),
+        ("topics", {"field_type": "multi_select", "options": ["AI", "GenAI"]}),
+    ):
+        r = await client.post(
+            f"/v1/events/{ev}/custom-fields",
+            json={"key": key, "label": key.title(), **body},
+            headers=o,
+        )
+        fields[key] = r.json()["id"]
+    lead = await _ingest(
+        client,
+        o,
+        ev,
+        email="ada@example.com",
+        custom_values=[
+            {"field_id": fields["interest"], "key": "interest", "value": "stored-interest"},
+            {"field_id": fields["topics"], "key": "topics", "value": ["GenAI"]},
+        ],
+    )
+    page = await browser.get(f"/admin/leads/{lead['id']}")
+    pairs = [(k, v) for k, v in _form(lead, email="not-an-email").items()]
+    pairs += [(f"cf_{fields['interest']}", "typed-interest"), (f"cf_{fields['topics']}", "AI")]
+    r = await _post_multi(browser, f"/admin/leads/{lead['id']}", page, pairs)
+    assert r.status_code == 422 and "Enter a valid email address." in r.text
+    assert 'value="typed-interest"' in r.text
+    assert _checked_options(r, fields["topics"]) == ["AI"]
+    stored = (await client.get(f"/v1/leads/{lead['id']}", headers=o)).json()
+    assert {cv["key"]: cv["value"] for cv in stored["custom_values"]} == {
+        "interest": "stored-interest",
+        "topics": ["GenAI"],
+    }
 
 
 async def test_retired_answers_show_separately_and_survive_saves(browser, client):

@@ -1451,6 +1451,15 @@ def _answer_from_form(field: EventCustomField, data: dict):
     return raw
 
 
+def _chosen_options(value) -> list[str]:
+    """A multiple-choice answer as its trimmed options. The phone stores a comma-joined string
+    (options cannot contain commas); the API also accepts a list."""
+    items = value.split(",") if isinstance(value, str) else value
+    if not isinstance(items, list):
+        return []
+    return [text for text in (str(item).strip() for item in items) if text]
+
+
 async def _lead_page(
     request: Request,
     db: AsyncSession,
@@ -1489,7 +1498,11 @@ async def _lead_page(
     current_values["hot_flag"] = lead.hot_flag
     current_values["needs_review"] = lead.needs_review
     shown = values if values is not None else current_values
-    shown_answers = answers if answers is not None else stored
+    shown_answers = dict(answers if answers is not None else stored)
+    for f in active:
+        if f.field_type == "multi_select" and f.id in shown_answers:
+            # Exact membership: a substring test on "GenAI" would also tick "AI".
+            shown_answers[f.id] = _chosen_options(shown_answers[f.id])
     differs = set()
     if conflict is not None:
         for name in _LEAD_FIELDS:
@@ -1581,6 +1594,20 @@ async def lead_save(
     actor = CurrentUser(id=user.id, role=user.role)
     answers_shown: dict = {}
     try:
+        # Read every answer before any check can refuse the form: each refusal page must show
+        # them all again, or its next save would erase the stored answers.
+        custom_values = []
+        first_problem: corrections.LeadInvalid | None = None
+        for f in fields:
+            try:
+                answer = _answer_from_form(f, data)
+            except corrections.LeadInvalid as exc:
+                first_problem = first_problem or exc
+                answers_shown[f.id] = data.get(f"cf_{f.id}")
+                continue
+            answers_shown[f.id] = answer
+            if answer is not None:
+                custom_values.append({"field_id": f.id, "key": f.key, "value": answer})
         try:
             expected = datetime.fromisoformat(data.get("expected_updated_at", ""))
         except ValueError as exc:
@@ -1603,19 +1630,6 @@ async def lead_save(
         for flag in ("hot_flag", "needs_review"):
             if values[flag] != getattr(lead, flag):
                 changes[flag] = values[flag]
-        custom_values = []
-        first_problem: corrections.LeadInvalid | None = None
-        for f in fields:
-            try:
-                answer = _answer_from_form(f, data)
-            except corrections.LeadInvalid as exc:
-                # Keep parsing: every typed entry must come back on the refusal page.
-                first_problem = first_problem or exc
-                answers_shown[f.id] = data.get(f"cf_{f.id}")
-                continue
-            answers_shown[f.id] = answer
-            if answer is not None:
-                custom_values.append({"field_id": f.id, "key": f.key, "value": answer})
         if first_problem is not None:
             raise first_problem
         updated = await corrections.correct(
