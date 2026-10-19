@@ -47,9 +47,12 @@ final class EventsModel {
     /// Create an event and show the server's copy at once. Returns `true` as soon as the event
     /// exists, so the View dismisses its create sheet before the list reloads: a slow or failed
     /// reload is a separate matter, and a sheet left open would invite a duplicate event.
+    /// `stillCurrent` says whether the account that created the event is still signed in: the
+    /// reload outlives the sheet, and a sign-out meanwhile wipes the cache it would write.
     func create(
         event: EventCreate,
-        api: any ScanmeAPI
+        api: any ScanmeAPI,
+        stillCurrent: @escaping @MainActor () -> Bool = { true }
     ) async -> Bool {
         isLoading = true
         errorMessage = nil
@@ -62,7 +65,7 @@ final class EventsModel {
             scope = .active  // the new event is active; do not hide it behind Past
             // The reload writes only on success; a failure keeps the list with the new event in it.
             Task {
-                guard let fresh = try? await api.listEvents() else { return }
+                guard let fresh = try? await api.listEvents(), stillCurrent() else { return }
                 events = fresh
                 showingCached = false
                 EventsCache.save(events)

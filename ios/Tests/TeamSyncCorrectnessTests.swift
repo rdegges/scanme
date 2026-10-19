@@ -519,6 +519,27 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    /// The rep signs out while the reload after a create is still in flight. The sign-out wipes
+    /// the events cache; the late reload must not write the old team's events back into it.
+    func testReloadAfterCreateDoesNotOutliveASignOut() async throws {
+        let api = ControlAPI(base: FakeAPI())
+        await api.setListEventsDelay(.milliseconds(300))
+        let model = EventsModel()
+        var signedIn = true
+        let closed = await model.create(
+            event: EventCreate(name: "Booth", timezone: "UTC", startsAt: "2026-09-07T10:00:00Z"), api: api,
+            stillCurrent: { signedIn }
+        )
+        XCTAssertTrue(closed)
+        signedIn = false
+        EventsCache.clear()  // as the sign-out wipe does
+
+        try await Task.sleep(for: .milliseconds(600))
+        let finished = await api.listEventsFinished
+        XCTAssertEqual(finished, 1, "the reload came back")
+        XCTAssertNil(EventsCache.load(), "and did not write the signed-out team's events to disk")
+    }
+
     // MARK: Item 7 — an answer edit keeps the other answers current
 
     /// A teammate's answers land while the lead screen is open. The answer the rep has not touched
