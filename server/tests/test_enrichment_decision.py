@@ -485,7 +485,8 @@ def test_hosted_refuses_every_enrichment_provider(provider, monkeypatch):
 @pytest.mark.parametrize("provider", ["disabled", "stub", "waterfall", "sumble"])
 def test_local_allows_every_enrichment_provider(provider, monkeypatch):
     monkeypatch.delenv("RENDER", raising=False)
-    s = Settings(environment="development", enrichment_provider=provider)
+    # A set provider also needs a daily cap (spec ENR-2); that check is not this one.
+    s = Settings(environment="development", enrichment_provider=provider, enrichment_daily_cap=10)
     assert not [p for p in integration_violations(s) if "ENRICHMENT" in p]
 
 
