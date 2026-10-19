@@ -28,6 +28,17 @@ for _name in (
     os.environ[_name] = ""
 for _name in ("MARKETO_MAX_TRIES", "MARKETO_LEASE_SECONDS"):
     os.environ.pop(_name, None)
+# No test reaches an enrichment provider either: tests that want lookups select the stub (or
+# pass a fake) themselves.
+os.environ["ENRICHMENT_PROVIDER"] = "disabled"
+os.environ["SUMBLE_API_KEY"] = ""
+for _name in (
+    "ENRICHMENT_DAILY_CAP",
+    "ENRICHMENT_CONFIDENCE_THRESHOLD",
+    "ENRICHMENT_MAX_TRIES",
+    "ENRICHMENT_CONCURRENCY",
+):
+    os.environ.pop(_name, None)
 
 # Override to run two suites side by side against one Postgres (each recreates its database).
 _TEST_DB = os.environ.get("SCANME_TEST_DB", "scanme_test")
@@ -95,7 +106,7 @@ _TABLES = (
     "lead_custom_value, lead, event_consent_notice, consent_notice, event_custom_field, event, "
     "idempotency_key, extraction_job, capture_image, refresh_token, auth_request, "
     "web_session, web_auth_transaction, admin_activity, company_settings, app_user, "
-    "marketo_connection"
+    "marketo_connection, enrichment_quota"
 )
 
 
