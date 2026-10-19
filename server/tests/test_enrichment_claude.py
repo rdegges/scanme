@@ -416,3 +416,14 @@ def test_unit_confidence_rejects_non_finite_and_edges(raw, want):
 )  # fmt: skip
 def test_apply_pattern_without_a_usable_name_or_domain_builds_nothing(pattern, first, last, domain):
     assert apply_pattern(pattern, first, last, domain) == ""
+
+
+@pytest.mark.parametrize(
+    "reply", ["<html>502</html>", {"type": "message"}, message(stop_reason=None)]
+)
+def test_a_reply_without_content_or_stop_reason_fails_without_a_nudge(reply):
+    fake = FakeAnthropic(reply)
+    with pytest.raises(ClaudeError) as err:
+        research(fake)
+    assert err.value.code == "claude_bad_response" and err.value.retryable
+    assert len(fake.calls) == 1

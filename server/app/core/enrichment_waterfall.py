@@ -703,10 +703,14 @@ class ClaudeResearcher:
                 messages=messages,
                 timeout=min(CLAUDE_TIMEOUT_SECONDS, remaining),
             )
+            # A 200 that is not a Message (an HTML page from a proxy comes back as a str) must
+            # fail the attempt here, not read as a turn without the tool and pay for a nudge.
+            if not isinstance(_attr(resp, "content"), list) or not _attr(resp, "stop_reason"):
+                raise ClaudeError("claude_bad_response", retryable=True)
             usage = getattr(resp, "usage", None)
             server = getattr(usage, "server_tool_use", None)
             used += int(getattr(server, "web_search_requests", 0) or 0)
-            content = list(getattr(resp, "content", None) or [])
+            content = list(_attr(resp, "content"))  # type: ignore[arg-type]
             for block in content:
                 if _attr(block, "type") == "tool_use" and _attr(block, "name") == tool["name"]:
                     data = _attr(block, "input")
