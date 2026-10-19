@@ -54,6 +54,16 @@ immediate remote wipe; removal takes effect when the app receives the server's r
   are purged 30 days after it was retired. The portal's payload preview is rendered on demand
   and never stored; the Company page shows whether Marketo is configured, never its
   credentials.
+- With enrichment configured (`ENRICHMENT_PROVIDER`) and an event's auto-enrich switch on, the
+  worker looks up each new lead captured without an email. It sends the first name, last name, and
+  company to Sumble (people search) and to Anthropic (Claude with web search). The job title, city,
+  state, country, and LinkedIn URL, when the lead has them, go to Anthropic only. Phone numbers,
+  notes, and answers never leave. A lead with a consent hold is not sent. Each lookup keeps at most
+  three candidate addresses on its job row, never the sources the providers cited, and deleting a
+  lead deletes its lookups. Only an address both providers returned is written to the lead; the
+  other candidates stay out of exports, the Marketo payload, logs, and the activity history.
+  `ENRICHMENT_PROVIDER=stub` sends nothing, and a hosted deployment refuses any value but
+  `disabled`. Review both providers' terms before you look up real attendees.
 - Exports go wherever the marketer shares them. Removing the app's temporary export cannot remove
   copies from mail, cloud drives, backups, or downstream systems.
 

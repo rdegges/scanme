@@ -142,6 +142,15 @@ class Settings(BaseSettings):
     sumble_base_url: str = "https://api.sumble.com/v9"
     enrichment_model_id: str = "claude-opus-5-5"
 
+    # Enrichment jobs (ENR-2). The daily cap is required whenever a provider is set: at most
+    # this many provider attempts start per UTC day (0 pauses lookups). An email is written
+    # only at or above the threshold. Attempts per job, and jobs running at once across every
+    # worker process, are bounded too.
+    enrichment_daily_cap: int | None = None
+    enrichment_confidence_threshold: float = 0.90
+    enrichment_max_tries: int = 3
+    enrichment_concurrency: int = 2
+
     # Leaderboard scoring (§13). The quality-weighted score is the four-term expression
     #   score = w_scorable*scorable + w_notes*notes + w_hot*hot + w_custom*custom_fields
     # surfaced identically by /stats by_teammate and /leaderboard. Tunable per deploy so a
@@ -227,6 +236,29 @@ class Settings(BaseSettings):
                 "SUMBLE_BASE_URL must be an https:// URL with a host and no credentials, query "
                 "or fragment"
             )
+        return v
+
+    @field_validator("enrichment_daily_cap", mode="before")
+    @classmethod
+    def _blank_cap_is_unset(cls, v):
+        # Compose passes an unset variable through as "": that is a missing cap, which the boot
+        # check refuses when a provider is set, not a parse error.
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @field_validator("enrichment_confidence_threshold")
+    @classmethod
+    def _unit_threshold(cls, v: float) -> float:
+        # The approved contract writes an agreed address at 0.90 or more: the setting may raise
+        # that bar, never lower it.
+        if not 0.90 <= v <= 1:
+            raise ValueError("ENRICHMENT_CONFIDENCE_THRESHOLD must be at least 0.90 and at most 1")
+        return v
+
+    @field_validator("enrichment_max_tries", "enrichment_concurrency")
+    @classmethod
+    def _positive_enrichment_bound(cls, v: int, info) -> int:
+        if v < 1:
+            raise ValueError(f"{info.field_name.upper()} must be at least 1")
         return v
 
     @field_validator("marketo_max_tries", "marketo_lease_seconds")

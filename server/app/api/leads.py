@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import consent, idempotency, storage
+from app.core import consent, enrichment_jobs, idempotency, storage
 from app.core import leads as corrections
 from app.core.capture_images import lock_image
 from app.core.extraction import review_reasons
@@ -383,6 +383,10 @@ async def _create_lead_with_dedup(
         else None
     )
     lead = (await db.execute(select(Lead).where(Lead.id == new_id))).scalar_one()
+    if not body.image_object_key:
+        # A photo lead is looked up once extraction finishes. In this transaction, so the
+        # stored receipt and the response already show the job (spec ENR-2).
+        await enrichment_jobs.queue_auto(db, lead)
     return status.HTTP_201_CREATED, await _lead_out(db, lead), enqueue
 
 

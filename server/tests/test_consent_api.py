@@ -107,9 +107,11 @@ async def test_lead_out_adds_only_the_consent_evidence_and_warnings(client):
     out = await _post(client, tok, ev)
     from tests.test_consent_api_compat import EXISTING_KEYS
 
-    # The Marketo pipeline fields (spec MKT-5) are the only other additions; null here.
+    # The Marketo pipeline fields (spec MKT-5) and the email lookup (spec ENR-2) are the only
+    # other additions; null here.
     marketo = {
         "marketo_state", "marketo_hold_reason", "marketo_last_attempt_at", "pipeline_updated_at",
+        "enrichment",
     }
     assert set(out) - set(EXISTING_KEYS) == ADDED_KEYS | marketo
     assert {key: out[key] for key in ADDED_KEYS} == {
