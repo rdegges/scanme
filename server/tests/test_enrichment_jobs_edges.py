@@ -3,8 +3,10 @@
 The settings bounds, the confidence threshold and the try and concurrency settings as the job
 reads them, a lead that turns duplicate or disappears mid-attempt, a provider that cannot be
 built, a write-back that crashes, the worker's warning line, unicode names, two queues racing,
-and consent recorded at capture. No test reaches a paid API: the stub provider or a fake.
-All people and companies are fictional; every stub address is on a reserved `.example` domain.
+consent recorded at capture, the storable-address bounds, decisions outside the stored set,
+and the suite's isolation from a developer's server/.env. No test reaches a paid API: the stub
+provider or a fake. All people and companies are fictional; every stub address is on a
+reserved `.example` domain.
 """
 
 import asyncio
@@ -85,15 +87,24 @@ class _Answer:
 # --- the settings bounds ------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("bad", [0, 0.01, -0.1, 1.0001, 2, math.nan])
-def test_a_threshold_outside_zero_to_one_is_refused(bad):
+@pytest.mark.parametrize("bad", [0, 0.01, 0.5, 0.8999, -0.1, 1.0001, 2, math.nan, math.inf])
+def test_a_threshold_below_the_090_floor_or_above_one_is_refused(bad):
+    """The setting may raise the approved 0.90 agreed-write bar, never lower it."""
     with pytest.raises(ValidationError, match="ENRICHMENT_CONFIDENCE_THRESHOLD"):
         Settings(enrichment_confidence_threshold=bad)
 
 
-@pytest.mark.parametrize("good", [0.9, 1])
-def test_a_threshold_inside_zero_to_one_is_kept(good):
+@pytest.mark.parametrize("good", [0.9, 0.95, 1])
+def test_a_threshold_from_the_090_floor_to_one_is_kept(good):
     assert Settings(enrichment_confidence_threshold=good).enrichment_confidence_threshold == good
+
+
+@pytest.mark.parametrize("raw", ["0.89", "0.5", ".1"])
+def test_a_threshold_below_the_floor_from_the_environment_stops_startup(raw, monkeypatch):
+    """The operator path: the variable arrives as a string, and the process must not start."""
+    monkeypatch.setenv("ENRICHMENT_CONFIDENCE_THRESHOLD", raw)
+    with pytest.raises(ValidationError, match="at least 0.90"):
+        Settings()
 
 
 @pytest.mark.parametrize("field", ["enrichment_max_tries", "enrichment_concurrency"])
@@ -425,3 +436,192 @@ async def test_jobs_listed_for_a_lead_never_carry_the_providers_sources(enrich_o
     assert job.candidates and all(
         set(c) == {"email", "confidence", "providers", "method", "gate"} for c in job.candidates
     )
+
+
+# --- second gate round: the storable-answer bounds and the test isolation ------------------ #
+
+
+def _agreed_on(*emails: str, confidence: float = 0.95) -> EnrichmentResult:
+    """A writable-shaped answer: both providers on every candidate, the first one best."""
+    candidates = [
+        Candidate(e, confidence, ("sumble", "claude"), "found", "known_domain") for e in emails
+    ]
+    return EnrichmentResult(
+        decision="agreed", email=emails[0], confidence=confidence, candidates=candidates,
+        reason="agreed", provider_version="fake-1",
+    )
+
+
+def _address(length: int, domain: str = "@fictionalco.example") -> str:
+    email = "p" * (length - len(domain)) + domain
+    assert len(email) == length and enrichment_jobs.valid_email(email)
+    return email
+
+
+async def test_an_agreed_address_of_exactly_254_characters_is_written(enrich_on):
+    """The RFC 5321 bound is inclusive: the longest storable mailbox still writes."""
+    email = _address(enrichment_jobs.MAX_EMAIL_LENGTH)
+    lead_id = await _queued_lead()
+    assert (await enrichment_jobs.run_due(_Answer(_agreed_on(email)))).outcomes == ("written",)
+    assert (await _lead_row(lead_id)).email == email
+    assert (await _job(lead_id)).written_email == email
+
+
+async def test_an_agreed_address_of_255_characters_is_dropped_not_written(enrich_on):
+    """One past the bound: the candidate never becomes one, so the attempt ends not_found,
+    spends one quota unit, and frees its slot."""
+    lead_id = await _queued_lead()
+    provider = _Answer(_agreed_on(_address(enrichment_jobs.MAX_EMAIL_LENGTH + 1)))
+    assert (await enrichment_jobs.run_due(provider)).outcomes == ("not_found",)
+    job = await _job(lead_id)
+    assert (job.state, job.decision, job.candidates, job.claim_token) == (
+        "not_found", "none", [], None,
+    )
+    assert (await _lead_row(lead_id)).email is None
+    assert await _used() == 1
+
+
+async def test_dropping_an_overlong_best_never_promotes_the_runner_up_to_a_write(enrich_on):
+    """The agreement belonged to the dropped address: the runner-up is shown for review, the
+    lead keeps no email."""
+    runner_up = "pat.lane@fictionalco.example"
+    lead_id = await _queued_lead()
+    provider = _Answer(_agreed_on(_address(300), runner_up))
+    assert (await enrichment_jobs.run_due(provider)).outcomes == ("review",)
+    job = await _job(lead_id)
+    assert (job.state, job.email, job.written_email) == ("done", runner_up, None)
+    assert [c["email"] for c in job.candidates] == [runner_up]
+    assert (await _lead_row(lead_id)).email is None
+
+
+async def test_an_agreed_address_is_stored_and_written_lowercase(enrich_on):
+    lead_id = await _queued_lead()
+    provider = _Answer(_agreed_on("Pat.Lane@FictionalCo.Example"))
+    assert (await enrichment_jobs.run_due(provider)).outcomes == ("written",)
+    job = await _job(lead_id)
+    assert (job.email, job.written_email, job.candidates[0]["email"]) == (
+        ("pat.lane@fictionalco.example",) * 3
+    )
+    assert (await _lead_row(lead_id)).email == "pat.lane@fictionalco.example"
+
+
+@pytest.mark.parametrize("decision", [None, "", "AGREED", "agreed "])
+async def test_every_decision_outside_the_stored_set_fails_at_once(enrich_on, decision):
+    """Near-misses of the CHECK set (case, whitespace, empty, missing) end the job on its first
+    attempt: no retry, no candidate stored, no email written."""
+    result = _agreed_on("pat.lane@fictionalco.example")
+    result.decision = decision
+    lead_id = await _queued_lead()
+    assert (await enrichment_jobs.run_due(_Answer(result))).outcomes == ("failed",)
+    job = await _job(lead_id)
+    assert (job.state, job.reason, job.error, job.attempts, job.claim_token) == (
+        "failed", "provider_error", "unknown_decision", 1, None,
+    )
+    assert (await _lead_row(lead_id)).email is None
+    assert (await enrichment_jobs.run_due(_Answer(result))).claimed == 0  # nothing to retry
+
+
+def test_a_dotenv_in_the_working_directory_never_reaches_a_test(tmp_path, monkeypatch):
+    """A developer's server/.env holds real provider keys: neither the suite's settings nor a
+    Settings() a test builds may read it (commit 95de4f1)."""
+    (tmp_path / ".env").write_text(
+        "SUMBLE_API_KEY=from-dotenv\nANTHROPIC_API_KEY=from-dotenv\nENRICHMENT_DAILY_CAP=7\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    built = Settings()
+    assert (built.sumble_api_key, built.anthropic_api_key, built.enrichment_daily_cap) == (
+        "", "", None,
+    )
+    assert (settings.sumble_api_key, settings.anthropic_api_key) == ("", "")
+
+
+async def test_a_cut_off_last_attempt_alone_still_warns_as_a_failure(
+    caplog, monkeypatch, enrich_on
+):
+    """A run that claims nothing but fails a stale last attempt is the only sign that lookup
+    ended: the warning must name it, and no 'claimed' line pretends work ran."""
+    _app_loggers_on(monkeypatch)
+    caplog.set_level(logging.INFO)
+    lead_id = await _queued_lead()
+    assert len(await _claim()) == 1
+    stale = datetime.now(UTC) - timedelta(seconds=enrichment_jobs.STALE_CLAIM_SECONDS + 1)
+    await _sql(
+        "UPDATE enrichment_job SET claim_at = :at, attempts = :n",
+        at=stale, n=settings.enrichment_max_tries,
+    )
+    assert await enrich_leads({}) == 0
+    assert [r.getMessage() for r in caplog.records if r.name == "app.worker"] == [
+        "enrichment: 1 job(s) failed, 0 timed out, 0 held by ENRICHMENT_DAILY_CAP",
+    ]
+    job = await _job(lead_id)
+    assert (job.state, job.error, job.claim_token) == ("failed", "attempt_cut_off", None)
+
+
+async def test_a_write_back_integrity_error_other_than_the_email_index_is_not_retried_inline(
+    monkeypatch, enrich_on
+):
+    """Only the lead-email unique index means 'someone took the address'; any other
+    constraint must not be read as email_in_use. It ends as a write-back error (the claim goes
+    stale and is retried), with exactly one write-back call."""
+    from sqlalchemy.exc import IntegrityError
+
+    calls = []
+
+    async def violate(*args, **kwargs):
+        calls.append(kwargs.get("collided", False))
+        raise IntegrityError("INSERT ...", {}, Exception("ck_enrichment_job_something"))
+
+    monkeypatch.setattr(enrichment_jobs, "apply_result", violate)
+    lead_id = await _queued_lead()
+    assert (await enrichment_jobs.run_due()).outcomes == ("error",)
+    assert calls == [False]
+    job = await _job(lead_id)
+    assert (job.state, job.reason) == ("running", None)
+    assert (await _lead_row(lead_id)).email is None
+
+
+@pytest.mark.parametrize(
+    "column,allowed", [("decision", "ENRICHMENT_DECISIONS"), ("state", "ENRICHMENT_STATES")]
+)
+async def test_the_python_sets_match_the_database_checks(column, allowed):
+    """The write-back guard reads app.models; the row is guarded by migration 0021's CHECK.
+    Two literal copies: a value one accepts and the other refuses holds a slot again."""
+    import re
+    import typing
+
+    from sqlalchemy import text as sql_text
+
+    from app import models
+
+    async with SessionLocal() as db:
+        defs = (
+            await db.execute(
+                sql_text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conrelid = 'enrichment_job'::regclass AND contype = 'c'"
+                )
+            )
+        ).scalars().all()
+    (check,) = [d for d in defs if re.search(rf"\(\(?{column}\)?", d)]
+    in_db = set(re.findall(r"'([^']+)'", check))
+    assert in_db == set(getattr(models, allowed))
+    if column == "decision":
+        assert set(typing.get_args(enrichment.Decision)) == in_db
+
+
+@pytest.mark.parametrize("confidence", [1.5, -0.1, math.nan])
+async def test_a_confidence_the_job_row_cannot_store_ends_the_attempt(enrich_on, confidence):
+    """DEFECT PROOF, the same class as the overlong address above. Migration 0021 checks
+    `enrichment_job.confidence` in [0, 1], but apply_result stores the best candidate's
+    confidence unchecked, and Candidate validates nothing. A candidate outside [0, 1] (or NaN)
+    makes every write-back raise: the job stays `running`, holds a concurrency slot for
+    STALE_CLAIM_SECONDS, and each reclaim spends another quota unit and provider call before it
+    ends as attempt_cut_off. The A1 providers clamp today (unit_confidence); any provider that
+    does not reaches this. Whatever the fix, the attempt must end with the job out of
+    `running`."""
+    lead_id = await _queued_lead()
+    provider = _Answer(_single("pat.lane@fictionalco.example", confidence=confidence))
+    outcome = (await enrichment_jobs.run_due(provider)).outcomes
+    job = await _job(lead_id)
+    assert job.state != "running", (outcome, job.state, job.claim_token)
+    assert outcome != ("error",)
