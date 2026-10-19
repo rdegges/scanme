@@ -69,9 +69,10 @@ from sqlalchemy import text  # noqa: E402
 
 from app import config as _config  # noqa: E402
 
-# A developer's server/.env (real provider keys included) must never reach a test: neither the
-# suite's settings nor a Settings() that a test builds reads it. Nothing has imported the
-# settings yet, so rebuilding them here is what every later import sees.
+# Importing app.config builds the settings once, reading a developer's server/.env, so an
+# invalid value in that file still fails the suite here, at import. The .env values are then
+# discarded before any test builds settings: the rebuilt settings, which every later import
+# sees, and every Settings() a test builds read no .env file (real provider keys included).
 _config.Settings.model_config["env_file"] = None
 _config.get_settings.cache_clear()
 _config.settings = _config.get_settings()
