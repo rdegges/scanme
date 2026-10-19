@@ -1,7 +1,7 @@
 # scanme — local dev shortcuts. Run from server/.
 # Quickstart:  make dev   (bring the whole stack up)  ->  make seed  ->  make ios
 .DEFAULT_GOAL := help
-.PHONY: help dev up down reset seed otp logs test test-web docs-check audit eval marketo-live validate ios ps
+.PHONY: help dev up down reset seed demo-seed demo-teammates otp logs test test-web docs-check audit eval marketo-live validate ios ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -31,6 +31,12 @@ ps: ## Show container status
 
 seed: ## Create a demo owner user + event with custom fields (idempotent)
 	docker compose run --rm --no-deps api uv run python -m app.seed
+
+demo-seed: ## Fictional teammates + demo event + a backlog of leads (dev/test only; ARGS=--fresh)
+	docker compose run --rm --no-deps api uv run python -m app.demo seed $(ARGS)
+
+demo-teammates: ## Fictional teammates capture live until Ctrl-C (ARGS="--duration 60 --interval 20")
+	docker compose run --rm --no-deps api uv run python -m app.demo teammates $(ARGS)
 
 otp: ## Print the newest sign-in code from the api log (older codes are not shown)
 	@line=$$(docker compose logs api 2>&1 | grep -a 'console-email' | tail -1); \
