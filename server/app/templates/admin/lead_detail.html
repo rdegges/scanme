@@ -122,9 +122,10 @@
     <div><dt>Captured</dt><dd>{{ captured_local }} ({{ event.timezone }}) by {{ captured_by_name }}</dd></div>
     <div><dt>Last edited</dt><dd>{{ updated_local }}{% if updated_by_name %} by {{ updated_by_name }}{% endif %}</dd></div>
     <div><dt>Record</dt><dd>{{ "Primary" if lead.dedup_state == "primary" else "Duplicate of another lead" }}</dd></div>
-    <div><dt>Extraction</dt><dd>{{ lead.extraction_state or "Not used" }}{% if lead.overall_confidence is not none %} · confidence {{ "%.0f" | format(lead.overall_confidence * 100) }}%{% endif %}</dd></div>
+    <div><dt>Badge reading</dt><dd>{{ extraction }}</dd></div>
     <div><dt>Original photo</dt><dd>{% if photo == "missing" %}No longer in storage{% elif photo %}Attached{% else %}None{% endif %}</dd></div>
-    <div><dt>Consent</dt><dd>{{ lead.consent_basis | replace("_", " ") }} · {{ lead.consent_method | replace("_", " ") }}</dd></div>
+    <div><dt>Consent</dt><dd>{{ consent_decision }}{% if consent_local %}, {{ consent_local }} ({{ event.timezone }}){% endif %}</dd></div>
+    <div><dt>Consent basis</dt><dd>{{ lead.consent_basis | replace("_", " ") }} · {{ lead.consent_method | replace("_", " ") }}</dd></div>
     {% if lead.full_name_raw or lead.company_raw or lead.job_title_raw %}<div><dt>As captured</dt><dd>{{ [lead.full_name_raw, lead.job_title_raw, lead.company_raw] | select | join(" · ") }}</dd></div>{% endif %}
   </dl>
 </section>

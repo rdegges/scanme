@@ -10,6 +10,7 @@ import re
 import uuid
 from datetime import datetime
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 
@@ -672,6 +673,71 @@ async def test_the_photo_is_named_and_shown_by_its_real_type(browser, client, mo
     assert r.status_code == 415 and "not a photo" not in r.text
     r = await browser.get(f"/admin/leads/{lead_id}/photo")
     assert r.headers["content-disposition"] == f'attachment; filename="lead-{lead_id}.jpg"'
+
+
+async def test_the_badge_reading_is_described_in_plain_words(browser, client, monkeypatch):
+    """AI-4124: the page showed "Extraction: failed" with no reason, and kept showing the raw
+    "needs_review · confidence 95%" after a person had cleared review."""
+    from app.core import storage
+    from app.models import ExtractionJob
+
+    monkeypatch.setattr(storage, "object_size", lambda key: 2048)
+    lead_id = await _with_photo(browser, client)
+
+    async def shown(**lead_values):
+        job = lead_values.pop("job", None)
+        async with SessionLocal() as db, db.begin():
+            await db.execute(
+                update(Lead).where(Lead.id == uuid.UUID(lead_id)).values(**lead_values)
+            )
+            if job is not None:
+                db.add(ExtractionJob(lead_id=uuid.UUID(lead_id), image_object_key="x/y.jpg", **job))
+        text = html.unescape((await browser.get(f"/admin/leads/{lead_id}")).text)
+        return re.search(r"<dt>Badge reading</dt><dd>(.*?)</dd>", text).group(1)
+
+    assert await shown(
+        extraction_state="needs_review", needs_review=True, overall_confidence=0.62
+    ) == "Read from the badge photo. Check the details. The AI was 62% sure."
+    assert await shown(needs_review=False) == "Read from the badge photo."
+    assert await shown(
+        extraction_state="failed",
+        needs_review=True,
+        job={"state": "failed", "error": "image_fetch_failed: EndpointConnectionError"},
+    ) == "Could not read the badge photo. The photo could not be loaded from storage."
+    assert await shown(
+        extraction_state="needs_review",
+        job={"state": "failed", "error": "extraction_provider_unavailable"},
+    ) == (
+        "No AI badge reader is set up on this server yet. The photo is kept and is read once "
+        "one is set up."
+    )
+    assert await shown(job={"state": "refused"}) == (
+        "The AI could not read this badge. Enter the details by hand."
+    )
+
+
+async def test_the_consent_decision_and_its_time_are_shown(browser, client):
+    """AI-4124: the Consent row showed only the basis and the method, never what the
+    attendee decided."""
+    o, ev = await _setup(browser, client)
+    lead = await _ingest(client, o, ev, email="ada@example.com")
+    page = html.unescape((await browser.get(f"/admin/leads/{lead['id']}")).text)
+    assert "<dt>Consent</dt><dd>Not asked</dd>" in page
+    async with SessionLocal() as db, db.begin():
+        await db.execute(
+            update(Lead)
+            .where(Lead.id == uuid.UUID(lead["id"]))
+            .values(
+                consent_decision="declined",
+                consent_method="attendee_screen",
+                consent_timestamp=datetime.fromisoformat("2026-05-04T17:30:00+00:00"),
+            )
+        )
+    page = html.unescape((await browser.get(f"/admin/leads/{lead['id']}")).text)
+    timezone = re.search(r"<dt>Captured</dt><dd>[^(]*\(([^)]+)\)", page).group(1)
+    local = datetime.fromisoformat("2026-05-04T17:30:00+00:00").astimezone(ZoneInfo(timezone))
+    assert f"<dt>Consent</dt><dd>Declined, {local:%Y-%m-%d %H:%M} ({timezone})</dd>" in page
+    assert "<dt>Consent basis</dt>" in page
 
 
 async def test_export_page_counts_and_files_match_the_api(browser, client):

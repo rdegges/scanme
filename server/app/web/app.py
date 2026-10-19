@@ -24,6 +24,7 @@ from app.config import settings
 from app.core import (
     auth,
     company,
+    consent,
     idempotency,
     lead_views,
     marketo,
@@ -45,7 +46,7 @@ from app.core.qualifiers import answered
 from app.core.request_id import get_request_id
 from app.database import SessionLocal, get_db
 from app.deps import CurrentUser
-from app.models import Event, EventCustomField, Lead, PhotoCleanup, User
+from app.models import Event, EventCustomField, ExtractionJob, Lead, PhotoCleanup, User
 from app.schemas import EmailStartRequest
 from app.web.views import ASSET_ROOT, clear_cookie, error_page, page, set_cookie
 
@@ -1451,6 +1452,58 @@ def _answer_from_form(field: EventCustomField, data: dict):
     return raw
 
 
+# Why the last badge read failed, in plain words, by the worker's error code prefix.
+_EXTRACTION_PROBLEMS = (
+    (
+        "extraction_provider_unavailable",
+        "No AI badge reader is set up on this server yet. The photo is kept and is read once "
+        "one is set up.",
+    ),
+    ("photo_detached", "The photo was removed before it could be read."),
+    ("provider_init_failed", "The AI badge reader is not set up correctly on this server."),
+    ("image_fetch_failed", "The photo could not be loaded from storage."),
+    ("writeback_failed", "The result could not be saved."),
+    ("attempt_cut_off", "Reading the photo took too long and was stopped."),
+)
+_EXTRACTION_FALLBACK = "The AI badge reader did not answer."
+_CONSENT_DECISIONS = {
+    "granted": "Granted",
+    "declined": "Declined",
+    "pending": "Waiting for the attendee",
+    "not_asked": "Not asked",
+}
+
+
+def _extraction_summary(lead: Lead, job: ExtractionJob | None) -> str:
+    """The badge read in plain words: what happened, why it failed, and the AI's confidence
+    only while someone still has to check the details."""
+    state = lead.extraction_state
+    if state is None:
+        return "Not used"
+    if state == "pending":
+        return "Reading the badge photo now."
+    reason = None
+    if job is not None and job.state == "refused":
+        reason = "The AI could not read this badge. Enter the details by hand."
+    elif job is not None and job.error:
+        reason = next(
+            (text for code, text in _EXTRACTION_PROBLEMS if job.error.startswith(code)),
+            _EXTRACTION_FALLBACK,
+        )
+    if state == "failed":
+        return f"Could not read the badge photo. {reason or _EXTRACTION_FALLBACK}"
+    if reason:
+        return reason
+    if not lead.needs_review:
+        return "Read from the badge photo."
+    confidence = (
+        f" The AI was {lead.overall_confidence * 100:.0f}% sure."
+        if lead.overall_confidence is not None
+        else ""
+    )
+    return f"Read from the badge photo. Check the details.{confidence}"
+
+
 def _chosen_options(value) -> list[str]:
     """A multiple-choice answer as its trimmed options. The phone stores a comma-joined string
     (options cannot contain commas); the API also accepts a list."""
@@ -1493,6 +1546,15 @@ async def _lead_page(
     ]
     names = await lead_views.user_names(db, [lead.captured_by, lead.updated_by])
     photo = await _photo_state(lead)
+    job = (
+        await db.execute(
+            select(ExtractionJob)
+            .where(ExtractionJob.lead_id == lead.id)
+            .order_by(ExtractionJob.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    _, decision = consent.effective(lead.consent_method, lead.consent_decision)
     pipeline = (await marketo_sync.lead_pipelines(db, [lead.id])).get(lead.id)
     current_values = {name: getattr(lead, name) or "" for name in _LEAD_FIELDS}
     current_values["hot_flag"] = lead.hot_flag
@@ -1537,6 +1599,9 @@ async def _lead_page(
         error=error,
         saved=saved,
         photo=photo,
+        extraction=_extraction_summary(lead, job),
+        consent_decision=_CONSENT_DECISIONS.get(decision, decision.replace("_", " ")),
+        consent_local=_local(lead.consent_timestamp, event.timezone),
         dirty=error is not None or conflict is not None,
         as_text=corrections.as_text,
         csrf_token=sessions.csrf_token(session_secret(request)),
