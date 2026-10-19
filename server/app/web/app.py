@@ -1697,6 +1697,8 @@ def _lookup_card(view: LeadEnrichmentOut | None) -> dict | None:
     elif view.state in ("done", "no_change"):
         if view.written and view.email:
             label, tone, candidate = "Found and saved", "ok", True
+            if view.reason == "providers_agree":
+                reason = None  # the card's footnote already says the sources agreed
         elif view.email:
             label, tone, candidate = "Needs your review", "review", True
             if view.reason == "providers_agree":
