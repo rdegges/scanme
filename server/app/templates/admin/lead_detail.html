@@ -4,13 +4,13 @@
 {% block content %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › <a href="/admin/events/{{ event.id }}/leads">Leads</a> › Lead</nav>
 <div class="page-head">
-  <h1>{{ (values.first_name ~ " " ~ values.last_name).strip() or lead.full_name_raw or lead.email or "Lead" }}</h1>
+  <h1>{{ (values.first_name ~ " " ~ values.last_name).strip() or lead.full_name_raw or "Unnamed lead" }}</h1>
   <span class="page-actions">
-    {% if lead.image_object_key %}<a class="secondary button-link" href="/admin/leads/{{ lead.id }}/photo">Download original photo</a>{% endif %}
+    {% if photo == "stored" %}<a class="secondary button-link" href="/admin/leads/{{ lead.id }}/photo">Download original photo</a>{% endif %}
   </span>
 </div>
 {% if saved %}
-<p class="status" role="status">Saved.{% if lead.needs_review and missing_required_fields %}
+<p class="status" role="status">Lead saved.{% if lead.needs_review and missing_required_fields %}
   Still needs review. Answer the required questions:
   {% for f in missing_required_fields %}<a href="#cf_{{ f.id }}">{{ f.label }}</a>{% if not loop.last %}, {% endif %}{% endfor %}.
 {% endif %}</p>
@@ -64,7 +64,7 @@
     {% if f.field_type == "multi_select" %}
     <fieldset id="cf_{{ f.id }}" class="checkbox-group" aria-describedby="cf-help-{{ f.id }}">
       <legend>{{ f.label }}{% if f.required %} <span class="required-mark" aria-label="required">*</span>{% endif %}</legend>
-      {% for opt in (f.options or []) %}<label><input type="checkbox" name="cf_{{ f.id }}" value="{{ opt }}" {% if current and opt in current %}checked{% endif %}> {{ opt }}</label>{% endfor %}
+      {% for opt in (f.options or []) %}<label><input type="checkbox" name="cf_{{ f.id }}" value="{{ opt }}" {% if opt in (current or []) %}checked{% endif %}> {{ opt }}</label>{% endfor %}
     </fieldset>
     {% else %}
     <label for="cf_{{ f.id }}">{{ f.label }}{% if f.required %} <span class="required-mark" aria-label="required">*</span>{% endif %}</label>
@@ -107,6 +107,15 @@
 </div>
 
 <aside>
+{% if photo %}
+<section class="card" aria-labelledby="photo-title">
+  <h2 id="photo-title" class="card-title">Badge photo</h2>
+  {% if photo == "stored" and photo_inline %}<img class="badge-photo" src="/admin/leads/{{ lead.id }}/photo?inline=1" alt="Badge photo captured for this lead">
+  {% elif photo == "stored" %}<p class="field-help">The browser cannot show this type of photo. Download the original photo to see it.</p>
+  {% elif photo == "missing" %}<p class="field-help">Photo no longer in storage. It may have been removed by a photo cleanup.</p>
+  {% else %}<p class="field-help">Photo storage did not respond. Reload the page to try again.</p>{% endif %}
+</section>
+{% endif %}
 <section class="card" aria-labelledby="capture-title">
   <h2 id="capture-title" class="card-title">Capture</h2>
   <dl class="meta-grid">
@@ -114,9 +123,10 @@
     <div><dt>Captured</dt><dd>{{ captured_local }} ({{ event.timezone }}) by {{ captured_by_name }}</dd></div>
     <div><dt>Last edited</dt><dd>{{ updated_local }}{% if updated_by_name %} by {{ updated_by_name }}{% endif %}</dd></div>
     <div><dt>Record</dt><dd>{{ "Primary" if lead.dedup_state == "primary" else "Duplicate of another lead" }}</dd></div>
-    <div><dt>Extraction</dt><dd>{{ lead.extraction_state or "Not used" }}{% if lead.overall_confidence is not none %} · confidence {{ "%.0f" | format(lead.overall_confidence * 100) }}%{% endif %}</dd></div>
-    <div><dt>Original photo</dt><dd>{% if lead.image_object_key %}Attached{% else %}None{% endif %}</dd></div>
-    <div><dt>Consent</dt><dd>{{ lead.consent_basis | replace("_", " ") }} · {{ lead.consent_method | replace("_", " ") }}</dd></div>
+    <div><dt>Badge reading</dt><dd>{{ extraction }}</dd></div>
+    <div><dt>Original photo</dt><dd>{% if photo == "missing" %}No longer in storage{% elif photo %}Attached{% else %}None{% endif %}</dd></div>
+    <div><dt>Consent</dt><dd>{{ consent_decision }}{% if consent_local %}, {{ consent_local }} ({{ event.timezone }}){% endif %}</dd></div>
+    <div><dt>Consent basis</dt><dd>{{ lead.consent_basis | replace("_", " ") }} · {{ lead.consent_method | replace("_", " ") }}</dd></div>
     {% if lead.full_name_raw or lead.company_raw or lead.job_title_raw %}<div><dt>As captured</dt><dd>{{ [lead.full_name_raw, lead.job_title_raw, lead.company_raw] | select | join(" · ") }}</dd></div>{% endif %}
   </dl>
 </section>

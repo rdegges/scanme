@@ -23,19 +23,6 @@
 </section>
 {% endif %}
 
-<section class="card" aria-labelledby="check-title">
-  <h2 id="check-title" class="card-title">Check</h2>
-  {% if check_current %}<p>Check passed at {{ checked_local }} ({{ event.timezone }}) for this connection, program, and status.</p>
-  {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }} ({{ event.timezone }}), does not match the current Marketo connection. Run Check again before the push can continue.</p>
-  {% else %}<p>Not checked yet.</p>{% endif %}
-  <p class="field-help">Check asks Marketo for the program and its member status with this deployment’s credentials. A pass means they worked at that time. It does not prove that every field mapping works: Marketo refuses an unknown field per lead, with code 1006.</p>
-  <form action="/admin/events/{{ event.id }}/marketo/check" method="post" class="actions">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
-    <button class="secondary" type="submit"{% if provider == "disabled" %} disabled{% endif %}>Run Check</button>
-  </form>
-</section>
-
 <form class="card" action="/admin/events/{{ event.id }}/marketo" method="post" data-warn-unsaved="{{ 'dirty' if dirty else '' }}" aria-labelledby="settings-title">
   <h2 id="settings-title" class="card-title">Settings</h2>
   <p>Push: <strong>{% if live %}On{% if event.marketo_dry_run %}, as a dry run{% endif %}{% elif event.marketo_enabled %}On, waiting for a Check under the current connection{% else %}Off{% endif %}</strong></p>
@@ -68,6 +55,21 @@
   </div>
 </form>
 
+<section class="card" id="check" aria-labelledby="check-title">
+  <h2 id="check-title" class="card-title">Check</h2>
+  {% if check_notice %}<p class="status" role="status">{{ check_notice }}</p>{% endif %}
+  {% if check_error %}<p class="error" role="alert">{{ check_error }}</p>{% endif %}
+  {% if check_current %}<p>Check passed at {{ checked_local }} ({{ event.timezone }}) for this connection, program, and status.</p>
+  {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }} ({{ event.timezone }}), does not match the current Marketo connection. Run Check again before the push can continue.</p>
+  {% else %}<p>Not checked yet.</p>{% endif %}
+  <p class="field-help">Save the program id and the member status above first. Check asks Marketo for that program and its member status with this deployment’s credentials. A pass means they worked at that time. It does not prove that every field mapping works: Marketo refuses an unknown field per lead, with code 1006.</p>
+  <form action="/admin/events/{{ event.id }}/marketo/check" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
+    <button class="secondary" type="submit"{% if provider == "disabled" %} disabled{% endif %}>Run Check</button>
+  </form>
+</section>
+
 <section class="card" aria-labelledby="counts-title">
   <h2 id="counts-title" class="card-title">Leads in Marketo sync</h2>
   {% if counts.total %}
@@ -80,12 +82,13 @@
     {% for key, label in hold_labels.items() %}{% if counts.holds.get(key) %}<div><dt>{{ label }}</dt><dd>{{ counts.holds[key] }}</dd></div>{% endif %}{% endfor %}
   </dl>
   {% endif %}
-  {% else %}<p class="field-help">No lead is in Marketo sync yet. When the push is on, the worker adds the event’s leads within a minute.</p>{% endif %}
+  {% else %}<p class="field-help">No lead is in Marketo sync yet. When the push is on, the sync worker adds this event’s leads shortly. Reload this page to see them.</p>{% endif %}
   <p class="field-help">Queued leads wait for the sync worker. Synced means Marketo accepted the lead and reports the person at or past the program status, under the current connection and settings. It does not mean the person is mailable now, that a smart list picked them up, or that later edits were sent. A dry run sends nothing.</p>
 </section>
 
-<section class="card" aria-labelledby="rows-title">
+<section class="card" id="leads" aria-labelledby="rows-title">
   <h2 id="rows-title" class="card-title">Leads</h2>
+  {% if retry_notice %}<p class="status" role="status">{{ retry_notice }}</p>{% endif %}
   <div class="actions">
     <form action="/admin/events/{{ event.id }}/marketo" method="get" class="inline-form">
       <label for="state" class="visually-hidden">State</label>

@@ -37,7 +37,7 @@ async def test_company_page_round_trip_and_activity(browser, client):
     r = await _save(browser, page, 0)
     assert r.status_code == 303 and r.headers["location"] == "/admin/company?saved=1"
     page = await browser.get("/admin/company?saved=1")
-    assert "Saved. Revision 1." in page.text
+    assert "Company details saved." in page.text
     assert 'value="Acme Events"' in page.text and 'value="Europe/Berlin"' in page.text
     assert 'name="expected_revision" value="1"' in page.text
     # Every reader now agrees, including the native API and the sign-in page.
@@ -95,9 +95,9 @@ async def test_invalid_entries_are_shown_not_saved(browser, client):
     page = await browser.get("/admin/company")
     r = await _save(browser, page, 0, privacy_policy_url="http://plain.example.com")
     assert r.status_code == 422
-    assert "https URL" in r.text and 'value="http://plain.example.com"' in r.text
+    assert "starts with https://" in r.text and 'value="http://plain.example.com"' in r.text
     r = await _save(browser, page, 0, display_name="   ")
-    assert r.status_code == 422 and "1-200 characters" in r.text
+    assert r.status_code == 422 and "1 to 200 characters" in r.text
     r = await _save(browser, page, 0, default_timezone="Mars/Olympus")
     assert r.status_code == 422 and "time zone" in r.text
     r = await _save(browser, page, "not-a-number")
@@ -165,14 +165,34 @@ async def test_a_stale_and_invalid_form_still_meets_the_conflict_when_corrected(
     assert body["revision"] == 1
 
 
+async def test_a_refused_field_is_named_in_plain_words(browser):
+    """AI-4124: the form showed core's API wording, such as "privacy_policy_url must be an
+    https URL of at most 2048 characters"."""
+    await web_login(browser, "owner@example.com")
+    page = await browser.get("/admin/company")
+    for over, message in (
+        (
+            {"privacy_policy_url": "http://example.com"},
+            "Enter a privacy policy URL that starts with https://, or leave it empty.",
+        ),
+        ({"support_email": "nobody"}, "Enter a valid support email address, or leave it empty."),
+        ({"default_timezone": "Mars/Olympus"}, "Choose a default time zone from the list"),
+        ({"display_name": "Acme\u200b"}, "Remove the hidden or control characters from Company"),
+    ):
+        r = await _save(browser, page, 0, **over)
+        assert r.status_code == 422, over
+        assert message in r.text, (over, message)
+        assert "_" not in r.text.split('role="alert">', 1)[1].split("</p>", 1)[0], over
+
+
 async def test_saved_flash_names_its_revision_and_ignores_forged_links(browser, client):
     await web_login(browser, "owner@example.com")
-    assert "Saved." not in (await browser.get("/admin/company?saved=1")).text
+    assert "Company details saved." not in (await browser.get("/admin/company?saved=1")).text
     page = await browser.get("/admin/company")
     r = await _save(browser, page, 0)
     assert r.headers["location"] == "/admin/company?saved=1"
-    assert "Saved. Revision 1." in (await browser.get("/admin/company?saved=1")).text
-    assert "Saved." not in (await browser.get("/admin/company?saved=7")).text
+    assert "Company details saved." in (await browser.get("/admin/company?saved=1")).text
+    assert "Company details saved." not in (await browser.get("/admin/company?saved=7")).text
 
 
 async def test_unsaved_changes_script_is_served_and_cacheable(browser):

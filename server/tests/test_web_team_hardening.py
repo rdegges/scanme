@@ -420,7 +420,7 @@ async def test_the_policy_card_names_every_configured_sign_in_method(browser, mo
     page = await browser.get("/admin/team")
     assert "single sign-on and email code" in page.text
     assert "example.com, partner.example can sign in" in page.text
-    assert "not send an invitation" in page.text
+    assert "scanme does not email them" in page.text
 
     # The template also has a "No sign-in method is configured" branch, but it is unreachable:
     # a deployment with neither method fails the portal's own configuration gate first, so the

@@ -83,7 +83,7 @@
   <tbody>
   {% for r in rows %}
     <tr>
-      <td data-label="Lead"><a class="person-name" href="/admin/leads/{{ r.lead.id }}">{{ r.name or "(no name)" }}</a>{% if r.lead.job_title %}<span class="person-email">{{ r.lead.job_title }}</span>{% endif %}</td>
+      <td data-label="Lead"><a class="person-name" href="/admin/leads/{{ r.lead.id }}">{{ r.name }}</a>{% if r.lead.job_title %}<span class="person-email">{{ r.lead.job_title }}</span>{% endif %}</td>
       <td data-label="Company">{{ r.lead.company or "—" }}</td>
       <td data-label="Email">{{ r.lead.email or "—" }}</td>
       <td data-label="Captured" class="nowrap">{{ r.captured_local }}<span class="person-email">{{ r.captured_by }} · {{ {"manual": "typed", "qr": "badge code", "photo": "photo"}[r.lead.source_type] }}</span></td>

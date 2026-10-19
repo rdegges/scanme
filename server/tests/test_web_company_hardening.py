@@ -132,7 +132,7 @@ async def test_oversized_body_is_refused_before_anything_is_saved(browser):
     assert await stored() is None and await activity_count() == 0
     # Just under the ceiling is still refused, by validation, with the entry shown back.
     response = await post(browser, form(page, 0, display_name="B" * 4_000))
-    assert response.status_code == 422 and "1-200 characters" in response.text
+    assert response.status_code == 422 and "1 to 200 characters" in response.text
     assert await stored() is None
 
 

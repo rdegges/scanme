@@ -5,7 +5,7 @@ import hmac
 import logging
 import math
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 from urllib.parse import parse_qsl, urlencode
 from zoneinfo import ZoneInfo, available_timezones
 
@@ -24,6 +24,7 @@ from app.config import settings
 from app.core import (
     auth,
     company,
+    consent,
     idempotency,
     lead_views,
     marketo,
@@ -45,7 +46,7 @@ from app.core.qualifiers import answered
 from app.core.request_id import get_request_id
 from app.database import SessionLocal, get_db
 from app.deps import CurrentUser
-from app.models import Event, EventCustomField, Lead, PhotoCleanup, User
+from app.models import Event, EventCustomField, ExtractionJob, Lead, PhotoCleanup, User
 from app.schemas import EmailStartRequest
 from app.web.views import ASSET_ROOT, clear_cookie, error_page, page, set_cookie
 
@@ -64,25 +65,41 @@ async def sanitize_unexpected_errors(request: Request, call_next):
         return error_page(request, 500)
 
 
+async def _navigating_user(request: Request) -> User | None:
+    """Who an error page may show the portal navigation to. Any doubt, including a database
+    that is down, shows the signed-out page instead."""
+    try:
+        async with SessionLocal() as db:
+            return await sessions.signed_in_manager(db, session_secret(request))
+    except Exception:  # noqa: BLE001 — chrome only; never turn an error page into a 500
+        return None
+
+
 @web.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException):
-    # Do not reflect request values or provider exception messages.
+    # Do not reflect request values or provider exception messages. A signed-in manager keeps
+    # the navigation; a session or sign-in failure (401, 400) is by definition signed out.
+    user = None if exc.status_code in (400, 401) else await _navigating_user(request)
     if exc.detail == "csrf_failed":
         return error_page(
-            request, 403, "This request could not be verified. Reopen the form and try again."
+            request,
+            403,
+            "This request could not be verified. Reopen the form and try again.",
+            user=user,
         )
     if exc.detail == "email_taken":
         return error_page(
             request,
             409,
             "Another lead in this event already uses that email. Go back and change it.",
+            user=user,
         )
-    return error_page(request, exc.status_code)
+    return error_page(request, exc.status_code, user=user)
 
 
 @web.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
-    return error_page(request, 422)
+    return error_page(request, 422, user=await _navigating_user(request))
 
 
 class Refused(Exception):
@@ -271,6 +288,8 @@ def code_page(request: Request, secret: str, *, status_code=200, error=None, not
         csrf_token=sessions.csrf_token(secret),
         # The carried payload's read TTL is TRANSACTION_TTL, so the page cannot outlive it.
         code_ttl=_wait_phrase(min(settings.otp_ttl_seconds, sessions.TRANSACTION_TTL)),
+        # Local development prints codes to the api log (`make otp`); no email is sent.
+        code_in_log=settings.email_provider == "console" and settings.environment == "development",
         error=error,
         notice=notice,
     )
@@ -471,6 +490,31 @@ def _company_page(
     )
 
 
+_COMPANY_LABELS = {
+    "display_name": "Company name",
+    "privacy_policy_url": "Privacy policy URL",
+    "support_email": "Support email",
+    "default_timezone": "Default time zone",
+}
+# Core's refusals name the field by its key ("privacy_policy_url must be ..."), which suits the
+# API; the form says the same thing in its own field labels.
+_COMPANY_ERRORS = {
+    "display_name": "Enter a company name of 1 to 200 characters.",
+    "privacy_policy_url": (
+        "Enter a privacy policy URL that starts with https://, or leave it empty."
+    ),
+    "support_email": "Enter a valid support email address, or leave it empty.",
+    "default_timezone": "Choose a default time zone from the list, for example Europe/London.",
+}
+
+
+def _company_error(message: str) -> str:
+    field = message.split(" ", 1)[0]
+    if field in _COMPANY_LABELS and message.endswith("unsupported control characters"):
+        return f"Remove the hidden or control characters from {_COMPANY_LABELS[field]}."
+    return _COMPANY_ERRORS.get(field, "Check the form and try again.")
+
+
 def _company_values(current: company.Company) -> dict:
     return {field: getattr(current, field) for field in company.EDITABLE}
 
@@ -535,7 +579,7 @@ async def company_save(
             expected_revision=expected,
             marketo_connection=await marketo_sync.connection_summary(db),
             status_code=422,
-            error=str(exc),
+            error=_company_error(str(exc)),
         )
     except company.CompanyChanged:
         # Saving again from the conflict page deliberately replaces the colleague's values.
@@ -664,6 +708,33 @@ def _event_form(
     )
 
 
+def _event_dates(event: Event) -> str:
+    """Calendar days as people write them: "May 3, 2027", "May 3–5, 2027"."""
+    start, end = event.starts_at, event.ends_at
+    if end is None or end == start:
+        return f"{start:%b} {start.day}, {start.year}"
+    if (start.year, start.month) == (end.year, end.month):
+        return f"{start:%b} {start.day}–{end.day}, {start.year}"
+    if start.year == end.year:
+        return f"{start:%b} {start.day} – {end:%b} {end.day}, {start.year}"
+    return f"{start:%b} {start.day}, {start.year} – {end:%b} {end.day}, {end.year}"
+
+
+def _zone_name(timezone: str, on: date) -> str:
+    """An IANA zone as people say it, for example "Los Angeles time (PDT)" on that day."""
+    abbreviation = datetime.combine(on, time(12), ZoneInfo(timezone)).strftime("%Z")
+    city = timezone.rsplit("/", 1)[-1].replace("_", " ")
+    return abbreviation if city == abbreviation else f"{city} time ({abbreviation})"
+
+
+def _human_time(value: datetime, timezone: str) -> str:
+    """A moment in the event's zone: "May 4, 2027, 10:05 AM Los Angeles time (PDT)"."""
+    local = value.astimezone(ZoneInfo(timezone))
+    clock = local.strftime("%I:%M %p").lstrip("0")
+    zone = _zone_name(timezone, local.date())
+    return f"{local:%b} {local.day}, {local.year}, {clock} {zone}"
+
+
 def _event_values(event: Event) -> dict:
     return {
         "name": event.name,
@@ -692,7 +763,11 @@ async def events_page(request: Request, db: AsyncSession = Depends(get_db, scope
         active=[e for e in rows if e.status == "active"],
         archived=[e for e in rows if e.status == "archived"],
         reviews=reviews,
-        saved=request.query_params.get("saved") == "1",
+        event_dates=_event_dates,
+        zone_name=_zone_name,
+        saved={"archived": "Event archived.", "restored": "Event restored."}.get(
+            request.query_params.get("saved", "")
+        ),
     )
 
 
@@ -775,6 +850,9 @@ async def event_overview(
         "event_overview.html",
         user=user,
         event=event,
+        dates=_event_dates(event),
+        zone=_zone_name(event.timezone, event.starts_at),
+        counted=_human_time(summary.computed_at, event.timezone),
         summary=summary,
         review_count=await configuration.review_count(db, event.id),
         fields=fields,
@@ -867,7 +945,8 @@ async def event_settings_save(
             error=str(exc),
         )
     if action in ("archive", "restore"):
-        return RedirectResponse("/admin/events?saved=1", status_code=303)
+        done = "archived" if action == "archive" else "restored"
+        return RedirectResponse(f"/admin/events?saved={done}", status_code=303)
     return RedirectResponse(
         f"/admin/events/{event.id}/settings?saved={updated.configuration_revision}", status_code=303
     )
@@ -1364,9 +1443,7 @@ async def event_leads(
         rows=[
             {
                 "lead": lead,
-                "name": " ".join(p for p in (lead.first_name, lead.last_name) if p)
-                or lead.full_name_raw
-                or "",
+                "name": _lead_name(lead),
                 "captured_by": names.get(lead.captured_by, "Unknown"),
                 "captured_local": _local(lead.captured_at, event.timezone),
             }
@@ -1451,6 +1528,67 @@ def _answer_from_form(field: EventCustomField, data: dict):
     return raw
 
 
+# Why the last badge read failed, in plain words, by the worker's error code prefix.
+_EXTRACTION_PROBLEMS = (
+    (
+        "extraction_provider_unavailable",
+        "No AI badge reader is set up on this server yet. The photo is kept and is read once "
+        "one is set up.",
+    ),
+    ("photo_detached", "The photo was removed before it could be read."),
+    ("provider_init_failed", "The AI badge reader is not set up correctly on this server."),
+    ("image_fetch_failed", "The photo could not be loaded from storage."),
+    ("writeback_failed", "The result could not be saved."),
+    ("attempt_cut_off", "Reading the photo took too long and was stopped."),
+)
+_EXTRACTION_FALLBACK = "The AI badge reader did not answer."
+_CONSENT_DECISIONS = {
+    "granted": "Granted",
+    "declined": "Declined",
+    "pending": "Waiting for the attendee",
+    "not_asked": "Not asked",
+}
+
+
+def _extraction_summary(lead: Lead, job: ExtractionJob | None) -> str:
+    """The badge read in plain words: what happened, why it failed, and the AI's confidence
+    only while someone still has to check the details."""
+    state = lead.extraction_state
+    if state is None:
+        return "Not used"
+    if state == "pending":
+        return "Reading the badge photo now."
+    reason = None
+    if job is not None and job.state == "refused":
+        reason = "The AI could not read this badge. Enter the details by hand."
+    elif job is not None and job.error:
+        reason = next(
+            (text for code, text in _EXTRACTION_PROBLEMS if job.error.startswith(code)),
+            _EXTRACTION_FALLBACK,
+        )
+    if state == "failed":
+        return f"Could not read the badge photo. {reason or _EXTRACTION_FALLBACK}"
+    if reason:
+        return reason
+    if not lead.needs_review:
+        return "Read from the badge photo."
+    confidence = (
+        f" The AI was {lead.overall_confidence * 100:.0f}% sure."
+        if lead.overall_confidence is not None
+        else ""
+    )
+    return f"Read from the badge photo. Check the details.{confidence}"
+
+
+def _chosen_options(value) -> list[str]:
+    """A multiple-choice answer as its trimmed options. The phone stores a comma-joined string
+    (options cannot contain commas); the API also accepts a list."""
+    items = value.split(",") if isinstance(value, str) else value
+    if not isinstance(items, list):
+        return []
+    return [text for text in (str(item).strip() for item in items) if text]
+
+
 async def _lead_page(
     request: Request,
     db: AsyncSession,
@@ -1483,12 +1621,26 @@ async def _lead_page(
         if f.deleted_at is not None and f.id in stored
     ]
     names = await lead_views.user_names(db, [lead.captured_by, lead.updated_by])
+    photo = await _photo_state(lead)
+    job = (
+        await db.execute(
+            select(ExtractionJob)
+            .where(ExtractionJob.lead_id == lead.id)
+            .order_by(ExtractionJob.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    _, decision = consent.effective(lead.consent_method, lead.consent_decision)
     pipeline = (await marketo_sync.lead_pipelines(db, [lead.id])).get(lead.id)
     current_values = {name: getattr(lead, name) or "" for name in _LEAD_FIELDS}
     current_values["hot_flag"] = lead.hot_flag
     current_values["needs_review"] = lead.needs_review
     shown = values if values is not None else current_values
-    shown_answers = answers if answers is not None else stored
+    shown_answers = dict(answers if answers is not None else stored)
+    for f in active:
+        if f.field_type == "multi_select" and f.id in shown_answers:
+            # Exact membership: a substring test on "GenAI" would also tick "AI".
+            shown_answers[f.id] = _chosen_options(shown_answers[f.id])
     differs = set()
     if conflict is not None:
         for name in _LEAD_FIELDS:
@@ -1522,6 +1674,14 @@ async def _lead_page(
         differs=differs,
         error=error,
         saved=saved,
+        photo=photo,
+        # Browsers cannot show every image type a phone may upload (HEIC, for one): only offer
+        # the inline view for the types the photo route serves inline, by the minted key.
+        photo_inline=lead.image_object_key is not None
+        and lead.image_object_key.rpartition(".")[2].lower() in ("jpg", "jpeg", "png", "webp"),
+        extraction=_extraction_summary(lead, job),
+        consent_decision=_CONSENT_DECISIONS.get(decision, decision.replace("_", " ")),
+        consent_local=_local(lead.consent_timestamp, event.timezone),
         dirty=error is not None or conflict is not None,
         as_text=corrections.as_text,
         csrf_token=sessions.csrf_token(session_secret(request)),
@@ -1579,6 +1739,20 @@ async def lead_save(
     actor = CurrentUser(id=user.id, role=user.role)
     answers_shown: dict = {}
     try:
+        # Read every answer before any check can refuse the form: each refusal page must show
+        # them all again, or its next save would erase the stored answers.
+        custom_values = []
+        first_problem: corrections.LeadInvalid | None = None
+        for f in fields:
+            try:
+                answer = _answer_from_form(f, data)
+            except corrections.LeadInvalid as exc:
+                first_problem = first_problem or exc
+                answers_shown[f.id] = data.get(f"cf_{f.id}")
+                continue
+            answers_shown[f.id] = answer
+            if answer is not None:
+                custom_values.append({"field_id": f.id, "key": f.key, "value": answer})
         try:
             expected = datetime.fromisoformat(data.get("expected_updated_at", ""))
         except ValueError as exc:
@@ -1601,19 +1775,6 @@ async def lead_save(
         for flag in ("hot_flag", "needs_review"):
             if values[flag] != getattr(lead, flag):
                 changes[flag] = values[flag]
-        custom_values = []
-        first_problem: corrections.LeadInvalid | None = None
-        for f in fields:
-            try:
-                answer = _answer_from_form(f, data)
-            except corrections.LeadInvalid as exc:
-                # Keep parsing: every typed entry must come back on the refusal page.
-                first_problem = first_problem or exc
-                answers_shown[f.id] = data.get(f"cf_{f.id}")
-                continue
-            answers_shown[f.id] = answer
-            if answer is not None:
-                custom_values.append({"field_id": f.id, "key": f.key, "value": answer})
         if first_problem is not None:
             raise first_problem
         updated = await corrections.correct(
@@ -1682,10 +1843,7 @@ async def lead_delete(
             user=user,
             event=event,
             lead=lead,
-            lead_name=" ".join(p for p in (lead.first_name, lead.last_name) if p)
-            or lead.full_name_raw
-            or lead.email
-            or "this lead",
+            lead_name=_lead_name(lead),
             csrf_token=sessions.csrf_token(secret),
         )
     try:
@@ -1697,12 +1855,45 @@ async def lead_delete(
     return RedirectResponse(f"/admin/events/{event.id}/leads?deleted=1", status_code=303)
 
 
+# Inline display only for types every browser renders; anything else is still downloadable.
+_PHOTO_INLINE = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+
+
+def _photo_extension(data: bytes) -> str | None:
+    """The photo's file extension, read from its bytes: the phone's declared content type is
+    not verified, and inline display must only ever serve a real image."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heim"):
+        return "heic"
+    return None
+
+
+async def _photo_state(lead: Lead) -> str | None:
+    """Whether the lead's original is still in storage: "stored", "missing", or "unavailable"
+    (storage did not answer in time). One HEAD, bounded so a slow store cannot hold the page."""
+    if not lead.image_object_key:
+        return None
+    try:
+        size = await asyncio.wait_for(
+            asyncio.to_thread(storage.object_size, lead.image_object_key), timeout=5
+        )
+    except Exception:  # noqa: BLE001 — never expose credentials or storage details
+        return "unavailable"
+    return "missing" if size is None else "stored"
+
+
 @web.get("/leads/{lead_id}/photo")
 async def lead_photo(
     lead_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
 ):
-    """Download the original photo through the same bounded reader the API uses. Distinct
-    messages for a missing original, an oversized object, and a storage failure (spec LEAD-1)."""
+    """Download the original photo through the same bounded reader the API uses, or with
+    `?inline=1` show it on the lead page. Distinct messages for a missing original, an
+    oversized object, and a storage failure (spec LEAD-1)."""
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
     await _manager(request, db)
@@ -1722,14 +1913,26 @@ async def lead_photo(
         return error_page(request, 503, "Photo storage did not respond. Try again in a moment.")
     except Exception:  # noqa: BLE001 — never expose credentials or storage details
         return error_page(request, 503, "Photo storage did not respond. Try again in a moment.")
+    sniffed = _photo_extension(data)
+    # An unrecognised format keeps the extension its upload key was minted with (alphanumeric).
+    _, dot, minted = lead.image_object_key.rsplit("/", 1)[-1].rpartition(".")
+    if not (dot and minted.isascii() and minted.isalnum()):
+        minted = ""
+    ext = sniffed or minted.lower() or None
+    filename = f"lead-{lead.id}.{ext}" if ext else f"lead-{lead.id}"
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if request.query_params.get("inline") == "1":
+        if sniffed not in _PHOTO_INLINE:
+            return error_page(request, 415, "This photo cannot be shown here. Download it instead.")
+        return Response(
+            data,
+            media_type=_PHOTO_INLINE[sniffed],
+            headers={**headers, "Content-Disposition": f'inline; filename="{filename}"'},
+        )
     return Response(
         data,
         media_type="application/octet-stream",
-        headers={
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": f'attachment; filename="lead-{lead.id}"',
-        },
+        headers={**headers, "Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
@@ -1996,6 +2199,18 @@ _HOLD_HELP = {
     ),
 }
 _PHASES = {None: "Not sent", "upserted": "Upserted", "complete": "Complete"}
+# Marketo's standard REST names, as the preview shows them; custom ones come from settings.
+_MARKETO_FIELD_LABELS = {
+    "firstName": "First name",
+    "lastName": "Last name",
+    "email": "Email",
+    "title": "Job title",
+    "company": "Company",
+    "phone": "Phone",
+    "mobilePhone": "Mobile phone",
+    "country": "Country",
+    "state": "State or region",
+}
 _MARKETO_OFF = (
     "Marketo is off in this deployment (MARKETO_PROVIDER=disabled). An operator turns it on "
     "in the server settings."
@@ -2009,9 +2224,18 @@ _CHECK_STALE = (
     "The settings changed while Marketo answered, so nothing was stored. Review them and run "
     "Check again."
 )
+# A refused Check redirects back with one of these codes (or `marketo-<code>`), so a browser
+# refresh shows the result again instead of sending another Check.
+_CHECK_REFUSALS = {
+    "off": _MARKETO_OFF,
+    "stale": _STALE_CHECK,
+    "changed": _CHECK_STALE,
+    "unset": "Set the program and the member status first.",
+}
 
 
 def _lead_name(lead: Lead) -> str:
+    """The one name a lead goes by on every portal page; "Unnamed lead" when it has none."""
     return (
         " ".join(p for p in (lead.first_name, lead.last_name) if p)
         or lead.full_name_raw
@@ -2062,6 +2286,9 @@ async def _marketo_page(
     error: str | None = None,
     conflict: Event | None = None,
     notice: str | None = None,
+    check_notice: str | None = None,
+    check_error: str | None = None,
+    retry_notice: str | None = None,
 ):
     counts = await marketo_sync.event_counts(db, event.id)
     rows, total = await marketo_sync.event_rows(db, event.id, state=state)
@@ -2106,8 +2333,12 @@ async def _marketo_page(
         error=error,
         conflict=conflict,
         differs=_marketo_differs(shown, conflict) if conflict is not None else set(),
-        dirty=error is not None or conflict is not None,
+        # Armed only when the form holds refused entries, never by a refusal that kept none.
+        dirty=(error is not None and values is not None) or conflict is not None,
         notice=notice,
+        check_notice=check_notice,
+        check_error=check_error,
+        retry_notice=retry_notice,
         csrf_token=sessions.csrf_token(session_secret(request)),
     )
 
@@ -2125,22 +2356,39 @@ async def event_marketo(
     if state is not None and state not in marketo_sync.STATES:
         raise HTTPException(422)
     # Saved and Check passed name the revision or check time they report, so a stale or forged
-    # link shows nothing. The retried count is display-only and not bound.
-    notice = None
+    # link shows nothing. The retried count and a refused Check's code are display-only and not
+    # bound; a code maps to a fixed sentence, never to text from the URL.
+    notice = check_notice = check_error = retry_notice = None
     if params.get("saved") == str(event.configuration_revision):
-        notice = "Saved."
-    elif event.marketo_checked_at is not None and params.get("checked") == corrections.iso(
+        notice = "Marketo settings saved."
+    if event.marketo_checked_at is not None and params.get("checked") == corrections.iso(
         event.marketo_checked_at
     ):
-        notice = "Check passed."
-    elif (raw := params.get("retried", "")).isascii() and raw.isdigit() and len(raw) <= 9:
+        check_notice = "Check passed."
+    failed = params.get("check_failed", "")
+    if failed in _CHECK_REFUSALS:
+        check_error = _CHECK_REFUSALS[failed]
+    elif failed.startswith("marketo-") and len(failed) <= 48:
+        check_error = f"Check failed: {MarketoError(failed.removeprefix('marketo-'))}."
+    if (raw := params.get("retried", "")).isascii() and raw.isdigit() and len(raw) <= 9:
         retried = int(raw)
-        notice = (
-            f"Queued {retried} lead{'' if retried == 1 else 's'} again."
+        retry_notice = (
+            f"Queued {retried} lead{'' if retried == 1 else 's'} again. Reload this page to "
+            "see their progress."
             if retried
             else "Nothing to retry: no lead has failed."
         )
-    return await _marketo_page(request, db, user, event, state=state, notice=notice)
+    return await _marketo_page(
+        request,
+        db,
+        user,
+        event,
+        state=state,
+        notice=notice,
+        check_notice=check_notice,
+        check_error=check_error,
+        retry_notice=retry_notice,
+    )
 
 
 def _program_id(raw: str) -> int | str | None:
@@ -2226,13 +2474,11 @@ async def event_marketo_save(
     )
 
 
-async def _marketo_refusal(request, event_id, status_code: int, error: str):
-    async with SessionLocal() as db, db.begin():
-        user = await _manager(request, db)
-        event = await _event_or_404(db, event_id)
-        return await _marketo_page(
-            request, db, user, event, status_code=status_code, error=error
-        )
+def _check_refused(event_id: uuid.UUID, code: str) -> RedirectResponse:
+    return RedirectResponse(
+        f"/admin/events/{event_id}/marketo?{urlencode({'check_failed': code})}#check",
+        status_code=303,
+    )
 
 
 @web.post("/events/{event_id}/marketo/check")
@@ -2256,7 +2502,7 @@ async def event_marketo_check(
         await _event_or_404(db, event_id)
     actor = CurrentUser(id=user.id, role=user.role)
     if settings.marketo_provider == "disabled":
-        return await _marketo_refusal(request, event_id, 503, _MARKETO_OFF)
+        return _check_refused(event_id, "off")
     client = marketo.get_marketo_client()
     try:
         result = await marketo_sync.check_event(
@@ -2264,21 +2510,21 @@ async def event_marketo_check(
             expected_revision=expected,
         )
     except configuration.EventChanged:  # check what the admin saw, or nothing
-        return await _marketo_refusal(request, event_id, 409, _STALE_CHECK)
-    except MarketoError as exc:  # a fixed message from the code table, never Marketo's text
-        return await _marketo_refusal(request, event_id, 502, f"Check failed: {exc}.")
+        return _check_refused(event_id, "stale")
+    except MarketoError as exc:  # the code only; the page shows the code table's message
+        return _check_refused(event_id, f"marketo-{exc.code}")
     except marketo_sync.MarketoCheckStale:
-        return await _marketo_refusal(request, event_id, 409, _CHECK_STALE)
-    except marketo_sync.MarketoSettingsInvalid as exc:
-        return await _marketo_refusal(request, event_id, 422, str(exc))
+        return _check_refused(event_id, "changed")
+    except marketo_sync.MarketoSettingsInvalid:  # Check's only one: no program or status yet
+        return _check_refused(event_id, "unset")
     except marketo_sync.MarketoUnavailable:
-        return await _marketo_refusal(request, event_id, 503, _MARKETO_OFF)
+        return _check_refused(event_id, "off")
     except configuration.EventNotFound as exc:
         raise HTTPException(404) from exc
     finally:
         await client.aclose()
     return RedirectResponse(
-        f"/admin/events/{event_id}/marketo?checked={corrections.iso(result.checked_at)}",
+        f"/admin/events/{event_id}/marketo?checked={corrections.iso(result.checked_at)}#check",
         status_code=303,
     )
 
@@ -2308,7 +2554,9 @@ async def event_marketo_retry(
         event_id=event.id,
         lead_ids=lead_ids,
     )
-    return RedirectResponse(f"/admin/events/{event.id}/marketo?retried={retried}", status_code=303)
+    return RedirectResponse(
+        f"/admin/events/{event.id}/marketo?retried={retried}#leads", status_code=303
+    )
 
 
 @web.get("/events/{event_id}/marketo/leads/{lead_id}")
@@ -2331,6 +2579,13 @@ async def event_marketo_preview(
     values = dict(found.payload)
     if found.marketo_lead_id is not None:
         values["id"] = str(found.marketo_lead_id)
+    labels = {
+        **_MARKETO_FIELD_LABELS,
+        settings.marketo_field_conference_notes.strip(): "Conference notes",
+        settings.marketo_field_list_upload_opt_in.strip(): "List upload opt-in",
+    }
+    # The plain view: the payload's fields in the export's order, under the names people use.
+    sent = [(labels.get(name, name), value) for name, value in found.payload.items()]
     return page(
         request,
         "event_marketo_preview.html",
@@ -2340,6 +2595,7 @@ async def event_marketo_preview(
         lead_name=_lead_name(lead),
         found=found,
         values=values,
+        sent=sent,
         state_labels=_MARKETO_STATES,
         hold_labels=_HOLD_LABELS,
         simulated=settings.marketo_provider == "stub",
@@ -2502,7 +2758,7 @@ async def _team_page(
     *,
     status_code: int = 200,
     error: str | None = None,
-    saved: bool = False,
+    saved: str | None = None,
     draft: dict | None = None,
 ):
     users = (await db.execute(select(User).order_by(User.created_at))).scalars().all()
@@ -2526,7 +2782,9 @@ async def team_page(request: Request, db: AsyncSession = Depends(get_db, scope="
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
     _, user = await sessions.current_session(db, session_secret(request))
-    return await _team_page(request, db, user, saved=request.query_params.get("saved") == "1")
+    return await _team_page(
+        request, db, user, saved=_TEAM_SAVED.get(request.query_params.get("saved", ""))
+    )
 
 
 @web.post("/team")
@@ -2570,7 +2828,7 @@ async def team_create(
         return await _team_page(
             request, db, user, status_code=exc.status_code, error=message, draft=draft
         )
-    return RedirectResponse("/admin/team?saved=1", status_code=303)
+    return RedirectResponse("/admin/team?saved=added", status_code=303)
 
 
 _TEAM_ACTIONS = {
@@ -2579,6 +2837,15 @@ _TEAM_ACTIONS = {
     "remove": "Remove access",
     "restore": "Restore access",
     "transfer": "Transfer ownership",
+}
+# The confirmation after a Team change names what changed (the URL holds only the key).
+_TEAM_SAVED = {
+    "added": "Teammate added.",
+    "rename": "Name changed.",
+    "role": "Role changed.",
+    "remove": "Access removed.",
+    "restore": "Access restored.",
+    "transfer": "Ownership transferred.",
 }
 
 
@@ -2640,7 +2907,7 @@ async def team_action(
         )
     except team.UserError as exc:
         return await _team_page(request, db, user, status_code=exc.status_code, error=exc.detail)
-    return RedirectResponse("/admin/team?saved=1", status_code=303)
+    return RedirectResponse(f"/admin/team?saved={action}", status_code=303)
 
 
 @web.post("/auth/logout")

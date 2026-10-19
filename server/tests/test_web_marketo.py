@@ -107,6 +107,22 @@ async def _save(browser, event_id, page, **values):
     return await _post(browser, f"/admin/events/{event_id}/marketo", page, **(body | values))
 
 
+async def _check(browser, event_id, page, code: str):
+    """Post Check, expect a refusal redirected back to the Check card (POST-redirect-GET, so a
+    refresh does not send another Check), and return the page it lands on."""
+    r = await _post(
+        browser, f"/admin/events/{event_id}/marketo/check", page, expected_revision=_revision(page)
+    )
+    assert r.status_code == 303, r.text
+    assert r.headers["location"] == (
+        f"/admin/events/{event_id}/marketo?check_failed={code}#check"
+    )
+    landed = await browser.get(r.headers["location"])
+    assert landed.status_code == 200
+    assert 'data-warn-unsaved=""' in landed.text  # a refused Check keeps no entries to guard
+    return landed
+
+
 def _enable_box(page) -> str:
     return re.search(r'<input id="marketo_enabled"[^>]*>', page.text).group(0)
 
@@ -173,7 +189,7 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
     )
     assert (event.marketo_program_id, event.marketo_member_status) == (PROGRAM, STATUS)
     page = await browser.get(r.headers["location"])
-    assert "Saved." in page.text and "disabled" in _enable_box(page)
+    assert "Marketo settings saved." in page.text and "disabled" in _enable_box(page)
 
     # A forged form that ticks "enabled" before any Check is refused, and nothing changes.
     r = await _save(
@@ -191,6 +207,7 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
     assert event.marketo_checked_at is not None
     assert event.marketo_check_digest == marketo_sync.check_digest(marketo_on, PROGRAM, STATUS)
     assert stub.calls == ["check"] and stub.closes == 1
+    assert r.headers["location"].endswith("#check")  # lands on the Check card
     page = await browser.get(r.headers["location"])
     assert "Check passed." in page.text
     assert "disabled" not in _enable_box(page)
@@ -211,6 +228,21 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
     history = await browser.get("/admin/activity")
     assert "Marketo settings changed" in history.text
     assert "Marketo connection checked" in history.text
+
+
+async def test_the_marketo_page_reads_in_working_order_and_plain_words(
+    browser, marketo_on, stub
+):
+    """AI-4124: Settings came after the Check that needs them; the simulated banner spoke of
+    environment variables and an in-memory stand-in; and the empty state promised leads
+    "within a minute" on a page that never refreshes."""
+    _, event_id = await _signed_in(browser, marketo_on, enabled=False)
+    page = await browser.get(f"/admin/events/{event_id}/marketo")
+    assert BANNER in page.text
+    assert "MARKETO_PROVIDER" not in page.text and "in-memory" not in page.text
+    assert page.text.index('id="settings-title"') < page.text.index('id="check-title"')
+    assert "within a minute" not in page.text
+    assert "Reload this page to see them." in page.text
 
 
 async def test_a_new_program_clears_the_check_and_turns_the_push_off(browser, marketo_on, stub):
@@ -332,10 +364,7 @@ async def test_check_failure_from_the_stub_fault_queue_stores_nothing(browser, m
     )
     page = await browser.get(f"/admin/events/{event_id}/marketo")
     stub.fail_next("check", MarketoError("program_not_found"))
-    r = await _post(
-        browser, f"/admin/events/{event_id}/marketo/check", page, expected_revision=_revision(page)
-    )
-    assert r.status_code == 502
+    r = await _check(browser, event_id, page, "marketo-program_not_found")
     assert "Check failed: Marketo program_not_found: program not found." in r.text
     assert BANNER in r.text and "disabled" in _enable_box(r)
     event = await _get(event_id)
@@ -344,10 +373,7 @@ async def test_check_failure_from_the_stub_fault_queue_stores_nothing(browser, m
     assert stub.calls == ["check"] and stub.closes == 1
 
     stub.fail_next("check", MarketoError("606"))
-    r = await _post(
-        browser, f"/admin/events/{event_id}/marketo/check", page, expected_revision=_revision(page)
-    )
-    assert r.status_code == 502
+    r = await _check(browser, event_id, page, "marketo-606")
     assert "Marketo 606: rate limit reached (100 calls per 20 seconds)." in r.text
     assert stub.closes == 2
 
@@ -399,11 +425,8 @@ async def test_a_stale_check_form_is_refused_before_marketo_is_called(browser, m
             db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id,
             program_id=PROGRAM, member_status="Attended", dry_run=False, enabled=False,
         )
-    r = await _post(
-        browser, f"/admin/events/{event_id}/marketo/check", page, expected_revision=_revision(page)
-    )
-    assert r.status_code == 409
-    assert "Someone else changed this event first." in r.text
+    r = await _check(browser, event_id, page, "stale")
+    assert "Someone else changed this event first. Nothing was checked." in r.text
     assert stub.calls == [] and stub.closes == 1  # built, closed, never called
     assert (await _get(event_id)).marketo_checked_at is None
 
@@ -454,10 +477,7 @@ async def test_a_settings_change_during_check_stores_nothing(browser, marketo_on
     racing = Racing()
     monkeypatch.setattr(marketo, "get_marketo_client", lambda: racing)
     page = await browser.get(f"/admin/events/{event_id}/marketo")
-    r = await _post(
-        browser, f"/admin/events/{event_id}/marketo/check", page, expected_revision=_revision(page)
-    )
-    assert r.status_code == 409
+    r = await _check(browser, event_id, page, "changed")
     assert "The settings changed while Marketo answered, so nothing was stored." in r.text
     assert (await _get(event_id)).marketo_checked_at is None and racing.closes == 1
 
@@ -465,10 +485,7 @@ async def test_a_settings_change_during_check_stores_nothing(browser, marketo_on
 async def test_check_without_a_program_says_what_to_set(browser, marketo_on, stub):
     _, event_id = await _signed_in(browser, marketo_on, enabled=False)
     page = await browser.get(f"/admin/events/{event_id}/marketo")
-    r = await _post(
-        browser, f"/admin/events/{event_id}/marketo/check", page, expected_revision=_revision(page)
-    )
-    assert r.status_code == 422
+    r = await _check(browser, event_id, page, "unset")
     assert "Set the program and the member status first." in r.text
     assert stub.calls == [] and stub.closes == 1  # the client was built and closed unused
 
@@ -486,10 +503,7 @@ async def test_marketo_off_for_the_deployment(browser, monkeypatch):
     assert page.status_code == 200
     assert "Marketo is off in this deployment" in page.text
     assert BANNER not in page.text
-    r = await _post(
-        browser, f"/admin/events/{event_id}/marketo/check", page, expected_revision=_revision(page)
-    )
-    assert r.status_code == 503
+    r = await _check(browser, event_id, page, "off")
     assert "Marketo is off in this deployment" in r.text
 
 
@@ -596,14 +610,14 @@ async def test_retry_resets_attempts_one_lead_or_every_failed_lead(browser, mark
         browser, f"/admin/events/{event_id}/marketo/retry", page, lead_id=str(ids["failing"])
     )
     assert r.status_code == 303, r.text
-    assert r.headers["location"] == f"/admin/events/{event_id}/marketo?retried=1"
+    assert r.headers["location"] == f"/admin/events/{event_id}/marketo?retried=1#leads"
     row = await _row(ids["failing"])
     assert (row.state, row.attempts, row.phase) == ("queued", 0, "upserted")
     assert await _state(other) == ("failed", None)
     assert "Queued 1 lead again." in (await browser.get(r.headers["location"])).text
 
     r = await _post(browser, f"/admin/events/{event_id}/marketo/retry", page)
-    assert r.status_code == 303 and r.headers["location"].endswith("?retried=1")
+    assert r.status_code == 303 and r.headers["location"].endswith("?retried=1#leads")
     assert (await _row(other)).attempts == 0
     r = await _post(browser, f"/admin/events/{event_id}/marketo/retry", page)
     assert "Nothing to retry: no lead has failed." in (
@@ -648,6 +662,15 @@ async def test_the_preview_is_rendered_live_and_never_stored(browser, marketo_on
     assert "company" in page.text and "Fictional Preview Co" in page.text
     assert "listUploadOptIn__c" in page.text
     assert "Rendered now from the lead as it is. scanme does not store this preview." in page.text
+    # Plain words first; Marketo's API names, the request type, and sizes only in the
+    # technical disclosure (AI-4124).
+    plain, technical = page.text.split("<summary>Technical details</summary>")
+    assert "<dt>First name</dt><dd>Preview</dd>" in plain
+    assert "<dt>Company</dt><dd>Fictional Preview Co</dd>" in plain
+    assert "<dt>List upload opt-in</dt><dd>Yes</dd>" in plain
+    assert "A push adds this person to Marketo" in plain
+    for jargon in ("createOrUpdate", "bytes", "firstName", "listUploadOptIn__c"):
+        assert jargon not in plain and jargon in technical, jargon
     assert await _sync_columns(lead_id) == before
     async with SessionLocal() as db:
         assert (await db.execute(select(AdminActivity))).scalars().all() == []
@@ -657,6 +680,9 @@ async def test_the_preview_is_rendered_live_and_never_stored(browser, marketo_on
     await _sql("UPDATE marketo_sync SET person_id = :p WHERE lead_id = :id", p=person, id=lead_id)
     page = await browser.get(f"/admin/events/{event_id}/marketo/leads/{lead_id}")
     assert "updateOnly" in page.text and "4321" in page.text
+    plain = page.text.split("<summary>Technical details</summary>")[0]
+    assert "This person is already in Marketo. A push updates their record." in plain
+    assert "updateOnly" not in plain and "4321" not in plain
 
     # A lead of another event is not this event's to preview.
     other_event = await _event(owner, marketo_on)

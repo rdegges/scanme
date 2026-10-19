@@ -41,7 +41,7 @@ async def test_add_edit_move_retire_restore(browser, client):
     )
     assert r.status_code == 303 and r.headers["location"].endswith("/questions?saved=2")
     page = await browser.get(r.headers["location"])
-    assert "Saved. Revision 2." in page.text and "budget_usd" in page.text
+    assert "Questions saved." in page.text and "budget_usd" in page.text
     r = await _post(
         browser,
         f"/admin/events/{ev}/questions",

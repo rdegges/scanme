@@ -180,7 +180,8 @@ async def test_with_marketo_off_the_program_and_status_can_still_be_saved(browse
     event = await _get(event_id)
     assert (event.marketo_program_id, event.marketo_member_status) == (1001, "Visited Booth")
     page = await browser.get(r.headers["location"])
-    assert "Saved." in page.text and 'disabled>Run Check' in page.text.replace("\n", "")
+    assert "Marketo settings saved." in page.text
+    assert 'disabled>Run Check' in page.text.replace("\n", "")
 
 
 # --- the per-lead table ---------------------------------------------------------------------- #
@@ -273,9 +274,9 @@ async def test_retry_and_preview_never_reach_another_events_leads(browser, marke
     r = await _post(
         browser, f"/admin/events/{event_id}/marketo/retry", page, lead_id=str(other_lead)
     )
-    assert r.status_code == 303 and r.headers["location"].endswith("?retried=0")
+    assert r.status_code == 303 and r.headers["location"].endswith("?retried=0#leads")
     r = await _post(browser, f"/admin/events/{event_id}/marketo/retry", page)
-    assert r.headers["location"].endswith("?retried=0")
+    assert r.headers["location"].endswith("?retried=0#leads")
     row = await _row(other_lead)
     assert (row.state, row.attempts) == ("failed", 5)
     missing = uuid.uuid4()

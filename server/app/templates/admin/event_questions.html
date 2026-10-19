@@ -5,7 +5,7 @@
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › <a href="/admin/events/{{ event.id }}">{{ event.name }}</a> › Questions</nav>
 <h1>Questions</h1>
 <p class="intro">The booth questions reps answer for each lead, in the order the phone shows them. Core contact fields, notes, and the hot-lead flag are always there. Phones pick up changes on their next refresh; a form already open on a phone keeps the questions it started with.</p>
-{% if saved %}<p class="status" role="status">Saved. Revision {{ event.configuration_revision }}.{% if restored %} “{{ restored.label }}” had been retired under the same key <code>{{ restored.key }}</code>, so it was restored with its earlier answers instead of created again.{% endif %}</p>{% endif %}
+{% if saved %}<p class="status" role="status">Questions saved.{% if restored %} “{{ restored.label }}” had been retired under the same key <code>{{ restored.key }}</code>, so it was restored with its earlier answers instead of created again.{% endif %}</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if conflict %}
 <section class="conflict" role="alert" aria-labelledby="conflict-title">

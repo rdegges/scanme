@@ -805,6 +805,23 @@ async def test_throttled_resend_reuses_the_pending_code_and_issues_one_proof(bro
 # --- routes that must disappear when their sign-in method is off --------------------------- #
 
 
+async def test_the_local_code_page_says_where_the_code_is(browser, browser_idp, monkeypatch):
+    """AI-4124: with the console provider in development no email is sent, yet the page said
+    "Check your email". It names the server log and `make otp` there, and nowhere else."""
+    await start_email(browser)
+    page = await browser.get("/admin/auth/email/code")
+    assert "Check your email." in page.text and "make otp" not in page.text
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setattr(settings, "email_provider", "console")
+    page = await browser.get("/admin/auth/email/code")
+    assert page.status_code == 200
+    assert "Find your sign-in code." in page.text and "Check your email" not in page.text
+    assert "<code>make otp</code>" in page.text
+    monkeypatch.setattr(settings, "environment", "production")
+    page = await browser.get("/admin/auth/email/code")
+    assert "Check your email." in page.text and "make otp" not in page.text
+
+
 async def test_email_code_page_renders_then_disappears_when_email_is_off(
     browser, browser_idp, monkeypatch
 ):
