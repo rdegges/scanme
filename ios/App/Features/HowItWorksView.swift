@@ -11,6 +11,7 @@ struct HowItWorksView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var page = 0
 
     struct Step: Identifiable {
@@ -46,9 +47,13 @@ struct HowItWorksView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("How scanme works")
-                    .font(Theme.Typography.heading)
-                    .accessibilityAddTraits(.isHeader)
+                // At accessibility sizes the heading would take a third of the screen; each card
+                // still says "Step N of 4".
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text("How scanme works")
+                        .font(Theme.Typography.heading)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 Spacer()
                 Button(isLast ? "Close" : "Skip") { finish() }
                     .font(Theme.Typography.body.weight(.semibold))
@@ -81,6 +86,8 @@ struct HowItWorksView: View {
             .accessibilityIdentifier("howItWorks.next")
         }
         .background(Theme.Palette.background)
+        // A container of its own, so its identifier does not replace its buttons' identifiers.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("howItWorks")
     }
 
@@ -120,7 +127,6 @@ private struct StepCard: View {
                         .accessibilityAddTraits(.isHeader)
                     Text(step.message)
                         .font(Theme.Typography.body)
-                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Card {
@@ -137,6 +143,7 @@ private struct StepCard: View {
             // Room for the page dots, which sit over the bottom of the card.
             .padding(.bottom, Theme.Spacing.xxl)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("howItWorks.page.\(step.id + 1)")
     }
 }

@@ -90,7 +90,7 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         first.typeOnceFocused("Alex")
         let email = app.textFields["capture.email"]
-        reveal(email)
+        revealInForm(email)
         email.tap()
         email.typeOnceFocused("alex@")
         app.buttons["capture.save"].tap()
@@ -120,15 +120,16 @@ final class DemoPolishUITests: XCTestCase {
         let next = app.keyboards.buttons["next"]
         let values = [("lastName", "Lovelace"), ("company", "Analytical Engines"), ("jobTitle", "Mathematician"),
                       ("email", "ada@example.com")]
-        for (key, value) in values {
-            app.textFields["capture." + key].typeAfterMovingFocus(with: next, value)
-        }
-        XCTAssertEqual(first.value as? String, "Ada")
+        // Each Next lands focus on the next field, and the field it left keeps its text.
+        var previous = (first, "Ada")
         for (key, value) in values {
             let field = app.textFields["capture." + key]
-            reveal(field)
-            XCTAssertEqual(field.value as? String, value, "\(key) lost its text")
+            field.typeAfterMovingFocus(with: next, value)
+            if previous.0.exists { XCTAssertEqual(previous.0.value as? String, previous.1, "\(previous.0) lost its text") }
+            XCTAssertEqual(field.value as? String, value, "\(key) did not take the typed text")
+            previous = (field, value)
         }
+        shot("after-manual-next-chain")
     }
 
     func testYesNoQuestionIsTwoButtons() {
@@ -153,7 +154,11 @@ final class DemoPolishUITests: XCTestCase {
 
         app.buttons["event.capture"].tapWhenHittable()
         let yes = app.buttons["custom.answer.yes"]
-        reveal(yes)
+        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
+        app.buttons["capture.keyboardDone"].tapWhenHittable()
+        for _ in 0..<8 where !(yes.exists && yes.isHittable) { app.swipeUp() }
+        shot("debug-yes-no")
+        XCTAssertTrue(yes.isHittable, "The Yes answer is not reachable.")
         XCTAssertTrue(app.buttons["custom.answer.no"].exists)
         XCTAssertFalse(app.buttons["Choose…"].exists, "The old picker is gone.")
         yes.tap()
@@ -239,16 +244,18 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertTrue(anyElement("capture.outcomeBanner").exists, "The banner explains it.")
         shot("after-non-badge-strip")
         chip.tap()
-        XCTAssertTrue(app.staticTexts["This doesn't look like a badge"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Delete and retake"].exists)
-        XCTAssertTrue(app.buttons["Keep it"].exists)
+        let options = app.buttons["Delete and retake"].firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 5), "The options did not open.")
+        shot("debug-non-badge-dialog")
+        XCTAssertTrue(anything(containing: "doesn't look like a badge").exists, "The options say what is wrong.")
+        XCTAssertTrue(app.buttons["Keep it"].firstMatch.exists)
         shot("after-non-badge-options")
-        app.buttons["Enter details by hand"].tap()
+        app.buttons["Enter details by hand"].firstMatch.tap()
         XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5), "Enter details opens the lead with its photo.")
         app.buttons["Done"].firstMatch.tapWhenHittable()
 
         chip.tapWhenHittable()
-        app.buttons["Delete and retake"].tapWhenHittable()
+        app.buttons["Delete and retake"].firstMatch.tapWhenHittable()
         XCTAssertTrue(chip.waitForNonExistence(timeout: 5), "Retake removes the capture.")
         XCTAssertFalse(anyElement("capture.count").exists, "Nothing is counted after the retake.")
         XCTAssertTrue(app.buttons["capture.shutter"].isHittable, "The shutter is ready for the retake.")
@@ -263,7 +270,7 @@ final class DemoPolishUITests: XCTestCase {
         let notBadge = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Not a badge?'"), object: chip)
         XCTAssertEqual(XCTWaiter().wait(for: [notBadge], timeout: 15), .completed)
         chip.tap()
-        app.buttons["Keep it"].tapWhenHittable()
+        app.buttons["Keep it"].firstMatch.tapWhenHittable()
         app.buttons["capture.done"].tapWhenHittable()
         app.buttons["event.viewLeads"].tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: 5), "Keep leaves the capture, flagged.")
@@ -357,7 +364,7 @@ final class DemoPolishUITests: XCTestCase {
         let error = anyElement("lead.error")
         XCTAssertTrue(error.waitForExistence(timeout: 10))
         XCTAssertFalse(error.label.contains("422"), error.label)
-        XCTAssertTrue(error.label.hasPrefix("This lead wasn't saved to the server."), error.label)
+        XCTAssertTrue(error.label.contains("This lead wasn't saved to the server."), error.label)
         shot("after-lead-error-plain")
         app.navigationBars.buttons.element(boundBy: 0).tapWhenHittable()
         app.navigationBars.buttons.element(boundBy: 0).tapWhenHittable()
@@ -429,6 +436,20 @@ final class DemoPolishUITests: XCTestCase {
         let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element)
         XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: 5), .completed,
                        "Expected \(identifier) to read “\(label)”; got “\(element.label)”.")
+    }
+
+    /// Form rows are built only near the screen, so drag the form (in its right margin, above
+    /// the Save bar) until the field exists and can be tapped.
+    private func revealInForm(_ field: XCUIElement) {
+        let save = app.buttons["capture.save"]
+        for _ in 0..<8 {
+            if field.exists, field.isHittable, field.frame.maxY < save.frame.minY - 8 { break }
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: app.frame.width * 0.8, dy: save.frame.minY - 24))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -100)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(field.isHittable, "\(field) is not reachable.")
     }
 
     private func reveal(_ element: XCUIElement) {

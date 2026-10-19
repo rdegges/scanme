@@ -99,7 +99,8 @@ struct BadgeCaptureView: View {
                 .accessibilityIdentifier("capture.outcome.retake")
             Button("Enter details by hand") { reviewing = lead }
                 .accessibilityIdentifier("capture.outcome.enter")
-            Button("Keep it", role: .cancel) { }
+            // Not a cancel role: iOS 26 drops the cancel button from a dialog shown as a popover.
+            Button("Keep it") { }
                 .accessibilityIdentifier("capture.outcome.keep")
         } message: { lead in
             Text(outcomes[lead.clientUUID] == .unreadable
