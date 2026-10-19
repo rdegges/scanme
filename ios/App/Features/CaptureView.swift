@@ -36,8 +36,8 @@ struct CaptureView: View {
                 form
                     // The form ends at Save, so with the keyboard up it shows only a few rows
                     // and builds no others; a row it has not built cannot take focus. Next scrolls
-                    // the next row in first and focuses it after (`move(to:)`): scrolling on the
-                    // focus change itself raced the focus, which then fell off the form. The
+                    // the next row in and focuses it again once built (`move(to:)`): scrolling on
+                    // the focus change alone left a focus that missed its row off the form. The
                     // keyboard settling scrolls the focused field back into view.
                     .onChange(of: scrollTarget) { _, field in
                         if let field { proxy.scrollTo(field, anchor: .center) }
@@ -285,12 +285,15 @@ struct CaptureView: View {
         .background(.bar)
     }
 
-    /// Scroll `field` in, then focus it once SwiftUI has built its row.
+    /// Move focus to `field` at once, which keeps the keyboard up (a return key with no new focus
+    /// dismisses it), and scroll its row in. A row that was not built yet cannot take that focus,
+    /// so focus is set again once the scroll has built it.
     private func move(to field: LeadEntryField) {
+        focusedField = field
         scrollTarget = field
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(60))
-            focusedField = field
+            if focusedField != field { focusedField = field }
             scrollTarget = nil
         }
     }
