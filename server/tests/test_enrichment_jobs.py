@@ -804,7 +804,10 @@ def test_the_claim_lock_key_cannot_meet_another_advisory_lock():
     ],
 )
 def test_both_processes_refuse_a_provider_without_a_cap(provider, cap, refused):
-    s = settings.model_copy(update={"enrichment_provider": provider, "enrichment_daily_cap": cap})
+    s = settings.model_copy(update={
+        "enrichment_provider": provider, "enrichment_daily_cap": cap,
+        "sumble_api_key": "k", "anthropic_api_key": "a",  # fakes: the key check is not this one
+    })
     problems = [p for p in integration_violations(s) if "ENRICHMENT_DAILY_CAP" in p]
     assert bool(problems) is refused
     for check in (check_worker_runtime, check_production_runtime):

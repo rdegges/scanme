@@ -617,7 +617,10 @@ def test_real_provider_without_its_keys_refuses_boot(provider, keys, message, en
 )  # fmt: skip
 def test_provider_with_its_keys_passes_the_key_check(provider, keys, monkeypatch):
     monkeypatch.delenv("RENDER", raising=False)
-    s = Settings(environment="development", enrichment_provider=provider, **keys)
+    # A set provider also needs a daily cap (spec ENR-2); that check is not this one.
+    s = Settings(
+        environment="development", enrichment_provider=provider, enrichment_daily_cap=10, **keys
+    )
     assert not [p for p in integration_violations(s) if "needs" in p]
     check_worker_runtime(s)
 
@@ -714,7 +717,7 @@ def test_hosted_api_boot_refuses_every_enrichment_provider(provider, monkeypatch
     check_production_runtime(
         Settings(
             environment="development", enrichment_provider=provider, sumble_api_key="k",
-            anthropic_api_key="a",
+            anthropic_api_key="a", enrichment_daily_cap=10,
         )
     )  # fmt: skip
 
