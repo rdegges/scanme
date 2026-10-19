@@ -285,3 +285,26 @@ async def test_follow_up_on_a_deleted_lead_falls_through_to_a_capture(api, clien
     await sim.tick()
     assert await _counts(db_session) == (before[0], before[1], before[2] + 1)
     assert lead["id"] not in sim.leads and len(sim.leads) == 1  # only the new capture
+
+
+async def test_rerun_refuses_a_demo_event_left_half_seeded(api, monkeypatch):
+    real_create, calls = api.create_lead, []
+
+    async def fails_partway(token, event_id, body):
+        calls.append(1)
+        if len(calls) == 10:
+            raise DemoError("POST /v1/events/x/leads -> 503: down")
+        return await real_create(token, event_id, body)
+
+    monkeypatch.setattr(api, "create_lead", fails_partway)
+    with pytest.raises(DemoError, match="503"):
+        await seed_demo(api, now=NOW, rng=random.Random(1), out=lambda _: None)
+    monkeypatch.setattr(api, "create_lead", real_create)
+
+    with pytest.raises(DemoError, match=r"is incomplete \(9/40 backlog leads, 4/4 questions\); "
+                       r"run `make demo-seed ARGS=--fresh`"):
+        await seed_demo(api, now=NOW, rng=random.Random(2), out=lambda _: None)
+    # --fresh is the way out: it archives the half-built event and seeds a complete one.
+    again = await seed_demo(api, fresh=True, now=NOW, rng=random.Random(3), out=lambda _: None)
+    assert again.leads_created == BACKLOG
+    await seed_demo(api, now=NOW, rng=random.Random(4), out=lambda _: None)
