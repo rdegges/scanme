@@ -398,7 +398,27 @@ def test_query_requires_all_three_fields():
     )
     for args in ((None, "Lee", "Acme"), ("Ann", "", "Acme"), ("Ann", "Lee", "   ")):
         assert EnrichmentQuery.build(*args) is None
-    assert set(vars(ANN)) == {"first_name", "last_name", "company"}
+    assert set(vars(ANN)) == {
+        "first_name", "last_name", "company", "job_title", "city", "state", "country",
+        "linkedin_url",
+    }  # fmt: skip
+    assert ANN.hints() == {}
+
+
+def test_query_optional_details_are_trimmed_and_blank_is_none():
+    q = EnrichmentQuery.build(
+        "Ann", "Lee", "Acme", job_title="  VP  Security ", city="", state=None, country="US",
+        linkedin_url=" https://www.linkedin.com/in/annlee ",
+    )  # fmt: skip
+    assert q is not None
+    assert (q.job_title, q.city, q.state, q.country) == ("VP Security", None, None, "US")
+    assert q.hints() == {
+        "job_title": "VP Security",
+        "country": "US",
+        "linkedin_url": "https://www.linkedin.com/in/annlee",
+    }
+    # Positional construction of the three required fields is unchanged.
+    assert EnrichmentQuery("Ann", "Lee", "Acme").job_title is None
 
 
 @pytest.mark.parametrize(
