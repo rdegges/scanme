@@ -671,6 +671,23 @@ final class SyncService {
         )
     }
 
+    /// Make every retryable failed capture of this event due now, as a manual Retry does, without
+    /// sending it: the caller's `syncPending` sends them. A capture in backoff or past its attempt
+    /// budget would otherwise be skipped. Captures the server rejected (non-retryable) stay as they
+    /// are; they are reported apart.
+    func requeueFailedCaptures(eventID: UUID) {
+        let failed = eventLeads(eventID).filter { $0.status == .failed && !$0.nonRetryable }
+        guard !failed.isEmpty else { return }
+        for record in failed {
+            record.attempts = 0
+            record.nextAttemptAt = nil
+            record.lastError = nil
+            record.status = .pending
+        }
+        try? context.save()
+        refreshPendingCount()
+    }
+
     /// Wait (up to `timeout`) for a queue drain, a capture's send, or an edit already in flight for
     /// this event, so a caller that needs the server to have them does not race them.
     func waitForSendsInFlight(eventID: UUID, timeout: Duration = .seconds(20)) async {

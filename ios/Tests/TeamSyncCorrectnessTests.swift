@@ -538,6 +538,40 @@ final class TeamSyncCorrectnessTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, "export unavailable")
     }
 
+    /// A failed capture in its backoff window: auto-sync would skip it, so Prepare makes it due,
+    /// sends it, and the file holds it.
+    func testExportSendsAFailedCaptureStillInBackoff() async throws {
+        try await assertExportSendsFailedCapture(attempts: 6, nextAttemptAt: .now.addingTimeInterval(60))
+    }
+
+    /// A failed capture past its retry budget: auto-sync gave up on it; Prepare sends it again.
+    func testExportSendsAFailedCapturePastItsRetryBudget() async throws {
+        try await assertExportSendsFailedCapture(attempts: 12, nextAttemptAt: nil)
+    }
+
+    private func assertExportSendsFailedCapture(attempts: Int, nextAttemptAt: Date?) async throws {
+        let api = ControlAPI(base: FakeAPI())
+        let sync = SyncService(api: api, context: container.mainContext)
+        let eventID = try await makeEvent(api, "Backoff export")
+        let events = try await api.listEvents()
+        let event = try XCTUnwrap(events.first { $0.id == eventID })
+        let lead = LeadRecord(eventID: eventID, email: "ada@example.com", firstName: "Ada")
+        lead.status = .failed
+        lead.attempts = attempts
+        lead.nextAttemptAt = nextAttemptAt
+        lead.lastError = "503: server unavailable"
+        container.mainContext.insert(lead)
+        try container.mainContext.save()
+
+        let model = ExportModel()
+        await model.prepare(event: event, format: .json, api: api, sync: sync)
+        defer { model.reset() }
+
+        XCTAssertEqual(lead.status, .synced, "Prepare sent the failed capture")
+        XCTAssertEqual(model.unsent.captures, 0)
+        XCTAssertEqual(model.exportedCount, 1, "the file holds it")
+    }
+
     // MARK: Item 6 — a created event survives a failed reload
 
     func testCreatedEventClosesTheSheetWhenTheReloadFails() async throws {

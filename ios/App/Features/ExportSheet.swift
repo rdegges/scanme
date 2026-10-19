@@ -142,6 +142,8 @@ final class ExportModel {
         // name what still did not make it (offline, or a lead the server rejected).
         // A drain or capture send already running would make `syncPending` skip it: join it first.
         await sync.waitForSendsInFlight(eventID: event.id)
+        // A capture in backoff or past its retry budget is sent now too, as a Retry would.
+        sync.requeueFailedCaptures(eventID: event.id)
         await sync.syncPending()
         guard !Task.isCancelled else { return }
         unsent = sync.unsentCounts(eventID: event.id)
