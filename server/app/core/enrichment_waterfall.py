@@ -708,8 +708,9 @@ class ClaudeResearcher:
         raise ClaudeError("claude_too_many_turns", retryable=False)
 
     def _create(self, **kwargs):
+        api = self._api()
         try:
-            return self._api().messages.create(**kwargs)
+            return api.messages.create(**kwargs)
         except Exception as exc:  # noqa: BLE001 — never keep SDK bodies or headers
             import anthropic
 
