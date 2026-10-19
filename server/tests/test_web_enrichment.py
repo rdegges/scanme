@@ -3,6 +3,7 @@ read-only Work email lookup card on lead detail in every state. The stub provide
 address is fictional and nothing leaves the test."""
 
 import html
+import re
 import uuid
 
 import pytest
@@ -25,10 +26,22 @@ FORM = {
     "leaderboard_enabled": "on",
 }
 CHECKBOX = 'name="auto_enrich" type="checkbox"'
-SENT = (
-    "the server sends the first name, last name, and company to Sumble and Anthropic, and the "
-    "job title, city, state, country, and LinkedIn URL to Anthropic only, as hints."
-)
+# The one help sentence for each ENRICHMENT_PROVIDER value: what leaves this server.
+HELP = {
+    "waterfall": (
+        "For new leads without an email, the server sends the first name, last name, and "
+        "company to Sumble and Anthropic, and the job title, city, state, country, and "
+        "LinkedIn URL to Anthropic only, as hints."
+    ),
+    "sumble": (
+        "For new leads without an email, the server sends the first name, last name, and "
+        "company to Sumble."
+    ),
+    "stub": (
+        "For new leads without an email, this server runs a simulated lookup, so nothing is sent."
+    ),
+    "disabled": "Lookups are off on this server, so nothing is sent.",
+}
 WRITE_RULE = "Auto-written only when Sumble and Claude independently return the same address."
 
 
@@ -61,7 +74,7 @@ async def test_the_switch_round_trips_on_create_settings_and_duplicate(browser, 
     await web_login(browser, "owner@example.com")
     form = await browser.get("/admin/events/new")
     assert not _checked(form)  # off by default
-    assert "Auto-look-up missing work emails" in form.text and SENT in html.unescape(form.text)
+    assert "Auto-look-up missing work emails" in form.text and 'id="enrich-help"' in form.text
     assert 'aria-describedby="enrich-help"' in form.text
 
     r = await _post(browser, "/admin/events/new", form, **FORM, auto_enrich="on")
@@ -121,23 +134,16 @@ async def test_a_conflict_points_at_a_changed_switch(browser, client):
     assert not _checked(r)  # the admin's entry is kept
 
 
-@pytest.mark.parametrize(
-    ("provider", "note"),
-    [
-        ("disabled", "Lookups are off on this server, so nothing is sent."),
-        ("stub", "This server simulates the lookup, so nothing is sent."),
-        ("waterfall", None),
-        ("sumble", None),
-    ],
-)
-async def test_the_help_says_when_nothing_is_sent(browser, client, monkeypatch, provider, note):
+@pytest.mark.parametrize("provider", ["disabled", "stub", "waterfall", "sumble"])
+async def test_the_help_says_when_nothing_is_sent(browser, client, monkeypatch, provider):
     monkeypatch.setattr(settings, "enrichment_provider", provider)
     await otp_login(client, "owner@example.com")
     await web_login(browser, "owner@example.com")
     text = html.unescape((await browser.get("/admin/events/new")).text)
-    assert SENT in text
-    for other in ("Lookups are off on this server", "This server simulates the lookup"):
-        assert (other in text) is (note is not None and note.startswith(other))
+    shown = re.search(r'<p id="enrich-help" class="field-help">(.*?)</p>', text, re.S)
+    assert shown is not None and shown.group(1) == HELP[provider]  # exactly one sentence
+    if provider != "waterfall":
+        assert "Anthropic" not in shown.group(1)  # only the waterfall sends anything to it
     assert "verif" not in text.lower()
 
 
