@@ -498,9 +498,21 @@ def test_stub_outcomes(company, decision, reason, writable):
     assert (r.decision, r.reason, is_writable(r)) == (decision, reason, writable)
     assert r.provider_version == "stub-1" and len(r.candidates) <= 3
     for c in r.candidates:
-        assert c.email.endswith(".example") or c.gate == "consumer_mail"
+        if company == "Personal Inc":
+            assert c.email.endswith("@gmail.com") and c.gate == "consumer_mail"
+        else:
+            assert c.email.endswith(".example")
     assert r.not_found == (decision == "none" and r.error is None)
     assert r.retryable == (company == "Flaky Corp")
+
+
+def test_stub_sumble_script_matches_the_sumble_only_provider():
+    stub = StubEnrichmentProvider().enrich(EnrichmentQuery("Ann", "Lee", "Sumble Labs"))
+    fake = SumbleFake(search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com"))
+    real = sumble_only(fake).enrich(ANN)
+    shape = lambda r: [(c.confidence, c.providers, c.method, c.gate) for c in r.candidates]  # noqa: E731
+    assert shape(stub) == shape(real) == [(0.80, ("sumble",), "vendor", "unconfirmed")]
+    assert (stub.decision, stub.reason) == (real.decision, real.reason)
 
 
 # --- Provider selection at every setting value, and A -> B -> A -----------------------------

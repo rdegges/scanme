@@ -179,8 +179,9 @@ def _local(query: EnrichmentQuery) -> str:
 
 class StubEnrichmentProvider:
     """Deterministic provider for tests, local development, and the demo; it sends nothing.
-    The outcome is scripted by a word in the company name, and every address is on
-    `<company>.example`, so a stub email can never reach a real mailbox:
+    The outcome is scripted by a word in the company name. Every address except the
+    "personal" script's is on `<company>.example`; the "personal" script's gmail address is a
+    consumer-mail candidate and is never written:
 
         (anything else) agreed, both providers, 0.93 -> writable
         "review"        single, Claude only, unconfirmed domain, 0.86 -> review
@@ -252,7 +253,7 @@ class StubEnrichmentProvider:
             return result(
                 "single",
                 REASON_SUMBLE_ONLY,
-                Candidate(email, SUMBLE_ONLY_CONFIDENCE, ("sumble",), "vendor", "known_domain"),
+                Candidate(email, SUMBLE_ONLY_CONFIDENCE, ("sumble",), "vendor", "unconfirmed"),
             )
         if "review" in company:
             return result(
