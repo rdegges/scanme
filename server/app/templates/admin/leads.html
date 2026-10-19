@@ -23,7 +23,7 @@
     <button class="secondary" type="submit">Search</button>
     {% if search %}<button class="secondary" type="submit" name="clear" value="1">Clear search</button>{% endif %}
   </form>
-  <p class="field-help">The search term stays in your session; it is never part of the page address.</p>
+  <p class="field-help">Type part of a first name, last name, email, or company. Case does not matter.</p>
   <form action="/admin/events/{{ event.id }}/leads" method="get" class="filters" aria-label="Filters">
     <div class="field">
       <label for="review">Review</label>

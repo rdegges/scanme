@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from app.worker import sweep_marketo_eligibility
 from tests.test_marketo_sync import PROGRAM, STATUS, _lead, _sql
+from tests.test_web_auth import ORIGIN, csrf
 from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_marketo import _post, _revision, _save, _signed_in
 from tests.test_web_marketo import marketo_on as marketo_on  # noqa: PLC0414 — reused fixture
@@ -264,3 +265,21 @@ async def test_every_page_names_a_favicon_and_the_lead_tab_names_the_lead(
     page = (await browser.get(f"/admin/leads/{lead_id}")).text
     assert link in page
     assert "<title>Pat Lane · scanme</title>" in page
+
+
+# --- 11. search help a marketer can use ------------------------------------------------- #
+
+
+async def test_the_search_help_says_what_search_matches(browser, marketo_on, stub):
+    owner, event_id = await _signed_in(browser, marketo_on)
+    await _lead(event_id, owner, email="pat@fictional.example", company="Acme Widgets")
+    path = f"/admin/events/{event_id}/leads"
+    page = await browser.get(path)
+    assert "never part of the page address" not in page.text
+    assert "Type part of a first name, last name, email, or company." in page.text
+    # And it is true: part of a company, in another case, finds the lead.
+    found = await browser.post(
+        f"{path}/search", headers={"Origin": ORIGIN}, data={"csrf_token": csrf(page), "q": "aCME"}
+    )
+    assert found.status_code == 303
+    assert "1 of 1 matching lead" in (await browser.get(found.headers["location"])).text
