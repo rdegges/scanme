@@ -531,28 +531,38 @@ extension EventStatsView {
         /// When a load last succeeded, and whether a refresh behind the numbers is running.
         var lastLoaded: Date?
         var isRefreshing = false
+        /// The loop, the after-sync read, pull to refresh, and Retry can overlap. Only the newest
+        /// load's answer is applied, so an older one landing late cannot undo it.
+        private var generation = 0
 
         /// Only the very first load (no numbers and no error yet) shows the spinner. A refresh keeps
         /// what is on screen, the numbers or the error, until an answer lands, so a 12 s loop
         /// during an outage does not flash the spinner over the error (no flicker).
         func load(eventID: UUID, api: any ScanmeAPI) async {
+            generation += 1
+            let mine = generation
             let showing = stats != nil && personal != nil && board != nil
             if !showing, errorMessage == nil {
                 isLoading = true
             } else {
                 isRefreshing = true
             }
-            defer { isLoading = false; isRefreshing = false }
+            defer {
+                if mine == generation { isLoading = false; isRefreshing = false }
+            }
             do {
                 async let s = api.eventStats(eventId: eventID)
                 async let p = api.myStats(eventId: eventID)
                 async let b = api.leaderboard(eventId: eventID)
-                (stats, personal, board) = try await (s, p, b)
+                let answer = try await (s, p, b)
+                guard mine == generation else { return }  // a newer load owns the screen
+                (stats, personal, board) = answer
                 errorMessage = nil
                 refreshFailed = false
                 lastLoaded = .now
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }  // the screen went away
+                guard mine == generation else { return }  // a newer load owns the screen
                 if showing {
                     refreshFailed = true
                 } else {

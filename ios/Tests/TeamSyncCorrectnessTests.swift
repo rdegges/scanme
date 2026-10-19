@@ -1262,10 +1262,9 @@ final class TeamSyncGateRound2Tests: XCTestCase {
 
     /// The 12 s loop, the after-sync read, pull to refresh, and Retry can each start a stats load
     /// while another is running. An older load that fails after a newer one succeeded should not
-    /// put the "Couldn't refresh" notice over the newer numbers. Today it does (the last answer
-    /// to land wins), for up to one loop round. Kept as a proposal, not a defect proof: it fails
-    /// expectedly and stays green whichever way the maker resolves it.
-    func testPROPOSED_CONTRACT_anOlderFailedStatsLoadDoesNotOverrideANewerSuccess() async throws {
+    /// put the "Couldn't refresh" notice over the newer numbers: the model applies only the
+    /// newest load's answer.
+    func testAnOlderFailedStatsLoadDoesNotOverrideANewerSuccess() async throws {
         let api = ControlAPI(base: FakeAPI())
         let eventID = try await makeEvent(api, "Overlap")
         let model = EventStatsView.Model()
@@ -1281,7 +1280,6 @@ final class TeamSyncGateRound2Tests: XCTestCase {
         await api.setFailStats(true)  // the older one fails when it wakes
         await older.value
 
-        XCTExpectFailure("PROPOSED CONTRACT: the newest load's outcome wins (gate round 2)", strict: false)
         XCTAssertFalse(model.refreshFailed, "an older failure must not mark the newer numbers stale")
     }
 }
