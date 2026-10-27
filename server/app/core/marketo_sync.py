@@ -152,13 +152,14 @@ def marketo_payload(lead: Lead, custom: dict[str, Any]) -> dict[str, str]:
     """The upsert record for one eligible lead: the CSV's values, raw (no spreadsheet
     neutralizing), under Marketo's REST names. A field with no configured API name is not
     sent, and neither is an empty value, so a push never blanks what Marketo already holds.
-    Only eligible leads are pushed, so the opt-in is always Yes."""
+    The opt-in is Yes for a lead `consent.marketing_opt_in` accepts and omitted for every
+    other eligible lead: never No, never blank (MKT-2 amendment)."""
     names = dict(_REST_FIELDS)
     if settings.marketo_field_conference_notes.strip():
         names["Conference Notes"] = settings.marketo_field_conference_notes.strip()
     if settings.marketo_field_list_upload_opt_in.strip():
         names["List Upload Opt-In"] = settings.marketo_field_list_upload_opt_in.strip()
-    values = export.marketo_values(lead, custom, "Yes")
+    values = export.marketo_values(lead, custom, "Yes" if consent.marketing_opt_in(lead) else "")
     return {names[column]: value for column, value in values.items() if column in names and value}
 
 
