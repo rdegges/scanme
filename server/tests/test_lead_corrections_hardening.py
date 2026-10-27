@@ -10,6 +10,7 @@ when the page marker in the URL has been rewritten by hand.
 import asyncio
 import base64
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -22,6 +23,8 @@ from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.models import AdminActivity, Event, ExtractionJob, Lead
 from tests.helpers import auth, create_event, otp_login
+
+_UUID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 async def _setup(client):
@@ -209,8 +212,11 @@ async def test_the_page_marker_carries_no_attendee_data(client, db_session):
     decoded = base64.urlsafe_b64decode(
         page.next_cursor + "=" * (-len(page.next_cursor) % 4)
     ).decode()
+    # The marker carries a random row UUID, and lowercase hex can spell "ada" (about 1 run
+    # in 150 failed on that). A UUID holds no attendee data, so blank the UUIDs first.
+    residue = _UUID_TEXT.sub("<uuid>", decoded)
     for secret in ("ada", "bob", "Analytical", "example.com"):
-        assert secret not in decoded, decoded
+        assert secret not in residue, decoded
 
 
 async def test_a_rewritten_page_marker_cannot_cross_the_event_or_the_record_class(
