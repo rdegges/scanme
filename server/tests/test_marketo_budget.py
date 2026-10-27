@@ -9,7 +9,6 @@ instance has quota left; Marketo's 606 and 607 stay the real signals.
 """
 
 import asyncio
-from collections import deque
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -113,7 +112,7 @@ def test_every_client_the_app_builds_carries_the_configured_budgets(marketo_on, 
 
 async def test_the_clients_of_one_process_share_one_window(marketo_on, monkeypatch):
     """Each portal Check builds and closes its own client: they still count together."""
-    monkeypatch.setattr(marketo_budget, "PROCESS_WINDOW", deque())
+    monkeypatch.setattr(marketo_budget, "PROCESS_WINDOW", marketo_budget.Window())
     monkeypatch.setattr(settings, "marketo_calls_per_20s", 10)
     clients = [get_marketo_client() for _ in range(11)]
     for client in clients[:10]:
@@ -180,6 +179,53 @@ async def test_the_window_refuses_the_request_past_the_limit_until_20_seconds_pa
     await budget()
     with pytest.raises(MarketoError):
         await budget()
+
+
+async def test_a_request_waiting_on_its_reservation_holds_a_slot_and_is_timed_when_sent():
+    """A slow reservation must not make the window forget a request: the slot is held while it
+    waits, and the request counts for 20 seconds from when it is sent, not from the wait."""
+    clock = _Clock()
+    window = marketo_budget.Window()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class SlowSessions:
+        def __call__(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def begin(self):
+            return self
+
+        async def execute(self, *args, **kwargs):
+            entered.set()
+            await release.wait()
+
+            class Reserved:
+                def first(self):
+                    return (1,)
+
+            return Reserved()
+
+    slow = CallBudget(2, 5, window=window, sessions=SlowSessions(), clock=clock)
+    other = CallBudget(2, None, window=window, clock=clock)
+    waiting = asyncio.create_task(slow())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    await other()  # one slot left, held by the waiting request
+    with pytest.raises(MarketoError) as raised:
+        await other()
+    assert raised.value.code == "call_budget"
+    clock.t = 19.0
+    release.set()
+    await waiting  # sent at 19 s
+    clock.t = 20.0  # the request sent at 0 s left the window; the one sent at 19 s did not
+    await other()
+    with pytest.raises(MarketoError):
+        await other()
 
 
 async def test_a_refused_daily_reservation_gives_its_window_slot_back():

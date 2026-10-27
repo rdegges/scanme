@@ -31,8 +31,19 @@ WINDOW_SECONDS = 20
 # Adobe: the daily quota "resets at 12:00 AM CST". A fixed UTC-06:00 is that midnight, or an
 # hour after it while Central time is on CDT, so a budget day never starts before Marketo's.
 BUDGET_TZ = timezone(timedelta(hours=-6))
-# The send times of this process's last requests, for every client `get_marketo_client` builds.
-PROCESS_WINDOW: deque[float] = deque()
+
+
+class Window:
+    """The send times of the last requests, and the requests still waiting on their daily
+    reservation: those hold a slot, but get their time only once they are about to be sent."""
+
+    def __init__(self) -> None:
+        self.sent: deque[float] = deque()
+        self.pending = 0
+
+
+# Shared by every client `get_marketo_client` builds in this process.
+PROCESS_WINDOW = Window()
 
 
 def budget_day(when: datetime) -> date:
@@ -60,8 +71,8 @@ async def reserve(db: AsyncSession, budget: int, when: datetime) -> bool:
 
 
 class CallBudget:
-    """A client's `before_call` hook. The window holds the send times of the last requests (its
-    own, or the process's PROCESS_WINDOW). The daily reservation commits on its own before the
+    """A client's `before_call` hook, over its own window or the process's PROCESS_WINDOW. The
+    daily reservation commits on its own before the
     request goes out, so no transaction is open while Marketo answers, and a reserved unit
     stays spent."""
 
@@ -70,30 +81,29 @@ class CallBudget:
         per_20s: int,
         daily: int | None,
         *,
-        window: deque[float] | None = None,
+        window: Window | None = None,
         sessions=SessionLocal,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.per_20s, self.daily = per_20s, daily
         self._sessions, self._clock = sessions, clock
-        self._sent: deque[float] = deque() if window is None else window
+        self._window = Window() if window is None else window
 
     async def __call__(self) -> None:
-        sent_at = self._clock()
-        while self._sent and self._sent[0] <= sent_at - WINDOW_SECONDS:
-            self._sent.popleft()
-        if len(self._sent) >= self.per_20s:
+        w = self._window
+        while w.sent and w.sent[0] <= self._clock() - WINDOW_SECONDS:
+            w.sent.popleft()
+        if len(w.sent) + w.pending >= self.per_20s:
             raise MarketoError("call_budget")
-        # Taken before the reservation awaits, so a concurrent request sees it.
-        self._sent.append(sent_at)
-        if self.daily is None:
-            return
-        try:
-            async with self._sessions() as db, db.begin():
-                reserved = await reserve(db, self.daily, now())
-        except BaseException:
-            self._sent.remove(sent_at)  # nothing is sent: the window slot goes back
-            raise
-        if not reserved:
-            self._sent.remove(sent_at)
-            raise MarketoError("daily_budget")
+        if self.daily is not None:
+            # The slot is held while the reservation waits, so a concurrent request sees it.
+            w.pending += 1
+            try:
+                async with self._sessions() as db, db.begin():
+                    reserved = await reserve(db, self.daily, now())
+            finally:
+                w.pending -= 1
+            if not reserved:
+                raise MarketoError("daily_budget")
+        # Timed now, just before the request goes out, never before a wait.
+        w.sent.append(self._clock())
