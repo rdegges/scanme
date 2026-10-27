@@ -1,7 +1,7 @@
 # scanme — local dev shortcuts. Run from server/.
 # Quickstart:  make dev   (bring the whole stack up)  ->  make seed  ->  make ios
 .DEFAULT_GOAL := help
-.PHONY: help dev up down reset seed demo-seed demo-teammates otp logs test test-web docs-check audit eval marketo-live enrichment-live validate ios ps
+.PHONY: help dev up down reset seed demo-seed demo-teammates otp logs test test-web docs-check audit eval marketo-live marketo-live-probe enrichment-live validate ios ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -65,6 +65,9 @@ eval: ## Run the extraction eval against the labeled corpus (uses ANTHROPIC_API_
 
 marketo-live: ## Read-only live Marketo contract check (exports MARKETO_* privately; never run by CI)
 	docker compose run --rm --no-deps -e MARKETO_BASE_URL -e MARKETO_CLIENT_ID -e MARKETO_CLIENT_SECRET -e MARKETO_FIELD_CONFERENCE_NOTES -e MARKETO_FIELD_LIST_UPLOAD_OPT_IN -e MARKETO_SMOKE_PROGRAM_ID -e MARKETO_SMOKE_STATUS api uv run python eval/marketo_live_readonly.py
+
+marketo-live-probe: ## Read-only live probe of Marketo programs, folders, channel, fields (exports MARKETO_*; at most 25 calls; never run by CI)
+	docker compose run --rm --no-deps -e MARKETO_BASE_URL -e MARKETO_CLIENT_ID -e MARKETO_CLIENT_SECRET -e MARKETO_FIELD_CONFERENCE_NOTES -e MARKETO_FIELD_LIST_UPLOAD_OPT_IN -e MARKETO_PROBE_CHANNEL -e MARKETO_PROBE_FOLDER_ID api uv run python eval/marketo_live_readonly.py --probe
 
 enrichment-live: ## Live enrichment check on the owner's own badge (exports SUMBLE_API_KEY, ANTHROPIC_API_KEY; paid; never run by CI)
 	docker compose run --rm --no-deps -e SUMBLE_API_KEY -e ANTHROPIC_API_KEY -e SUMBLE_BASE_URL -e ENRICHMENT_MODEL_ID api uv run python eval/enrichment_live.py

@@ -227,7 +227,7 @@ async def client(ledger, clock):
 
 def test_every_contract_row_cites_a_page_and_a_date():
     rows = [*contract.ROUTES.values(), *contract.CODES.values()]
-    assert {r.checked for r in rows} == {"2026-10-14"}
+    assert {r.checked for r in rows} == {"2026-10-14", "2026-10-27"}
     assert all(s.startswith("https://") for r in rows for s in r.sources)
 
 
