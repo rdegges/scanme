@@ -774,8 +774,9 @@ class LiveMarketoClient:
 
 def get_marketo_client() -> MarketoClient | None:
     """The configured client, or None when Marketo is disabled, with the call budgets as its
-    `before_call` hook. The worker holds one for its lifetime (arq on_startup/on_shutdown), so
-    its 20-second window spans its runs."""
+    `before_call` hook. Every client of a process shares one 20-second window, so the worker's
+    spans its runs and the API's spans its Checks. The worker holds one client for its lifetime
+    (arq on_startup/on_shutdown)."""
     client: MarketoClient
     if settings.marketo_provider == "stub":
         client = StubMarketoClient()
@@ -785,10 +786,12 @@ def get_marketo_client() -> MarketoClient | None:
         client = LiveMarketoClient(settings, httpx.AsyncClient(timeout=CALL_TIMEOUT))
     else:
         return None
-    from app.core.marketo_budget import CallBudget  # it imports this module
+    from app.core import marketo_budget  # it imports this module
 
-    client.before_call = CallBudget(
-        settings.marketo_calls_per_20s, settings.marketo_daily_call_budget
+    client.before_call = marketo_budget.CallBudget(
+        settings.marketo_calls_per_20s,
+        settings.marketo_daily_call_budget,
+        window=marketo_budget.PROCESS_WINDOW,
     )
     return client
 

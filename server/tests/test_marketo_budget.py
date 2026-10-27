@@ -9,6 +9,7 @@ instance has quota left; Marketo's 606 and 607 stay the real signals.
 """
 
 import asyncio
+from collections import deque
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -85,9 +86,9 @@ def test_the_budget_day_starts_at_midnight_utc_minus_six():
 
 def test_the_window_is_80_by_default_and_must_stay_within_marketos_100():
     assert Settings(_env_file=None).marketo_calls_per_20s == 80
-    for ok in (1, 100):
+    for ok in (10, 100):
         assert Settings(_env_file=None, marketo_calls_per_20s=ok).marketo_calls_per_20s == ok
-    for bad in (0, 101):
+    for bad in (0, 9, 101):  # under 10, an event's push cannot fit in one window
         with pytest.raises(ValidationError, match="MARKETO_CALLS_PER_20S"):
             Settings(_env_file=None, marketo_calls_per_20s=bad)
 
@@ -108,6 +109,19 @@ def test_every_client_the_app_builds_carries_the_configured_budgets(marketo_on, 
     assert (client.before_call.per_20s, client.before_call.daily) == (7, 9)
     monkeypatch.setattr(settings, "marketo_provider", "disabled")
     assert get_marketo_client() is None
+
+
+async def test_the_clients_of_one_process_share_one_window(marketo_on, monkeypatch):
+    """Each portal Check builds and closes its own client: they still count together."""
+    monkeypatch.setattr(marketo_budget, "PROCESS_WINDOW", deque())
+    monkeypatch.setattr(settings, "marketo_calls_per_20s", 10)
+    clients = [get_marketo_client() for _ in range(11)]
+    for client in clients[:10]:
+        await client.check(PROGRAM, STATUS)
+    with pytest.raises(MarketoError) as raised:
+        await clients[10].check(PROGRAM, STATUS)
+    assert raised.value.code == "call_budget"
+    assert clients[10].calls == []
 
 
 # --- the daily reservation ------------------------------------------------------------------ #

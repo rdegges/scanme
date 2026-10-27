@@ -282,8 +282,11 @@ class Settings(BaseSettings):
     @field_validator("marketo_calls_per_20s")
     @classmethod
     def _marketo_window(cls, v: int) -> int:
-        if not 1 <= v <= 100:
-            raise ValueError("MARKETO_CALLS_PER_20S must be at least 1 and at most 100")
+        # A run stops when the window is spent, and the next one starts the event again with
+        # its lookup. One event's push (a token, the lookup, the upserts, the membership) must
+        # fit in one window, or its rows never get past the lookup.
+        if not 10 <= v <= 100:
+            raise ValueError("MARKETO_CALLS_PER_20S must be at least 10 and at most 100")
         return v
 
     @field_validator("marketo_daily_call_budget", mode="before")
