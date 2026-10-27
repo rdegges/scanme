@@ -283,6 +283,17 @@ async def test_a_program_that_is_not_understood_is_malformed(client, ledger, res
     await raises("malformed", client.get_program(1001))
 
 
+@pytest.mark.parametrize(
+    "returned",
+    [program_entry(999), program_entry(1001) | {"id": 10010}],
+    ids=["another-program", "another-id"],
+)
+async def test_an_answer_about_another_program_is_malformed(client, ledger, returned):
+    ledger.expect(TOKEN, token())
+    ledger.expect(GET_PROGRAM, ok([returned]), program_id=1001)
+    await raises("malformed", client.get_program(1001))
+
+
 @pytest.mark.parametrize("program_id", [0, -1, True, "1001", 1.5])
 async def test_get_program_refuses_a_bad_id_before_sending(client, program_id):
     with pytest.raises(ValueError, match="program_id"):
@@ -477,14 +488,46 @@ async def test_folder_paging_that_never_ends_is_malformed_at_the_page_cap(
     monkeypatch.setattr(client_module, "_MAX_FOLDER_PAGES", 3)
     full = ok([folder_entry(i, f"F{i}", 14) for i in range(1, MAX_ASSET_PAGE + 1)])
     ledger.expect(TOKEN, token())
-    for _ in range(3):
+    for _ in range(4):
         ledger.expect(FOLDERS, full)
     await raises("malformed", client.list_folders(14, 10))
-    assert client.calls == ["token"] + ["list_folders"] * 3  # no fourth page is asked for
+    # The cap's three pages, then the one that had to be empty; no fifth is asked for.
+    assert client.calls == ["token"] + ["list_folders"] * 4
 
 
-def test_the_folder_page_cap_holds_5000_nodes():
-    assert client_module._MAX_FOLDER_PAGES * MAX_ASSET_PAGE == 5000
+def _cap_pages() -> list[httpx.Response]:
+    """The real cap's worth of full pages: 25 x 200 = 5000 nodes."""
+    pages = []
+    for page in range(client_module._MAX_FOLDER_PAGES):
+        first = 1 + page * MAX_ASSET_PAGE
+        pages.append(
+            ok([folder_entry(i, f"F{i}", 14) for i in range(first, first + MAX_ASSET_PAGE)])
+        )
+    return pages
+
+
+@pytest.mark.parametrize(
+    "last",
+    [ok(None, warnings=NO_ASSETS), ok([]), failed("702", "No data found")],
+    ids=["no-result", "empty-result", "702"],
+)
+async def test_a_tree_of_exactly_5000_nodes_is_read_whole(client, ledger, last):
+    ledger.expect(TOKEN, token())
+    for page in _cap_pages():
+        ledger.expect(FOLDERS, page)
+    ledger.expect(FOLDERS, last)
+    folders = await client.list_folders(14, 10)
+    assert len(folders) == 5000 and len({f.id for f in folders}) == 5000
+    assert client.calls == ["token"] + ["list_folders"] * 26
+
+
+async def test_one_node_past_5000_is_malformed_and_not_returned(client, ledger):
+    ledger.expect(TOKEN, token())
+    for page in _cap_pages():
+        ledger.expect(FOLDERS, page)
+    ledger.expect(FOLDERS, ok([folder_entry(5001, "F5001", 14)]))
+    await raises("malformed", client.list_folders(14, 10))
+    assert client.calls == ["token"] + ["list_folders"] * 26
 
 
 async def test_a_603_on_a_later_folder_page_is_raised(client, ledger):

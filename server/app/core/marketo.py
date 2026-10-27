@@ -608,6 +608,8 @@ class StubMarketoClient:
         self._call("check", 0)
 
     async def get_program(self, program_id: int) -> ProgramInfo:
+        if not _is_id(program_id):
+            raise ValueError("program_id must be a positive integer")
         self._call("get_program", 0)
         if program_id not in self.programs:
             raise MarketoError("program_not_found")
@@ -637,6 +639,10 @@ class StubMarketoClient:
         return found
 
     async def get_channel(self, name: str) -> ChannelInfo:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("a channel name is required")
+        if _UNSAFE_URL.search(name):
+            raise MarketoError("unsupported_channel_name")
         self._call("get_channel", 0)
         if name not in self.channels:
             raise MarketoError("channel_not_found")
@@ -679,8 +685,9 @@ _LOOKUP_FIELDS = "id,email,unsubscribed,marketingSuspended"
 # More than 1000 matches is a 1003, so four pages of 300 hold any sound answer; a fifth allows
 # for an empty last page. A server that keeps paging after that is not understood.
 _MAX_LOOKUP_PAGES = 5
-# 5000 folders and programs under one root; a tree past that is refused as not understood, like
-# a lookup that keeps paging.
+# 5000 folders and programs under one root. One more page is read, which must be empty: it is
+# how a tree of exactly 5000 ends. A tree past that is refused as not understood, like a lookup
+# that keeps paging.
 _MAX_FOLDER_PAGES = 25
 _TOKEN_CODES = frozenset({"601", "602"})
 # Parsed defensively, as in core/oidc.py: an unexpected body is `malformed`, never a crash.
@@ -1246,7 +1253,10 @@ class LiveMarketoClient:
             raise MarketoError("program_not_found")
         if not isinstance(programs, list):
             raise _malformed()
-        return _program(programs[0])
+        program = _program(programs[0])
+        if program.id != program_id:  # an answer about another program is not understood
+            raise _malformed()
+        return program
 
     async def browse_programs(
         self, offset: int = 0, max_return: int = MAX_ASSET_PAGE, *, folder_id: int | None = None
@@ -1261,12 +1271,12 @@ class LiveMarketoClient:
         return [_program(entry) for entry in _asset_page(payload, max_return)]
 
     async def list_folders(self, root_id: int, max_depth: int) -> list[FolderInfo]:
-        """Pages until one is short, up to _MAX_FOLDER_PAGES; a tree that keeps paging is
-        `malformed`."""
+        """Pages until one is short. Past _MAX_FOLDER_PAGES full pages, only an empty page ends
+        the tree; anything more is `malformed`."""
         _check_folder_args(root_id, max_depth)
         root = json.dumps({"id": root_id, "type": "Folder"}, separators=(",", ":"))
         folders: list[FolderInfo] = []
-        for page in range(_MAX_FOLDER_PAGES):
+        for page in range(_MAX_FOLDER_PAGES + 1):
             payload = await self._read(
                 "list_folders",
                 _FOLDERS_PATH,
@@ -1278,6 +1288,8 @@ class LiveMarketoClient:
                 },
             )
             entries = _asset_page(payload, MAX_ASSET_PAGE)
+            if page == _MAX_FOLDER_PAGES and entries:
+                break
             folders += [_folder(entry) for entry in entries]
             if len(entries) < MAX_ASSET_PAGE:
                 return folders

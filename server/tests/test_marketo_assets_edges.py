@@ -296,7 +296,6 @@ async def test_the_stub_refuses_bad_folder_arguments_like_the_live_client(stub, 
     assert stub.calls == []
 
 
-@pytest.mark.xfail(reason="PROPOSED CONTRACT: stub get_program checks the id as live does")
 @pytest.mark.parametrize("program_id", [0, -1, True, "1001"])
 async def test_PROPOSED_CONTRACT_the_stub_refuses_a_bad_program_id_like_live(stub, program_id):
     """Live raises ValueError before sending; the stub answers program_not_found. A caller
@@ -305,7 +304,6 @@ async def test_PROPOSED_CONTRACT_the_stub_refuses_a_bad_program_id_like_live(stu
         await stub.get_program(program_id)
 
 
-@pytest.mark.xfail(reason="PROPOSED CONTRACT: stub get_channel checks the name as live does")
 @pytest.mark.parametrize("name", ["", "  ", None, "events@booth"])
 async def test_PROPOSED_CONTRACT_the_stub_refuses_a_bad_channel_name_like_live(stub, name):
     """Live: ValueError for a blank name, `unsupported_channel_name` for one the URL guard

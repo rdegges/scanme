@@ -8,10 +8,10 @@ the instance. `eval/marketo_smoke.py` stays the only write check.
 `--probe` (`make marketo-live-probe`) reads the instance's assets instead, to settle the asset
 reads' TBV facts: the channel steps of MARKETO_PROBE_CHANNEL, the type, length, and updateable
 flag of each field scanme writes, program counts by type and channel, whether sfdcName,
-startDate, and endDate are on 5 event programs, the folder tree under MARKETO_PROBE_FOLDER_ID,
-and whether Browse accepts filterType=folderId. Its hook allows the token POST and GETs of the
-asset and Describe routes only (so not even the lookup's POST), and it makes at most
-PROBE_MAX_CALLS calls. Exit 0 proves only that this credential could read these routes on that
+startDate, and endDate are on up to 3 programs of each event type, the folder tree under
+MARKETO_PROBE_FOLDER_ID, and what Browse with filterType=folderId lists for that folder. Its
+hook allows the token POST and GETs of the asset and Describe routes only (so not even the
+lookup's POST), and it makes at most PROBE_MAX_CALLS calls. Exit 0 proves only that this credential could read these routes on that
 date and that the client parsed the answers; it proves nothing about writes.
 
 What exit 0 proves: on the date run, this instance gave a token through a form body, accepted
@@ -74,13 +74,18 @@ _ENV = (
     "MARKETO_SMOKE_STATUS",
 )
 
-# The probe's calls: a token, Describe, the channel, up to BROWSE_PAGES pages of programs,
-# EVENT_SAMPLE programs, the folder pages, and one filtered Browse. With a token refetch (two
-# more calls), nine folder pages (1800 folders and programs) fit in PROBE_MAX_CALLS; a larger
+# The probe's calls: a token, Describe, the channel, up to BROWSE_PAGES pages of programs, up
+# to EVENT_SAMPLE event programs, the folder pages, and one filtered Browse. With a token
+# refetch (two more calls), eight folder pages (1600 folders and programs) fit in
+# PROBE_MAX_CALLS; a larger
 # tree fails as call_budget, so pick a narrower MARKETO_PROBE_FOLDER_ID.
 PROBE_MAX_CALLS = 25
 BROWSE_PAGES = 5
-EVENT_SAMPLE = 5
+# Dates differ by type (set on EventWithWebinar, null on Event on one instance), so each event
+# type is sampled on its own: SAMPLE_PER_TYPE each, EVENT_SAMPLE in all.
+SAMPLE_PER_TYPE = 3
+EVENT_SAMPLE = 6
+REPORTED_TYPES = ("Event", "EventWithWebinar")  # reported even when none were read
 FOLDER_DEPTH = 10  # the depth the program cache reads
 EVENT_TYPES = frozenset({"event", "eventwithwebinar", "webinar"})  # lowercased, no spaces
 PERMISSION_HINT = "API role lacks Read-Only Assets / Read-Only Lead"
@@ -139,10 +144,15 @@ async def refuse_writes(request: httpx.Request) -> None:
 
 def _probe_allowed(request: httpx.Request) -> bool:
     path, _, query = request.url.raw_path.partition(b"?")
+    # A method override is not a plain read, in any encoding of its name: the server decodes
+    # `%5Fmethod` to `_method`.
+    names = [name.lower() for name, _ in request.url.params.multi_items()]
+    if "_method" in names or b"_method" in query.lower():
+        return False
     if path == b"/identity/oauth/token":
         return request.method == "POST"
-    # A GET with a body or a method override is not a plain read.
-    if request.method != "GET" or request.content or b"_method" in query.lower():
+    # A GET with a body is not a plain read either.
+    if request.method != "GET" or request.content:
         return False
     return any(route.fullmatch(path) for route in _PROBE_GETS)
 
@@ -294,6 +304,21 @@ def _present(entry: Mapping[str, object], key: str) -> str:
     return "present" if entry.get(key) not in (None, "") else "absent"
 
 
+_SAMPLED_KEYS = ("sfdcName", "startDate", "endDate")
+
+
+async def _raw_program(client: LiveMarketoClient, program_id: int) -> Mapping[str, object]:
+    """Get Program's raw entry, because the client keeps no dates. It is still parsed, so the
+    shape is checked too, and it must be the program asked for."""
+    payload = await client._call("get_program", "GET", _PROGRAM_PATH.format(program_id))
+    result = payload.get("result")
+    if not (isinstance(result, list) and result and isinstance(result[0], Mapping)):
+        raise MarketoError("malformed")
+    if _program(result[0]).id != program_id:
+        raise MarketoError("malformed")
+    return result[0]
+
+
 async def _probe(client: LiveMarketoClient, custom: list[str], channel: str, root: int) -> bool:
     described = await client.describe_lead_fields()
     print("token: pass")
@@ -327,23 +352,34 @@ async def _probe(client: LiveMarketoClient, custom: list[str], channel: str, roo
         for value, count in sorted(Counter(getattr(p, key) for p in programs).items()):
             print(f"  {label} {value}: {count}")
 
-    events = sorted(
-        (p for p in programs if p.type.lower().replace(" ", "") in EVENT_TYPES),
-        key=lambda p: p.updated_at or datetime.min.replace(tzinfo=UTC),
-        reverse=True,
-    )[:EVENT_SAMPLE]
-    print(f"event programs sampled: {len(events)}")
-    for p in events:
-        # Raw, because the client keeps no dates; still parsed, so the shape is checked too.
-        payload = await client._call("get_program", "GET", _PROGRAM_PATH.format(p.id))
-        result = payload.get("result")
-        if not (isinstance(result, list) and result and isinstance(result[0], Mapping)):
-            raise MarketoError("malformed")
-        _program(result[0])
+    by_type: dict[str, list[ProgramInfo]] = {}
+    newest = sorted(
+        programs, key=lambda p: p.updated_at or datetime.min.replace(tzinfo=UTC), reverse=True
+    )
+    for p in newest:
+        if p.type.lower().replace(" ", "") in EVENT_TYPES:
+            by_type.setdefault(p.type, []).append(p)
+    print("event programs, sampled per type through Get Program:")
+    budget = EVENT_SAMPLE
+    for kind in sorted({*REPORTED_TYPES, *by_type}):
+        sample = by_type.get(kind, [])[: min(SAMPLE_PER_TYPE, budget)]
+        budget -= len(sample)
+        if not sample:
+            why = "the sample is spent" if kind in by_type else "none among the programs read"
+            print(f"  type {kind}: not sampled ({why})")
+            continue
+        found: Counter[str] = Counter()
+        for p in sample:
+            entry = await _raw_program(client, p.id)
+            present = [key for key in _SAMPLED_KEYS if _present(entry, key) == "present"]
+            found.update(present)
+            print(
+                f"  program {p.id} ({kind}): "
+                + ", ".join(f"{key} {_present(entry, key)}" for key in _SAMPLED_KEYS)
+            )
         print(
-            f"  program {p.id}: sfdcName {_present(result[0], 'sfdcName')}, "
-            f"startDate {_present(result[0], 'startDate')}, "
-            f"endDate {_present(result[0], 'endDate')}"
+            f"  type {kind}: "
+            + ", ".join(f"{key} on {found[key]} of {len(sample)}" for key in _SAMPLED_KEYS)
         )
 
     folders = await client.list_folders(root, FOLDER_DEPTH)
@@ -358,6 +394,8 @@ async def _probe(client: LiveMarketoClient, custom: list[str], channel: str, roo
             f"accepted; {len(filtered)} programs, {direct} directly in the folder, "
             f"{outside} outside the folder tree"
         )
+        if not filtered:
+            verdict += " (a folder that holds only subfolders lists none)"
     except MarketoError as exc:
         # Only Marketo's own error code for the request is a verdict on the filter. A denial,
         # an error a retry could clear, or an answer not understood leaves the question open,
@@ -365,7 +403,7 @@ async def _probe(client: LiveMarketoClient, custom: list[str], channel: str, roo
         if exc.code == "603" or exc.retryable or not exc.code.isdigit():
             raise
         verdict = f"failed ({exc.code})"
-    print(f"browse filterType=folderId: {verdict}")
+    print(f"browse filterType=folderId on folder {root} (direct children only): {verdict}")
     return True
 
 

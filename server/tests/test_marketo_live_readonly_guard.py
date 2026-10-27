@@ -719,8 +719,11 @@ def probe_folder(node_id, name, parent, kind="Folder"):
 
 
 PROGRAMS = [
-    probe_program(1001, day=20, sfdcName="Campaign", startDate="2026-10-20T00:00:00Z"),
-    probe_program(1002, "EventWithWebinar", day=21),
+    probe_program(1001, day=20, sfdcName="Campaign", startDate=None),
+    probe_program(
+        1002, "EventWithWebinar", day=21, startDate="2026-10-21T16:00:00Z",
+        endDate="2026-10-21T17:00:00Z",
+    ),
     probe_program(4242, folder=9111, day=5),
     probe_program(5, "Default", "Content", folder=9200),
     probe_program(6, "Email", "Email Send", folder=9200, status="unlocked"),
@@ -969,22 +972,25 @@ async def test_a_full_offline_probe_passes_and_prints_the_facts(capsys):
         "  type Event: 2",
         "  type EventWithWebinar: 1",
         "  channel Email Send: 1",
-        "event programs sampled: 3",
-        "  program 1001: sfdcName present, startDate present, endDate absent",
-        "  program 4242: sfdcName absent, startDate absent, endDate absent",
+        "event programs, sampled per type through Get Program:",
+        "  program 1001 (Event): sfdcName present, startDate absent, endDate absent",
+        "  program 4242 (Event): sfdcName absent, startDate absent, endDate absent",
+        "  type Event: sfdcName on 1 of 2, startDate on 0 of 2, endDate on 0 of 2",
+        "  program 1002 (EventWithWebinar): sfdcName absent, startDate present, endDate present",
+        "  type EventWithWebinar: sfdcName on 0 of 1, startDate on 1 of 1, endDate on 1 of 1",
         "folders under 9104: 3",
         "  2026 - Events (EVTS) [9104] programs=0",
         "    2026-10 [9110] programs=2",
         "    2026-11 [9111] programs=1",
-        "browse filterType=folderId: accepted; 3 programs, 0 directly in the folder, "
-        "0 outside the folder tree",
+        "browse filterType=folderId on folder 9104 (direct children only): accepted; "
+        "3 programs, 0 directly in the folder, 0 outside the folder tree",
         "calls: 9 (at most 25)",
         "PASS: read-only Marketo probe",
     ):
         assert line in out.splitlines(), line
-    # The newest event programs are sampled first.
-    sampled = [r.url.path for r in fake.requests if fake.name(r) == "program"]
-    assert sampled[0].endswith("/1002.json") and sampled[-1].endswith("/4242.json")
+    # Each type on its own, newest first.
+    sampled = [r.url.path.rsplit("/", 1)[1] for r in fake.requests if fake.name(r) == "program"]
+    assert sampled == ["1001.json", "4242.json", "1002.json"]
     for secret in (SECRET, TOKEN, "123-ABC-456", "Program 1001", "Campaign"):
         assert secret not in out
 
@@ -1028,7 +1034,7 @@ async def test_the_folder_filter_verdict(capsys, filter_answer, verdict):
         fake = FakeAssets(answers={"filter": filter_answer})
     code, out, _ = await run_probe(capsys, fake=fake)
     assert code == 0, out
-    assert f"browse filterType=folderId: {verdict}" in out
+    assert f"browse filterType=folderId on folder 9104 (direct children only): {verdict}" in out
 
 
 @pytest.mark.parametrize(
@@ -1057,13 +1063,32 @@ async def test_a_large_instance_reads_five_browse_pages_and_says_so(capsys):
     assert code == 0, out
     assert fake.names().count("programs") == script.BROWSE_PAGES == 5
     assert "programs: only the first 1000 were read" in out
-    assert fake.names().count("program") == script.EVENT_SAMPLE == 5
+    assert fake.names().count("program") == script.SAMPLE_PER_TYPE == 3
+    assert "  type EventWithWebinar: not sampled (none among the programs read)" in out
+    assert "(a folder that holds only subfolders lists none)" in out
+
+
+async def test_each_event_type_is_sampled_on_its_own_within_the_total(capsys):
+    """Three types with programs: three each until EVENT_SAMPLE (6) is spent."""
+    programs = [
+        *(probe_program(i, "Event", day=i) for i in range(1, 5)),
+        *(probe_program(10 + i, "EventWithWebinar", day=i) for i in range(1, 5)),
+        *(probe_program(20 + i, "webinar", day=i) for i in range(1, 5)),
+    ]
+    code, out, fake = await run_probe(capsys, fake=FakeAssets(programs=programs))
+    assert code == 0, out
+    assert fake.names().count("program") == script.EVENT_SAMPLE == 6
+    assert "  type Event: sfdcName on 0 of 3, startDate on 0 of 3, endDate on 0 of 3" in out
+    assert "  type webinar: not sampled (the sample is spent)" in out
 
 
 def _big_run(folder_pages: int) -> FakeAssets:
-    """Five full browse pages, a token that expires once (a refetch costs two calls), and a
-    folder tree that takes `folder_pages` pages, the last one short."""
-    programs = [probe_program(i, folder=9110) for i in range(1, 1001)]
+    """Five full browse pages with both event types, a token that expires once (a refetch
+    costs two calls), and a folder tree that takes `folder_pages` pages, the last one short."""
+    programs = [
+        probe_program(i, "Event" if i % 2 else "EventWithWebinar", folder=9110)
+        for i in range(1, 1001)
+    ]
     nodes = [probe_folder(ROOT_FOLDER, "Root", None)]
     nodes += [
         probe_folder(10_000 + i, f"F{i}", ROOT_FOLDER) for i in range(200 * (folder_pages - 1))
@@ -1073,18 +1098,19 @@ def _big_run(folder_pages: int) -> FakeAssets:
 
 
 async def test_the_worst_planned_run_fits_the_cap_exactly(capsys):
-    """A token refetch, five full browse pages, five events, nine folder pages, and the filter:
-    25 calls, and the run passes."""
-    fake = _big_run(folder_pages=9)
+    """A token refetch, five full browse pages, six sampled events, eight folder pages, and the
+    filter: 25 calls, and the run passes."""
+    fake = _big_run(folder_pages=8)
     code, out, _ = await run_probe(capsys, fake=fake)
     assert code == 0, out
-    assert fake.names().count("folders") == 9
+    assert fake.names().count("program") == 6
+    assert fake.names().count("folders") == 8
     assert len(fake.requests) == 25
     assert "calls: 25 (at most 25)" in out
 
 
 async def test_a_folder_tree_one_page_larger_runs_out_of_calls(capsys):
-    fake = _big_run(folder_pages=10)
+    fake = _big_run(folder_pages=9)
     code, out, _ = await run_probe(capsys, fake=fake)
     assert code == 1
     assert len(fake.requests) == 25
