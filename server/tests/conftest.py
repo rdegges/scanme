@@ -26,7 +26,12 @@ for _name in (
     "MARKETO_FIELD_LIST_UPLOAD_OPT_IN",
 ):
     os.environ[_name] = ""
-for _name in ("MARKETO_MAX_TRIES", "MARKETO_LEASE_SECONDS"):
+for _name in (
+    "MARKETO_MAX_TRIES",
+    "MARKETO_LEASE_SECONDS",
+    "MARKETO_CALLS_PER_20S",
+    "MARKETO_DAILY_CALL_BUDGET",
+):
     os.environ.pop(_name, None)
 # Nor Sumble or Anthropic for enrichment: tests that want a provider build it with fakes (or
 # select the stub) themselves.
@@ -129,7 +134,7 @@ _TABLES = (
     "lead_custom_value, lead, event_consent_notice, consent_notice, event_custom_field, event, "
     "idempotency_key, extraction_job, capture_image, refresh_token, auth_request, "
     "web_session, web_auth_transaction, admin_activity, company_settings, app_user, "
-    "marketo_connection, enrichment_quota"
+    "marketo_connection, enrichment_quota, marketo_call_usage"
 )
 
 

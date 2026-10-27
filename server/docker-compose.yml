@@ -100,6 +100,8 @@ services:
       MARKETO_FIELD_LIST_UPLOAD_OPT_IN: ${MARKETO_FIELD_LIST_UPLOAD_OPT_IN:-}
       MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
       MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
+      MARKETO_CALLS_PER_20S: ${MARKETO_CALLS_PER_20S:-80}
+      MARKETO_DAILY_CALL_BUDGET: ${MARKETO_DAILY_CALL_BUDGET:-}
       # Email enrichment (docs/self-hosting.md). Off unless server/.env sets ENRICHMENT_PROVIDER.
       # The api only queues lookups, but its boot check refuses a provider without its keys.
       ENRICHMENT_PROVIDER: ${ENRICHMENT_PROVIDER:-disabled}
@@ -191,6 +193,8 @@ services:
       MARKETO_FIELD_LIST_UPLOAD_OPT_IN: ${MARKETO_FIELD_LIST_UPLOAD_OPT_IN:-}
       MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
       MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
+      MARKETO_CALLS_PER_20S: ${MARKETO_CALLS_PER_20S:-80}
+      MARKETO_DAILY_CALL_BUDGET: ${MARKETO_DAILY_CALL_BUDGET:-}
     volumes:
       - .:/app
     depends_on:

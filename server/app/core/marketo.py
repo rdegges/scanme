@@ -3,7 +3,8 @@
 `MarketoClient` is the interface the sync worker and the portal's Check use. There are two:
 `StubMarketoClient` (in memory, tests and local development) and `LiveMarketoClient` (Marketo's
 REST API over one httpx client). Like the extraction provider, a client is pure transport: it
-never touches the database. Callers own eligibility, bindings, leases, backoff, and state.
+never touches the database. Callers own eligibility, bindings, leases, backoff, and state. The
+call budgets reach a client as its `before_call` hook, which `get_marketo_client` installs.
 
 Privacy: Marketo's responses can echo emails and field values, and its URLs can carry tokens.
 `MarketoError` therefore holds a code and a fixed message from `_CODES`, never Marketo's text;
@@ -21,7 +22,7 @@ import re
 import time
 import traceback
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
@@ -43,6 +44,9 @@ _CODES: dict[str, tuple[str, bool, str]] = {
     "606": ("rate_limit", True, "rate limit reached (100 calls per 20 seconds)"),
     "607": ("quota", True, "daily API quota reached"),
     "615": ("concurrency", True, "concurrent request limit reached"),
+    # scanme's own budgets (app.core.marketo_budget): refused before the request is sent.
+    "call_budget": ("rate_limit", True, "scanme's call budget for 20 seconds is spent"),
+    "daily_budget": ("quota", True, "scanme's daily call budget is spent"),
     "1001": ("record", False, "invalid value"),
     "1002": ("record", False, "missing value for a required field"),
     "1003": ("record", False, "invalid data"),
@@ -124,6 +128,8 @@ class MarketoClient(Protocol):
     name: str
     # One entry per Marketo request, in order; len(calls) is the call budget spent.
     calls: list[str]
+    # Awaited before every request; it raises a MarketoError to refuse one (the call budgets).
+    before_call: Callable[[], Awaitable[None]] | None
 
     async def lookup(self, emails: Sequence[str]) -> list[MarketoPerson]:
         """Every person whose email matches; more than one per email is an ambiguity."""
@@ -215,6 +221,7 @@ class StubMarketoClient:
             raise RuntimeError("the Marketo stub is for tests and local development only")
         self.fingerprint = _fingerprint("stub:", settings)
         self.calls: list[str] = []
+        self.before_call: Callable[[], Awaitable[None]] | None = None
         self.people: dict[int, dict[str, object]] = {}
         self.memberships: dict[tuple[int, int], str] = {}
         self._faults: dict[str, deque[MarketoError]] = {op: deque() for op in _OPERATIONS}
@@ -251,11 +258,13 @@ class StubMarketoClient:
         email = email.strip().lower()
         return [i for i, p in self.people.items() if p["email"] == email]
 
-    def _call(self, operation: str, size: int) -> None:
+    async def _call(self, operation: str, size: int) -> None:
         if self._closed:
             raise RuntimeError("the Marketo client is closed")
         if size > MAX_BATCH_RECORDS:
             raise ValueError(f"at most {MAX_BATCH_RECORDS} records per Marketo request")
+        if self.before_call is not None:
+            await self.before_call()
         self.calls.append(operation)
         if self._faults[operation]:
             raise self._faults[operation].popleft()
@@ -272,12 +281,12 @@ class StubMarketoClient:
         self.people[lead_id].update(fields)
 
     async def lookup(self, emails: Sequence[str]) -> list[MarketoPerson]:
-        self._call("lookup", len(emails))
+        await self._call("lookup", len(emails))
         wanted = {e.strip().lower() for e in emails}
         return [self._person(i) for i, p in sorted(self.people.items()) if p["email"] in wanted]
 
     async def upsert_by_email(self, records: Sequence[Mapping[str, object]]) -> list[UpsertResult]:
-        self._call("upsert_by_email", len(records))
+        await self._call("upsert_by_email", len(records))
         results = []
         for record in records:
             email = str(record["email"])
@@ -303,7 +312,7 @@ class StubMarketoClient:
         return results
 
     async def update_by_id(self, records: Sequence[Mapping[str, object]]) -> list[UpsertResult]:
-        self._call("update_by_id", len(records))
+        await self._call("update_by_id", len(records))
         results = []
         for record in records:
             lead_id = int(record["id"])
@@ -319,7 +328,7 @@ class StubMarketoClient:
     async def set_program_status(
         self, program_id: int, status_name: str, lead_ids: Sequence[int]
     ) -> list[MembershipResult]:
-        self._call("set_program_status", len(lead_ids))
+        await self._call("set_program_status", len(lead_ids))
         results = []
         for lead_id in lead_ids:
             key = (program_id, lead_id)
@@ -335,7 +344,7 @@ class StubMarketoClient:
         return results
 
     async def check(self, program_id: int, status_name: str) -> None:
-        self._call("check", 0)
+        await self._call("check", 0)
 
     async def aclose(self) -> None:
         self._closed = True
@@ -482,10 +491,11 @@ class LiveMarketoClient:
     """Marketo's REST API (spec MKT-1) through the httpx client it is given, which it then owns
     and closes. Constructing it sends nothing; the token is fetched on first use.
 
-    Every request goes through `_send`: one entry in `calls`, a CALL_TIMEOUT deadline, the URL
-    hook, and the HTTP and JSON layers. `_call` adds the bearer token and the envelope layer,
-    and refetches the token once on 601/602. The client retries nothing else and never sleeps:
-    backoff belongs to the caller (`next_attempt_at`), so 606/607/615 are raised at once. Only
+    Every request goes through `_send`: the `before_call` hook, one entry in `calls`, a
+    CALL_TIMEOUT deadline, the URL hook, and the HTTP and JSON layers. `_call` adds the bearer
+    token and the envelope layer, and refetches the token once on 601/602. The client retries
+    nothing else and never sleeps: backoff belongs to the caller (`next_attempt_at`), so
+    606/607/615 are raised at once. Only
     httpx errors, the deadline, and parse errors are caught. Each becomes a MarketoError that is
     raised after its `except` block ends, so the error has no cause or context to print."""
 
@@ -501,6 +511,7 @@ class LiveMarketoClient:
         _require_live_settings(s)
         self.fingerprint = _fingerprint("", s)
         self.calls: list[str] = []
+        self.before_call: Callable[[], Awaitable[None]] | None = None
         self.call_timeout = CALL_TIMEOUT
         self.check_timeout = CHECK_TIMEOUT
         self._base = s.marketo_base_url.strip().rstrip("/")
@@ -538,6 +549,8 @@ class LiveMarketoClient:
             # Encoded here, the way chunk_records measures it, so the size bound is exact.
             content = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
             headers["Content-Type"] = "application/json"
+        if self.before_call is not None:
+            await self.before_call()
         self.calls.append(operation)
         failure = None
         try:
@@ -760,15 +773,24 @@ class LiveMarketoClient:
 
 
 def get_marketo_client() -> MarketoClient | None:
-    """The configured client, or None when Marketo is disabled. The worker holds one for its
-    lifetime (arq on_startup/on_shutdown)."""
+    """The configured client, or None when Marketo is disabled, with the call budgets as its
+    `before_call` hook. The worker holds one for its lifetime (arq on_startup/on_shutdown), so
+    its 20-second window spans its runs."""
+    client: MarketoClient
     if settings.marketo_provider == "stub":
-        return StubMarketoClient()
-    if settings.marketo_provider == "live":
+        client = StubMarketoClient()
+    elif settings.marketo_provider == "live":
         _require_live_settings(settings)  # before an HTTP client exists that would need closing
         # httpx's own timeout is a backstop; asyncio.timeout bounds each call (CALL_TIMEOUT).
-        return LiveMarketoClient(settings, httpx.AsyncClient(timeout=CALL_TIMEOUT))
-    return None
+        client = LiveMarketoClient(settings, httpx.AsyncClient(timeout=CALL_TIMEOUT))
+    else:
+        return None
+    from app.core.marketo_budget import CallBudget  # it imports this module
+
+    client.before_call = CallBudget(
+        settings.marketo_calls_per_20s, settings.marketo_daily_call_budget
+    )
+    return client
 
 
 # --- log redaction -------------------------------------------------------------------------- #

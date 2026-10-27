@@ -53,7 +53,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core import activity, consent, export
+from app.core import activity, consent, export, marketo_budget
 from app.core import events as event_ops
 from app.core.extraction import valid_email
 from app.core.lead_views import custom_values_by_lead
@@ -990,8 +990,8 @@ async def retry_failed(
 # --- the claim (MKT-4) ---------------------------------------------------------------------- #
 
 CLAIM_BATCH = 100
-# A claim this old belongs to a worker that died. One run makes at most 40 calls of at most
-# 30 s each (MKT-1), so a live run finishes well inside it.
+# A claim this old belongs to a worker that died. The sync cron's timeout (app.worker) cuts a
+# live run off before it.
 CLAIM_STALE_AFTER = timedelta(minutes=30)
 STALE_CLAIM_ERROR = "stale_claim: the worker did not finish"
 
@@ -1330,10 +1330,10 @@ async def run_dry(db: AsyncSession, claim: Claim, connection: Connection) -> Dry
 
 # --- the sync worker (MKT-1, MKT-3, MKT-4) -------------------------------------------------- #
 
-# One run makes at most 40 Marketo calls, each bounded by 30 s (MKT-1). The cron's timeout and
-# the stale-claim age are both longer than 40 x 30 s, so a run that is still alive keeps its
-# claims.
-MAX_CALLS_PER_RUN = 40
+# Each Marketo call is bounded by 30 s (MKT-1). The client's call budgets (app.core.
+# marketo_budget) are the ceiling: a run stops when the 20-second window is spent, and the next
+# run resumes. The cron's timeout, below the stale-claim age, cuts off a run that Marketo slows
+# down, and the cancelled run gives back what it did not send.
 CALL_TIMEOUT_SECONDS = 30
 # A row that waits on another worker's creation lease looks again this soon, or when the lease
 # runs out, whichever comes first (MKT-3).
@@ -1350,9 +1350,13 @@ _THROTTLES = frozenset({"rate_limit", "concurrency", "quota"})
 
 def backoff(error: MarketoError, attempts: int) -> timedelta:
     """How long a row waits after `error`: past Marketo's window for its throttles (606: 100
-    calls in 20 s; 615: 10 concurrent requests; 607: the daily quota), and exponential in the
-    attempts for a transient failure. Jittered, so a backlog does not come back in step. The
-    wait is a `next_attempt_at`; the worker never sleeps."""
+    calls in 20 s; 615: 10 concurrent requests; 607: the daily quota), to the next budget day
+    when scanme's own daily budget is spent, and exponential in the attempts for a transient
+    failure. Jittered, so a backlog does not come back in step. The wait is a
+    `next_attempt_at`; the worker never sleeps."""
+    if error.code == "daily_budget":
+        at = now()
+        return marketo_budget.next_reset(at) - at + timedelta(seconds=random.uniform(0, 600))
     base, spread = {"606": (20, 10), "615": (5, 10), "607": (3600, 600)}.get(
         error.code, (min(30 * 2 ** max(attempts - 1, 0), 900), 15)
     )
@@ -1393,7 +1397,8 @@ class _Checked:
 
 
 class _Stop(Exception):
-    """End the run: Marketo throttled it (`error`), or the call budget is spent (None)."""
+    """End the run: Marketo throttled it or the daily budget is spent (`error`), or the
+    20-second window is spent (None)."""
 
     def __init__(self, error: MarketoError | None = None):
         super().__init__()
@@ -1570,13 +1575,13 @@ class _Run:
             return pushes, None, error
 
     async def _call(self, operation: str, *args):
-        if self.spent() >= MAX_CALLS_PER_RUN:
-            raise _Stop()
         error: MarketoError | None = None
         try:
             async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
                 return await getattr(self.client, operation)(*args)
         except MarketoError as exc:
+            if exc.code == "call_budget":
+                raise _Stop() from None  # the window is spent: the next run resumes
             error = exc
         except TimeoutError:
             pass

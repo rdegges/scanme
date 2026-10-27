@@ -542,6 +542,16 @@ class MarketoSync(Base):
     updated_at: Mapped[datetime] = _created()
 
 
+class MarketoCallUsage(Base):
+    """Marketo requests reserved on one budget day (UTC-06:00); kept only while
+    MARKETO_DAILY_CALL_BUDGET is set (app.core.marketo_budget)."""
+
+    __tablename__ = "marketo_call_usage"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class EnrichmentJob(Base):
     """One email lookup for one lead (spec ENR-2). `claim_token` names the worker attempt that
     may write; `candidates` holds at most three ranked candidates and never their sources.

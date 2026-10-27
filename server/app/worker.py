@@ -599,9 +599,10 @@ async def sweep_marketo_backstop(ctx: dict) -> int:
     return await _sweep_marketo(backstop=True)
 
 
-# One sync run makes at most 40 calls of at most 30 s each (spec MKT-1). The timeout is above
-# that and below the 30-minute stale-claim age, so a run that is cut off has stopped before
-# another worker may take over its claims.
+# A sync run's calls are paced by the client's call budgets, each one at most 30 s (spec
+# MKT-1). The timeout is below the 30-minute stale-claim age, so a run that is cut off has
+# stopped before another worker may take over its claims, and it gives back what it did not
+# send.
 MARKETO_SYNC_TIMEOUT_SECONDS = 25 * 60
 
 

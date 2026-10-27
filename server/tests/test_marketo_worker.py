@@ -24,6 +24,7 @@ from app.core.marketo import (
     StubMarketoClient,
     connection_fingerprint,
 )
+from app.core.marketo_budget import CallBudget
 from app.database import SessionLocal, engine
 from app.deps import CurrentUser
 from app.models import AdminActivity, Event, ExtractionJob, Lead, MarketoPerson, MarketoSync
@@ -727,14 +728,14 @@ async def test_each_call_is_bounded_by_its_timeout(stub, monkeypatch):
     assert row.last_error == "Marketo timeout: Marketo did not answer in time"
 
 
-async def test_a_run_makes_at_most_40_calls(stub):
+async def test_a_run_stops_when_its_20_second_window_is_spent(stub):
     owner = await _owner()
     leads = []
     for n in range(15):  # three calls per event batch: 15 batches would need 45
         _, lead_id = await _queued(owner, stub.fingerprint, f"budget{n:02d}@example.com")
         leads.append(lead_id)
+    stub.before_call = CallBudget(40, None, clock=lambda: 0.0)
     run = await _run(stub)
-    assert marketo_sync.MAX_CALLS_PER_RUN == 40
     assert len(stub.calls) == run.calls == 40
     assert run.synced == 13
     states = [await _row(lead_id) for lead_id in leads]
@@ -1214,10 +1215,9 @@ def test_the_cron_is_registered_every_minute_once_with_a_bounded_timeout():
     assert job.minute == set(range(60))
     assert job.max_tries == 1  # the durable budget is the row's attempts
     assert job.timeout_s == MARKETO_SYNC_TIMEOUT_SECONDS
-    # A run cut off by its timeout leaves claims that go stale only after it is dead, and a
-    # whole run of 40 calls of 30 seconds fits inside it.
+    # A run cut off by its timeout leaves claims that go stale only after it is dead.
     assert (
-        marketo_sync.MAX_CALLS_PER_RUN * marketo_sync.CALL_TIMEOUT_SECONDS
+        marketo_sync.CALL_TIMEOUT_SECONDS
         < MARKETO_SYNC_TIMEOUT_SECONDS
         < marketo_sync.CLAIM_STALE_AFTER.total_seconds()
     )

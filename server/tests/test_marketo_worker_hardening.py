@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from app.config import Settings, settings
 from app.core import marketo_sync
 from app.core.marketo import MarketoError, UpsertResult
+from app.core.marketo_budget import WINDOW_SECONDS, CallBudget
 from app.database import SessionLocal
 from app.models import MarketoPerson
 from app.worker import sweep_marketo_eligibility
@@ -737,7 +738,8 @@ async def test_a_due_retried_row_is_reached_while_fresh_events_keep_arriving(stu
     every run. A row that spent one attempt on a transient error and has been due the longest
     must be reached within a few runs; the run must not put it behind every newer event. A
     budget stop refunds its attempt, so a fewest-attempts-first order never lets it catch up."""
-    monkeypatch.setattr(marketo_sync, "MAX_CALLS_PER_RUN", 3)  # lookup, upsert, membership
+    clock = [0.0]
+    stub.before_call = CallBudget(3, None, clock=lambda: clock[0])  # lookup, upsert, membership
     owner = await _owner()
     _, old = await _queued(owner, stub.fingerprint, "old.retry@example.com")
     await _sql(
@@ -747,6 +749,7 @@ async def test_a_due_retried_row_is_reached_while_fresh_events_keep_arriving(stu
     )
     for n in range(4):
         await _queued(owner, stub.fingerprint, f"fresh{n}@example.com")
+        clock[0] += WINDOW_SECONDS  # a fresh window for each run
         assert (await _run(stub)).synced == 1  # the budget covers exactly one event
         if (await _row(old)).state == "synced":
             break
