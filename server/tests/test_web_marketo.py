@@ -649,7 +649,8 @@ async def test_the_preview_is_rendered_live_and_never_stored(browser, marketo_on
     monkeypatch.setattr(marketo, "get_marketo_client", no_client)
     lead_id = await _lead(
         event_id, owner, email="preview.person@example.com", first_name="Preview",
-        company="Fictional Preview Co",
+        company="Fictional Preview Co", consent_basis="consent", consent_method="legacy_toggle",
+        consent_decision="granted",
     )
     await sweep_marketo_eligibility({})
     before = await _sync_columns(lead_id)
