@@ -580,6 +580,14 @@ async def processing_hold(db: AsyncSession, lead: Lead) -> str | None:
     return (await processing_holds(db, [lead]))[lead.id]
 
 
+def marketing_opt_in(lead: Lead) -> bool:
+    """Whether the Marketo push may send List Upload Opt-In (MKT-2 amendment): a grant on a
+    consent basis, nothing weaker. Writing that field runs Marketo's opt-in logic, so a lead
+    that is processable on legitimate interest, or was never asked, is pushed without it."""
+    _, decision = effective(lead.consent_method, lead.consent_decision)
+    return decision == "granted" and lead.consent_basis == "consent"
+
+
 # --- warnings (CON-6) ----------------------------------------------------------------------- #
 
 

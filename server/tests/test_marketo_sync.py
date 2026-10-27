@@ -784,7 +784,8 @@ async def test_the_payload_is_raw_while_the_csv_stays_neutralized(marketo_on, mo
     monkeypatch.setattr(settings, "marketo_field_list_upload_opt_in", "listUploadOptIn")
     named = marketo_sync.marketo_payload(lead, custom)
     assert named["conferenceNotes__c"] == "Notes: =2+2 inside notes; booth_zone: B; Hot lead: yes"
-    assert named["listUploadOptIn"] == "Yes"
+    # Legitimate interest, never asked: pushed without the opt-in (tests/test_marketo_opt_in.py).
+    assert "listUploadOptIn" not in named
     assert marketo_sync.payload_digest(named) != digest
 
 
