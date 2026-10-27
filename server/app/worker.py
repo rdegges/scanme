@@ -6,6 +6,10 @@ tests), and writes the structured result back to the lead — filling only field
 hasn't already edited, routing low-confidence/incomplete results to needs_review, and
 retaining the original for human review. `ping` remains for broker liveness checks.
 
+Two arq workers run from this module. `WorkerSettings` runs extraction, enrichment and the
+storage sweeps. `MarketoWorkerSettings` runs only the Marketo crons, on its own queue and its
+own service, so a burst of extraction work cannot hold them up.
+
 Single-tenant: the worker reads/writes with a plain session (one deployment = one company,
 no RLS), so a future GC sweep can scan all queued jobs / orphaned images freely.
 """
@@ -16,10 +20,12 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from pathlib import Path
 
+from alembic.script import ScriptDirectory
 from arq import Retry, cron
 from arq.connections import RedisSettings
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -650,13 +656,63 @@ async def enrich_leads(ctx: dict) -> int:
 
 
 async def startup(ctx: dict) -> None:
-    """Refuse to run with Marketo settings this process cannot honor (spec MKT-1), then hold one
-    client for the worker's lifetime and record its connection as the current one (MKT-3).
-    The arq CLI configures its own logger after importing this module, so its handler gets the
+    """Refuse to run with integration settings this process cannot honor (spec MKT-1). The arq
+    CLI configures its own logger after importing this module, so its handler gets the
     redaction filter here: arq's job-failure lines (the exception text and traceback) never
     reach the root handler."""
     install_log_redaction(logging.getLogger("arq"))
     check_worker_runtime(settings)
+
+
+# The Marketo worker can start before the API's preDeployCommand has migrated the database.
+MIGRATION_POLL_SECONDS = 5
+_MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+
+
+async def _database_revisions() -> set[str]:
+    async with SessionLocal() as db:
+        return set((await db.execute(text("SELECT version_num FROM alembic_version"))).scalars())
+
+
+async def wait_for_migrations() -> None:
+    """Wait until the database is at this code's migration head, checking every
+    MIGRATION_POLL_SECONDS with a log line. It never exits: a worker that exits at startup can
+    fail its Render deploy. A revision this code does not know means the database is ahead (a
+    newer API migrated it): the worker runs, with a warning."""
+    script = ScriptDirectory(str(_MIGRATIONS))
+    heads = set(script.get_heads())
+    known = {revision.revision for revision in script.walk_revisions()}
+    while True:
+        try:
+            current = await _database_revisions()
+            seen = ", ".join(sorted(current)) or "no revision"
+        except Exception as exc:  # noqa: BLE001 — not migrated or not reachable yet: wait
+            current, seen = set(), f"unreadable ({type(exc).__name__})"
+        if current == heads:
+            return
+        if current - known:
+            logger.warning(
+                "marketo worker: database at %s, unknown to this code (head %s); assuming the "
+                "database is ahead and starting",
+                seen, ", ".join(sorted(heads)),
+            )
+            return
+        logger.info(
+            "marketo worker: waiting for migrations (database at %s, code at %s); next check "
+            "in %d s",
+            seen, ", ".join(sorted(heads)), MIGRATION_POLL_SECONDS,
+        )
+        await asyncio.sleep(MIGRATION_POLL_SECONDS)
+
+
+async def marketo_startup(ctx: dict) -> None:
+    """The same checks, then hold one client for the worker's lifetime and record its
+    connection as the current one (MKT-3), once the database is migrated. With Marketo
+    disabled it reads nothing and stays up, idle: a worker that exits is restarted by Render
+    in a loop."""
+    await startup(ctx)
+    if settings.marketo_provider != "disabled":
+        await wait_for_migrations()
     ctx["marketo"] = get_marketo_client()
     if ctx["marketo"] is not None:
         from app.core import marketo_sync
@@ -674,29 +730,12 @@ async def shutdown(ctx: dict) -> None:
 class WorkerSettings:
     functions = [ping, extract_vision]
     on_startup = startup
-    on_shutdown = shutdown
     cron_jobs = [
         cron(sweep_stuck_jobs, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}),
         cron(sweep_capture_images, minute=set(range(60)), second=30),
         cron(sweep_browser_credentials, minute=set(range(0, 60, 5)), second=45),
         cron(sweep_storage_measurements, minute=set(range(2, 60, 10)), second=15),
         cron(sweep_admin_activity, minute={12}, second=30),
-        cron(sweep_marketo_eligibility, minute=set(range(60)), second=50),
-        cron(
-            sweep_marketo_backstop,
-            minute={37},
-            second=20,
-            timeout=MARKETO_BACKSTOP_TIMEOUT_SECONDS,
-        ),
-        # The durable retry budget is each row's `attempts`, enforced by the claim; ARQ never
-        # retries a run.
-        cron(
-            sync_marketo_leads,
-            minute=set(range(60)),
-            second=5,
-            timeout=MARKETO_SYNC_TIMEOUT_SECONDS,
-            max_tries=1,
-        ),
         # Like the Marketo push: each job's `attempts` is the retry budget, never ARQ's.
         cron(
             enrich_leads,
@@ -715,3 +754,35 @@ class WorkerSettings:
     # attempts left; if it was cut off on its last attempt, the sweep fails it and sends the
     # lead to review (B2).
     job_timeout = settings.extraction_job_timeout_seconds
+
+
+class MarketoWorkerSettings:
+    """The Marketo sweep, backstop (with the purge) and sync crons, and the Marketo client. Run
+    one instance. The `marketo_sync` rows in Postgres are the queue; arq only schedules the
+    runs, so a lost Redis job loses no work. With Marketo disabled the worker stays up and the
+    crons find nothing to do."""
+
+    queue_name = "arq:marketo"
+    on_startup = marketo_startup
+    on_shutdown = shutdown
+    cron_jobs = [
+        cron(sweep_marketo_eligibility, minute=set(range(60)), second=50),
+        cron(
+            sweep_marketo_backstop,
+            minute={37},
+            second=20,
+            timeout=MARKETO_BACKSTOP_TIMEOUT_SECONDS,
+        ),
+        # The durable retry budget is each row's `attempts`, enforced by the claim; ARQ never
+        # retries a run.
+        cron(
+            sync_marketo_leads,
+            minute=set(range(60)),
+            second=5,
+            timeout=MARKETO_SYNC_TIMEOUT_SECONDS,
+            max_tries=1,
+        ),
+    ]
+    redis_settings = RedisSettings.from_dsn(settings.redis_url)
+    # No job's result is read.
+    keep_result = 0
