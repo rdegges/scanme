@@ -87,6 +87,11 @@ def test_each_worker_has_exactly_its_own_crons():
     }
     assert not _crons(worker.WorkerSettings) & MARKETO_CRONS
     assert not getattr(worker.MarketoWorkerSettings, "functions", [])
+    (sweep,) = [
+        job for job in worker.MarketoWorkerSettings.cron_jobs
+        if job.coroutine is worker.sweep_marketo_eligibility
+    ]
+    assert sweep.timeout_s == 120
 
 
 def test_the_marketo_worker_has_its_own_queue_and_keeps_no_results():
