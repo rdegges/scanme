@@ -11,8 +11,9 @@ flag of each field scanme writes, program counts by type and channel, whether sf
 startDate, and endDate are on up to 3 programs of each event type, the folder tree under
 MARKETO_PROBE_FOLDER_ID, and what Browse with filterType=folderId lists for that folder. Its
 hook allows the token POST and GETs of the asset and Describe routes only (so not even the
-lookup's POST), and it makes at most PROBE_MAX_CALLS calls. Exit 0 proves only that this credential could read these routes on that
-date and that the client parsed the answers; it proves nothing about writes.
+lookup's POST), and it makes at most PROBE_MAX_CALLS calls. Exit 0 proves only that this
+credential could read these routes on that date and that the client parsed the answers; it
+proves nothing about writes.
 
 What exit 0 proves: on the date run, this instance gave a token through a form body, accepted
 the read requests the client makes, has the fields scanme writes (present and updateable) and
