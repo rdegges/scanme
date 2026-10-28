@@ -823,10 +823,10 @@ class WorkerSettings:
 
 
 class MarketoWorkerSettings:
-    """The Marketo tick (sweep, then sync) and backstop (with the purge) crons, and the Marketo
-    client. Run one instance. The `marketo_sync` rows in Postgres are the queue; arq only
-    schedules the runs, so a lost Redis job loses no work. With Marketo disabled the worker
-    stays up and the crons find nothing to do."""
+    """The Marketo tick (sweep, then sync), backstop (with the purge), and program refresh crons,
+    the Refresh list job, and the Marketo client. Run one instance. The `marketo_sync` rows in
+    Postgres are the queue; arq only schedules the runs, so a lost Redis job loses no work. With
+    Marketo disabled the worker stays up and the crons find nothing to do."""
 
     queue_name = "arq:marketo"
     on_startup = marketo_startup
