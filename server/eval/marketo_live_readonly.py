@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import sys
+import urllib.parse
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
@@ -145,10 +146,11 @@ async def refuse_writes(request: httpx.Request) -> None:
 
 def _probe_allowed(request: httpx.Request) -> bool:
     path, _, query = request.url.raw_path.partition(b"?")
-    # A method override is not a plain read, in any encoding of its name: the server decodes
-    # `%5Fmethod` to `_method`.
-    names = [name.lower() for name, _ in request.url.params.multi_items()]
-    if "_method" in names or b"_method" in query.lower():
+    # A method override is not a plain read, in any encoding or position of its name: the
+    # server decodes `%5Fmethod` to `_method`, and a header can carry an override too.
+    if b"_method" in urllib.parse.unquote_to_bytes(query).lower():
+        return False
+    if any(name.lower() == "x-http-method-override" for name in request.headers.keys()):
         return False
     if path == b"/identity/oauth/token":
         return request.method == "POST"
@@ -348,6 +350,14 @@ async def _probe(client: LiveMarketoClient, custom: list[str], channel: str, roo
             break
     else:
         print(f"programs: only the first {len(programs)} were read")
+    # Offset paging can list a program twice (one created between two pages shifts the next
+    # page); every count and the sample use each id once, the first time it was listed.
+    first: dict[int, ProgramInfo] = {}
+    for p in programs:
+        first.setdefault(p.id, p)
+    if repeated := len(programs) - len(first):
+        print(f"programs: {repeated} listed more than once by Browse, counted once")
+    programs = list(first.values())
     print(f"programs: {len(programs)}")
     for label, key in (("type", "type"), ("channel", "channel")):
         for value, count in sorted(Counter(getattr(p, key) for p in programs).items()):

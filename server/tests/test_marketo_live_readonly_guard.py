@@ -930,6 +930,31 @@ async def test_the_probe_hook_refuses_anything_off_its_list(request_):
     assert fake.requests == []
 
 
+@pytest.mark.parametrize(
+    "request_",
+    [
+        httpx.Request("GET", BASE + "/rest/asset/v1/programs.json?%5Fmethod%5B%5D=POST"),
+        httpx.Request("GET", BASE + "/rest/asset/v1/programs.json?%5fmethod%5b0%5d=POST"),
+        httpx.Request("GET", BASE + "/rest/asset/v1/programs.json?%5Fmethod%20=DELETE"),
+        httpx.Request("GET", BASE + "/rest/asset/v1/programs.json?%5Fmethod%00=DELETE"),
+        httpx.Request("GET", BASE + "/rest/asset/v1/programs.json?a=1;%5Fmethod=DELETE"),
+        httpx.Request(
+            "GET", BASE + "/rest/asset/v1/programs.json",
+            headers={"X-HTTP-Method-Override": "POST"},
+        ),
+    ],
+    ids=["brackets", "indexed", "trailing-space", "nul", "semicolon", "override-header"],
+)
+async def test_the_probe_hook_refuses_any_method_override(request_):
+    """One check removes the class: `_method` anywhere in the decoded query, or the override
+    header, is refused before the transport sees the request."""
+    fake = Sink()
+    async with probe_client(fake) as http:
+        with pytest.raises(script.ReadOnlyRefusal):
+            await http.send(request_)
+    assert fake.requests == []
+
+
 async def test_a_refused_request_spends_no_probe_budget():
     fake = Sink()
     async with probe_client(fake) as http:
@@ -1066,6 +1091,29 @@ async def test_a_large_instance_reads_five_browse_pages_and_says_so(capsys):
     assert fake.names().count("program") == script.SAMPLE_PER_TYPE == 3
     assert "  type EventWithWebinar: not sampled (none among the programs read)" in out
     assert "(a folder that holds only subfolders lists none)" in out
+
+
+async def test_a_program_browse_lists_twice_is_counted_and_sampled_once(capsys):
+    full = [probe_program(1, day=28), *(probe_program(i, "Default", "Content") for i in
+                                         range(2, 201))]
+    second = [probe_program(1, day=28), probe_program(300, day=27)]
+    pages = [httpx.Response(200, json={"success": True, "result": rows}) for rows in (full, second)]
+    code, out, fake = await run_probe(
+        capsys, fake=FakeAssets(programs=[*full, second[1]], filtered=[],
+                                answers={"programs": pages})
+    )
+    assert code == 0, out
+    lines = out.splitlines()
+    assert "programs: 1 listed more than once by Browse, counted once" in lines
+    assert "programs: 201" in lines and "  type Event: 2" in lines
+    sampled = [r.url.path.rsplit("/", 1)[1] for r in fake.requests if fake.name(r) == "program"]
+    assert sampled == ["1.json", "300.json"]
+
+
+async def test_no_repeat_line_when_browse_lists_each_program_once(capsys):
+    code, out, _ = await run_probe(capsys)
+    assert code == 0, out
+    assert "listed more than once" not in out
 
 
 async def test_each_event_type_is_sampled_on_its_own_within_the_total(capsys):
