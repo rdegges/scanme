@@ -391,7 +391,7 @@ async def test_after_a_folder_change_the_hourly_run_rebuilds_a_complete_list(
 
 @pytest.mark.parametrize("folder_ids", ["999999", "14"], ids=["not-found", "tree-too-big"])
 async def test_the_hourly_run_does_not_retry_a_stop_on_the_folder_setting(
-    marketo_on, monkeypatch, folder_ids
+    marketo_on, monkeypatch, folder_ids, caplog
 ):
     folders(monkeypatch, folder_ids)
     stub = StubMarketoClient()
@@ -408,6 +408,26 @@ async def test_the_hourly_run_does_not_retry_a_stop_on_the_folder_setting(
     again = await marketo_assets.refresh(stub)
     assert again.outcome == "stopped" and stub.calls == ["list_folders"]
     assert (await _state()).failures == 2
+
+    # The worker job says the hourly run will not retry it.
+    import logging
+
+    monkeypatch.setattr(logging.getLogger("app.core.marketo_assets"), "disabled", False)
+
+    class Kept(StubMarketoClient):
+        async def aclose(self):
+            pass
+
+    if folder_ids == "14":
+        folders(monkeypatch, "999999")  # the stub has no folder 14 either: not found
+    monkeypatch.setattr(marketo, "get_marketo_client", lambda: Kept())
+    with caplog.at_level("INFO", logger="app.core.marketo_assets"):
+        result = await marketo_assets.run_refresh(start=True)
+    [record] = [r for r in caplog.records if "refresh stopped" in r.getMessage()]
+    assert record.levelname == "WARNING"
+    assert record.getMessage() == (
+        f"marketo programs: refresh stopped ({result.stop}); the hourly run does not retry it"
+    )
 
 
 async def test_a_spent_daily_budget_is_a_pause_logged_at_info(marketo_on, monkeypatch, caplog):
@@ -870,6 +890,29 @@ async def test_the_company_page_says_a_run_is_under_way_or_the_folders_changed(
         "<p>The folders changed after the last complete list. The next hourly run rebuilds it.</p>"
         in page.text
     )
+
+
+async def test_the_company_page_says_to_fix_a_folder_setting_stop(
+    browser, marketo_on, monkeypatch
+):
+    await web_login(browser, "owner@example.com")
+    folders(monkeypatch, "999999")
+    stub = StubMarketoClient()
+    for _ in range(2):
+        assert (await marketo_assets.refresh(stub)).stop == "folder_not_found"
+    state = await _state()
+    assert state.run_started_at is not None  # a run in progress, stopped on the setting
+    page = await _company(browser)
+    assert (
+        "<dt>Refresh</dt><dd>Stopped on the folder setting. The hourly run does not try again. "
+        "Fix MARKETO_PROGRAM_FOLDER_IDS or the folder in Marketo, then use Refresh list. Until a "
+        "run ends, the list can still show programs that were removed in Marketo.</dd>"
+    ) in page.text
+    assert (
+        f"at {_human_time(state.stopped_at, 'UTC')}. Fix the folder setting, then use Refresh "
+        "list; 2 runs in a row stopped on an error.</dd>"
+    ) in page.text
+    assert "minute 53" not in page.text and "continues from there" not in page.text
 
 
 # --- Refresh list --------------------------------------------------------------------------- #

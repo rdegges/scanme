@@ -487,6 +487,11 @@ async def run_refresh(*, start: bool) -> Refresh:
             "marketo programs: refresh complete, %d kept, %d outside the folders",
             result.kept, result.outside,
         )
+    elif result.outcome == "stopped" and result.stop in _SETTING_STOPS:
+        logger.warning(
+            "marketo programs: refresh stopped (%s); the hourly run does not retry it",
+            result.stop,
+        )
     elif result.outcome == "stopped":
         log = logger.info if result.stop in _PAUSES else logger.warning
         log("marketo programs: refresh stopped (%s); the next run resumes", result.stop)
@@ -507,6 +512,7 @@ class Summary:
     stopped_at: datetime | None
     failures: int
     folders_changed: bool = False  # the setting differs from the folders of the last run
+    setting_stop: bool = False  # the last run stopped on the folder setting
 
 
 async def summary(db: AsyncSession) -> Summary | None:
@@ -538,6 +544,7 @@ async def summary(db: AsyncSession) -> Summary | None:
         stopped_at=state.stopped_at,
         failures=state.failures,
         folders_changed=state.folders != _folders_key(settings.marketo_program_folders),
+        setting_stop=state.stop in _SETTING_STOPS,
     )
 
 
