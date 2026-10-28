@@ -23,7 +23,7 @@
     <div class="{% if 'dates' in differs %}differs{% endif %}"><dt>Dates</dt><dd>{{ conflict.starts_at.isoformat() }}{% if conflict.ends_at %} → {{ conflict.ends_at.isoformat() }}{% endif %} ({{ conflict.timezone }})</dd></div>
     <div class="{% if 'location' in differs %}differs{% endif %}"><dt>Location</dt><dd>{{ conflict.location or "—" }}</dd></div>
     <div class="{% if 'description' in differs %}differs{% endif %}"><dt>Description</dt><dd>{{ conflict.description or "—" }}</dd></div>
-    <div class="{% if 'campaign_name' in differs %}differs{% endif %}"><dt>Campaign name</dt><dd>{{ conflict.campaign_name or "—" }}</dd></div>
+    <div class="{% if 'campaign_name' in differs %}differs{% endif %}"><dt>Campaign name</dt><dd>{{ conflict_campaign or "—" }}</dd></div>
     <div class="{% if 'leaderboard_enabled' in differs %}differs{% endif %}"><dt>Leaderboard</dt><dd>{{ "On" if conflict.leaderboard_enabled else "Off" }}</dd></div>
     <div class="{% if 'auto_enrich' in differs %}differs{% endif %}"><dt>Email lookup</dt><dd>{{ "On" if conflict.auto_enrich else "Off" }}</dd></div>
     <div><dt>Status</dt><dd>{{ conflict.status | capitalize }}</dd></div>
@@ -63,9 +63,15 @@
     <textarea id="description" name="description" maxlength="4000" rows="3">{{ values.description }}</textarea>
   </div>
   <div class="field">
+    {% if program_campaign %}
+    <label for="campaign_name">Campaign name</label>
+    <input id="campaign_name" name="campaign_name" type="text" value="{{ program_campaign }}" readonly aria-describedby="campaign-help">
+    <p id="campaign-help" class="field-help">The name of the event’s Marketo program. To change it, choose another program on the <a href="/admin/events/{{ event.id }}/marketo">Marketo page</a>. {% if sfdc_campaign %}SFDC campaign: {{ sfdc_campaign }}. {% elif event.marketo_sfdc_campaign_id is none %}No SFDC campaign is linked to the program in Marketo yet. {% endif %}Included in exports for downstream upload workflows.</p>
+    {% else %}
     <label for="campaign_name">Campaign name <span class="field-help inline">optional</span></label>
     <input id="campaign_name" name="campaign_name" type="text" maxlength="200" value="{{ values.campaign_name }}" aria-describedby="campaign-help">
     <p id="campaign-help" class="field-help">Included in exports for downstream upload workflows.{% if mode == "duplicate" %} Cleared for the copy.{% endif %}</p>
+    {% endif %}
   </div>
   <div class="field checkbox">
     <input id="leaderboard_enabled" name="leaderboard_enabled" type="checkbox" {% if values.leaderboard_enabled %}checked{% endif %}>

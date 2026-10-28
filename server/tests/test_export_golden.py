@@ -1,4 +1,5 @@
-"""Golden bytes for the Marketo CSV export (docs/M4_EXPORT.md).
+"""Golden bytes for the Marketo CSV export (docs/M4_EXPORT.md) and the JSON export's event
+fields (docs/api.md).
 
 The consent model widens what a lead can record, but leads in the states that existed before it
 must export exactly the bytes they did. The rows are written directly, the way the code before
@@ -10,6 +11,9 @@ no regenerate switch, and a change here is a contract change to review, not a re
 import uuid
 from datetime import UTC, datetime
 
+from sqlalchemy import text
+
+from app.config import settings
 from app.models import Lead, LeadCustomValue
 from tests.helpers import auth, create_event, otp_login
 
@@ -117,4 +121,45 @@ async def test_csv_export_bytes_match_the_golden_literal(client, db_session):
     r = await client.get(f"/v1/events/{eid}/export?format=csv", headers=auth(token))
     assert r.status_code == 200, r.text
     assert r.headers["x-export-rows"] == "4"
+    assert r.content == GOLDEN_CSV
+
+
+# Everything before the leads. With Marketo off the stored campaign (none here) and no program;
+# with a Checked program its name is the campaign (AI-4170).
+GOLDEN_JSON_HEAD = (
+    '{{"event_id":"{eid}","event_name":"Golden Booth","campaign_name":null,'
+    '"event_description":null,"marketo_program_id":null,"marketo_program_name":null,'
+    '"sfdc_campaign_id":null,"count":5,"leads":['
+)
+GOLDEN_JSON_HEAD_PROGRAM = (
+    '{{"event_id":"{eid}","event_name":"Golden Booth","campaign_name":"evt_261118_example_summit",'
+    '"event_description":null,"marketo_program_id":4821,'
+    '"marketo_program_name":"evt_261118_example_summit","sfdc_campaign_id":"701000000000004821",'
+    '"count":5,"leads":['
+)
+
+
+async def _json_head(client, token, eid) -> str:
+    r = await client.get(f"/v1/events/{eid}/export?format=json", headers=auth(token))
+    assert r.status_code == 200, r.text
+    return r.content.decode()[: r.content.decode().index('"leads":[') + len('"leads":[')]
+
+
+async def test_json_export_event_fields_match_the_golden_literal(client, db_session, monkeypatch):
+    token, eid = await _seed(client, db_session)
+    assert await _json_head(client, token, eid) == GOLDEN_JSON_HEAD.format(eid=eid)
+    monkeypatch.setattr(settings, "marketo_provider", "stub")
+    await db_session.execute(
+        text(
+            "UPDATE event SET campaign_name = 'Free text', marketo_program_id = 4821, "
+            "marketo_program_name = 'evt_261118_example_summit', "
+            "marketo_sfdc_campaign_id = '701000000000004821', "
+            "marketo_sfdc_campaign_name = '261118 evt_example_summit' WHERE id = :id"
+        ),
+        {"id": uuid.UUID(eid)},
+    )
+    await db_session.commit()
+    assert await _json_head(client, token, eid) == GOLDEN_JSON_HEAD_PROGRAM.format(eid=eid)
+    # The CSV carries no campaign, so its bytes stay the golden ones.
+    r = await client.get(f"/v1/events/{eid}/export?format=csv", headers=auth(token))
     assert r.content == GOLDEN_CSV
