@@ -2489,7 +2489,10 @@ def _outcome(row) -> str:
     member = row.membership_outcome and said(
         _MEMBERSHIP_TEXT, row.membership_outcome, row.membership_code
     )
-    if (row.upsert_outcome, row.membership_outcome) == ("created", "applied"):
+    if row.membership_outcome == "kept":
+        # The lead is no longer hot, and Marketo keeps the hot status it has: never lowered.
+        text = f"Kept at {row.sent_member_status or 'its program status'} in Marketo"
+    elif (row.upsert_outcome, row.membership_outcome) == ("created", "applied"):
         text = "Added to Marketo and to the program"
     elif upsert and member:
         text = f"{upsert}, {member}"
