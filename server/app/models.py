@@ -554,8 +554,9 @@ class MarketoCallUsage(Base):
 
 class MarketoProgram(Base):
     """A cached Marketo program (app.core.marketo_assets): metadata only, no personal data.
-    `updated_at` is Marketo's; `fetched_at` is when scanme last read the program. Browse sends
-    no sfdc fields, so only a Check writes them."""
+    `updated_at` is Marketo's; `fetched_at` is when scanme last read the program; `listed_at` is
+    when a refresh last kept it from Browse (NULL for a program only a Check stored). Browse
+    sends no sfdc fields, so only a Check writes them."""
 
     __tablename__ = "marketo_program"
 
@@ -574,6 +575,7 @@ class MarketoProgram(Base):
     sfdc_name: Mapped[str | None] = mapped_column(Text)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    listed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MarketoChannel(Base):

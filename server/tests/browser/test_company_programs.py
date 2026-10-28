@@ -88,6 +88,10 @@ async def test_the_program_list_shows_as_of_and_refresh_list_queues_once(
         "The next run continues from there."
     )
     assert await stop.locator(".error-inline").evaluate(CONTRAST) >= 4.5
+    await expect(_row(page, "Refresh")).to_have_text(
+        "Paused. The run at minute 53 of each hour continues it. Until it ends, the list can "
+        "still show programs that were removed in Marketo."
+    )
     await page.screenshot(
         path=str(ARTIFACTS / f"company-programs-{width}-{theme}.png"), full_page=True
     )

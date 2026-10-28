@@ -41,7 +41,7 @@ from typing import Literal
 
 from arq import create_pool
 from arq.connections import RedisSettings
-from sqlalchemy import case, delete, distinct, func, select, update
+from sqlalchemy import case, delete, distinct, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -94,7 +94,9 @@ _STOPS = {
 
 
 # Stops that are part of normal running: not counted as failures.
-_PAUSES = frozenset({"page_cap", "deadline", "marketo-call_budget"})
+_PAUSES = frozenset({"page_cap", "deadline", "marketo-call_budget", "marketo-daily_budget"})
+# Stops that only an operator can clear (the folder setting): the hourly run does not retry them.
+_SETTING_STOPS = frozenset({"folder_tree", "folder_not_found"})
 
 
 def stop_message(code: str) -> str:
@@ -169,7 +171,9 @@ def _folders_key(folders: tuple[int, ...]) -> str:
 # --- writes -------------------------------------------------------------------------------- #
 
 
-def _program_row(connection_id: uuid.UUID, p: ProgramInfo, path: str | None, stamp: datetime):
+def _program_row(
+    connection_id: uuid.UUID, p: ProgramInfo, path: str | None, stamp: datetime, *, listed: bool
+):
     return {
         "connection_id": connection_id,
         "program_id": p.id,
@@ -184,6 +188,7 @@ def _program_row(connection_id: uuid.UUID, p: ProgramInfo, path: str | None, sta
         "sfdc_name": p.sfdc_name,
         "updated_at": p.updated_at,
         "fetched_at": stamp,
+        "listed_at": stamp if listed else None,
     }
 
 
@@ -198,6 +203,7 @@ async def _upsert_programs(db: AsyncSession, rows: list[dict], *, from_check: bo
     }
     if from_check:
         # Check knows the sfdc link but not the folder path: a path stays while the folder does.
+        # It never lists a program: `listed_at` stays as a refresh left it.
         columns |= {
             "sfdc_id": new.sfdc_id,
             "sfdc_name": new.sfdc_name,
@@ -209,6 +215,7 @@ async def _upsert_programs(db: AsyncSession, rows: list[dict], *, from_check: bo
             "sfdc_id": func.coalesce(new.sfdc_id, old.sfdc_id),
             "sfdc_name": func.coalesce(new.sfdc_name, old.sfdc_name),
             "folder_path": new.folder_path,
+            "listed_at": new.listed_at,
         }
     columns["fetched_at"] = new.fetched_at
     await db.execute(
@@ -245,7 +252,7 @@ async def store_checked(
     if checked is None or checked.program is None:
         return
     stamp = now()
-    row = _program_row(connection_id, checked.program, None, stamp)
+    row = _program_row(connection_id, checked.program, None, stamp, listed=False)
     await _upsert_programs(db, [row], from_check=True)
     if checked.channel is not None and checked.channel.name == checked.program.channel:
         await _upsert_channel(db, connection_id, checked.channel, stamp)
@@ -257,8 +264,11 @@ async def store_checked(
 async def _claim(
     db: AsyncSession, connection_id: uuid.UUID, folders: str, *, start: bool
 ) -> _Run | Literal["busy", "idle"]:
-    """Take the refresh lease and the run in progress, or start one (only when `start`).
-    "busy": another run holds the lease. "idle": nothing to resume, and not `start`."""
+    """Take the refresh lease and the run in progress, or start one: when `start`, or when the
+    folders changed since the last run started (so the hourly run rebuilds the list for new
+    folders). "busy": another run holds the lease. "idle": nothing to resume and not `start`,
+    or the last run stopped on the folder setting, which only the nightly run and Refresh list
+    retry."""
     await db.execute(
         insert(MarketoProgramRefresh)
         .values(connection_id=connection_id, folders=folders)
@@ -275,13 +285,16 @@ async def _claim(
     stamp = now()
     if state.lease_until is not None and state.lease_until > stamp:
         return "busy"
-    if state.run_started_at is not None and state.folders != folders:
-        state.run_started_at = None  # the folders changed: what it read is no longer the list
-    if state.run_started_at is None:
+    if state.folders != folders:
+        # What the list holds, and any run in progress, belong to other folders: start again.
+        state.run_started_at, state.next_offset, state.run_outside = stamp, 0, 0
+        state.folders = folders
+    elif not start and state.stop in _SETTING_STOPS:
+        return "idle"
+    elif state.run_started_at is None:
         if not start:
             return "idle"
         state.run_started_at, state.next_offset, state.run_outside = stamp, 0, 0
-        state.folders = folders
     state.lease_token, state.lease_until = uuid.uuid4(), stamp + _LEASE
     return _Run(connection_id, state.lease_token, state.run_started_at, state.next_offset)
 
@@ -339,6 +352,7 @@ async def _read_programs(client, run: _Run, paths, sessions) -> None:
                 p,
                 None if paths is None else paths[(p.folder_type, p.folder_id)],
                 stamp,
+                listed=True,
             )
             for p in unique
             if paths is None or (p.folder_type, p.folder_id) in paths
@@ -357,13 +371,17 @@ async def _read_programs(client, run: _Run, paths, sessions) -> None:
 
 
 async def _read_channels(client, run: _Run, sessions) -> None:
-    """Drop the programs this run did not see, then read each kept program's channel that this
-    run has not read yet (a resumed run reads only the rest)."""
+    """Drop the programs this run did not list (a program only a Check stored included), then
+    read each kept program's channel that this run has not read yet (a resumed run reads only
+    the rest)."""
     c, p = MarketoChannel, MarketoProgram
     async with sessions() as db, db.begin():
         await _hold(db, run)
         await db.execute(
-            delete(p).where(p.connection_id == run.connection_id, p.fetched_at < run.started_at)
+            delete(p).where(
+                p.connection_id == run.connection_id,
+                or_(p.listed_at.is_(None), p.listed_at < run.started_at),
+            )
         )
         names = set(
             (
@@ -488,6 +506,7 @@ class Summary:
     stop: str | None  # why the last run stopped, when it did
     stopped_at: datetime | None
     failures: int
+    folders_changed: bool = False  # the setting differs from the folders of the last run
 
 
 async def summary(db: AsyncSession) -> Summary | None:
@@ -518,6 +537,7 @@ async def summary(db: AsyncSession) -> Summary | None:
         stop=state.stop,
         stopped_at=state.stopped_at,
         failures=state.failures,
+        folders_changed=state.folders != _folders_key(settings.marketo_program_folders),
     )
 
 

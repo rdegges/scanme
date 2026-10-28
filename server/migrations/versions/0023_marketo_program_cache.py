@@ -1,7 +1,8 @@
 """The Marketo program and channel cache, and its refresh state (app.core.marketo_assets).
 
 `marketo_program` and `marketo_channel` hold program metadata and channel statuses per Marketo
-connection, no personal data. `marketo_program_refresh` holds one row per connection: the run
+connection, no personal data. `marketo_program.listed_at` is set only when a refresh keeps the
+program from Browse; a program that only a Check stored has none. `marketo_program_refresh` holds one row per connection: the run
 in progress (where it resumes), the last complete run, and the lease that keeps two runs apart.
 Every row goes with its connection.
 
@@ -34,6 +35,7 @@ def upgrade() -> None:
             sfdc_name TEXT,
             updated_at TIMESTAMPTZ,
             fetched_at TIMESTAMPTZ NOT NULL,
+            listed_at TIMESTAMPTZ,
             PRIMARY KEY (connection_id, program_id)
         )
         """

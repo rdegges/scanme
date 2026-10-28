@@ -225,7 +225,11 @@ async def test_a_second_complete_run_changes_nothing_but_the_stamps(marketo_on, 
 
     def strip(rows):
         return {
-            k: {c: v for c, v in vars(r).items() if c not in ("fetched_at", "_sa_instance_state")}
+            k: {
+                c: v
+                for c, v in vars(r).items()
+                if c not in ("fetched_at", "listed_at", "_sa_instance_state")
+            }
             for k, r in rows.items()
         }
 
