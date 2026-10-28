@@ -22,7 +22,8 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol, runtime_checkable
 
 import httpx
@@ -34,6 +35,8 @@ from app.core.guardrails import is_hosted, live_marketo_problems
 # rest is headroom for the request envelope).
 MAX_BATCH_RECORDS = 300
 MAX_BATCH_BYTES = 900 * 1024
+# Get Programs and Get Folders return at most 200 records per page.
+MAX_ASSET_PAGE = 200
 
 # code -> (kind, retryable, fixed message). The message is all scanme stores or logs.
 _CODES: dict[str, tuple[str, bool, str]] = {
@@ -51,6 +54,7 @@ _CODES: dict[str, tuple[str, bool, str]] = {
     "1006": ("record", False, "field not found"),
     "1007": ("record", False, "more than one person matches"),
     "1037": ("record", False, "already at or past this program status"),
+    "702": ("not_found", False, "no data found for the search"),
     "http_5xx": ("transient", True, "Marketo server error"),
     "http_status": ("protocol", False, "unexpected HTTP status from Marketo"),
     "connection": ("transient", True, "could not reach Marketo"),
@@ -58,6 +62,7 @@ _CODES: dict[str, tuple[str, bool, str]] = {
     "malformed": ("protocol", False, "response not understood"),
     "program_not_found": ("config", False, "program not found"),
     "status_not_found": ("config", False, "status not found in the program's channel"),
+    "channel_not_found": ("config", False, "channel not found"),
     "unsupported_channel_name": (
         "config",
         False,
@@ -119,6 +124,63 @@ class MembershipResult:
     code: str | None = None
 
 
+@dataclass(frozen=True)
+class ProgramInfo:
+    """A program as Get Program and Browse Programs describe it. `folder_*` is the folder or
+    program it sits in. Optional fields that Marketo leaves out or sends empty are None."""
+
+    id: int
+    name: str
+    type: str
+    channel: str
+    status: str | None
+    workspace: str | None
+    folder_id: int
+    folder_type: Literal["Folder", "Program"]
+    url: str | None
+    sfdc_id: str | None = None
+    sfdc_name: str | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class FolderInfo:
+    """One node of Get Folders: a folder, or a program. Adobe marks `name` as not applicable to
+    programs, so it can be None. `folder_type` is Marketo's own label (Zone, Marketing Folder,
+    Marketing Program, and others), kept as sent."""
+
+    id: int
+    name: str | None
+    type: Literal["Folder", "Program"]
+    path: str | None
+    parent_id: int | None
+    folder_type: str | None = None
+
+
+@dataclass(frozen=True)
+class ChannelStatus:
+    name: str
+    step: int | None
+    success: bool | None
+    hidden: bool | None
+
+
+@dataclass(frozen=True)
+class ChannelInfo:
+    name: str
+    statuses: tuple[ChannelStatus, ...]
+
+
+@dataclass(frozen=True)
+class FieldInfo:
+    """A lead field from Describe Lead (describe2). `updateable` is True only when Marketo
+    answered the JSON boolean true."""
+
+    data_type: str | None
+    length: int | None
+    updateable: bool
+
+
 @runtime_checkable
 class MarketoClient(Protocol):
     name: str
@@ -143,6 +205,31 @@ class MarketoClient(Protocol):
 
     async def check(self, program_id: int, status_name: str) -> None:
         """Raise MarketoError unless these credentials can read the program and its status."""
+        ...
+
+    async def get_program(self, program_id: int) -> ProgramInfo:
+        """The program, or MarketoError `program_not_found`."""
+        ...
+
+    async def browse_programs(
+        self, offset: int = 0, max_return: int = MAX_ASSET_PAGE, *, folder_id: int | None = None
+    ) -> list[ProgramInfo]:
+        """One page of the programs the API user can see, or only those directly in `folder_id`
+        (not in its subfolders); a page shorter than max_return is the last. Browse sends no
+        sfdcId or sfdcName: those come from get_program."""
+        ...
+
+    async def list_folders(self, root_id: int, max_depth: int) -> list[FolderInfo]:
+        """The folder `root_id` and everything up to `max_depth` levels below it, programs
+        included. Callers pass the depth: Marketo's default is 2."""
+        ...
+
+    async def get_channel(self, name: str) -> ChannelInfo:
+        """The channel's statuses, or MarketoError `channel_not_found`."""
+        ...
+
+    async def describe_lead_fields(self) -> dict[str, FieldInfo]:
+        """Every lead field by its REST API name."""
         ...
 
     async def aclose(self) -> None: ...
@@ -190,10 +277,183 @@ def connection_fingerprint(s: Settings) -> str | None:
 
 
 _OPERATIONS = frozenset(
-    {"lookup", "upsert_by_email", "update_by_id", "set_program_status", "check"}
+    {
+        "lookup",
+        "upsert_by_email",
+        "update_by_id",
+        "set_program_status",
+        "check",
+        "get_program",
+        "browse_programs",
+        "list_folders",
+        "get_channel",
+        "describe_lead_fields",
+    }
 )
 # Test triggers live under the reserved .example TLD only, so no real address can fire one.
 _SKIP_DOMAIN = re.compile(r"skip-(\d{3,4})\.example")
+
+# --- the stub's assets ------------------------------------------------------------------------ #
+
+# An instance shaped like a real events team's: a year folder, a folder per month of events,
+# and programs of every type. The Events channel's statuses, steps, and flags are those a real
+# instance showed on 2026-10-27 (several statuses share a step, and the hot-lead status is the
+# booth visit's step, marked success). Stub data only: no code default comes from here.
+STUB_EVENTS_CHANNEL = "Events"
+STUB_EVENTS_FOLDER = 9104  # 2026 - Events (EVT)
+STUB_PROGRAM_NO_SFDC = 4242
+STUB_HIDDEN_STATUS = "Invited"
+# (name, step, success, hidden)
+_STUB_EVENT_STATUSES = (
+    ("Not in Program", 0, False, False),
+    (STUB_HIDDEN_STATUS, 10, False, True),
+    ("Waitlisted", 20, False, False),
+    ("Registered", 20, True, False),
+    ("Registration Error", 20, False, False),
+    ("Cold Import", 20, False, False),
+    ("MOps - Move", 20, False, False),
+    ("No Show", 30, True, False),
+    ("Attended", 30, True, False),
+    ("Visited Booth", 30, False, False),
+    ("Visited Booth - Hot Lead", 30, True, False),
+    ("Requested a Demo", 30, True, False),
+    ("Watched On-Demand", 50, True, False),
+    ("Watched On-Demand - Ungated", 50, True, False),
+    ("Booked Demo", 60, True, False),
+)
+_STUB_CHANNELS = {
+    STUB_EVENTS_CHANNEL: _STUB_EVENT_STATUSES,
+    "Webinar": (
+        ("Not in Program", 0, False, False),
+        ("Registered", 20, False, False),
+        ("No Show", 30, False, False),
+        ("Attended", 40, True, False),
+        ("Attended On-demand", 40, True, False),
+    ),
+    "Content": (("Not in Program", 0, False, False), ("Engaged", 10, True, False)),
+    "Email Send": (
+        ("Not in Program", 0, False, False),
+        ("Member", 10, False, False),
+        ("Engaged", 20, True, False),
+    ),
+    "Nurture": (
+        ("Not in Program", 0, False, False),
+        ("Member", 10, False, False),
+        ("Engaged", 20, True, False),
+    ),
+}
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+           "September", "October", "November", "December")
+# (id, name, parent id, Marketo's folderType); 9110-9121 are the months of 2026 under
+# STUB_EVENTS_FOLDER.
+_STUB_FOLDERS = (
+    (9099, "Marketing Activities", None, "Zone"),
+    (9100, "Default", 9099, "Zone"),
+    (9101, "MAIN", 9100, "Marketing Folder"),
+    (9102, "Active Marketing Programs", 9101, "Marketing Folder"),
+    (9103, "2026 Active Marketing Programs", 9102, "Marketing Folder"),
+    (STUB_EVENTS_FOLDER, "2026 - Events (EVT)", 9103, "Marketing Folder"),
+    (9105, "2026 - Webinars (WBNR)", 9103, "Marketing Folder"),
+    (9106, "2026 - Content (CONT)", 9103, "Marketing Folder"),
+    (9107, "2025 Active Marketing Programs", 9102, "Marketing Folder"),
+    (9108, "2025 - Events (EVT)", 9107, "Marketing Folder"),
+    (9109, "Operational Programs", 9101, "Marketing Folder"),
+    *(
+        (9109 + m, f"2026 - EVT - {m:02d} - {_MONTHS[m - 1]}", STUB_EVENTS_FOLDER,
+         "Marketing Folder")
+        for m in range(1, 13)
+    ),
+    (9122, "2026 - EVT - Local Meetups", STUB_EVENTS_FOLDER, "Marketing Folder"),
+)
+# (type, channel, status) by kind of program.
+_STUB_KINDS = {
+    "event": ("Event", STUB_EVENTS_CHANNEL, None),
+    "webinar": ("EventWithWebinar", "Webinar", None),
+    "content": ("Default", "Content", None),
+    "email": ("Email", "Email Send", "unlocked"),
+    "nurture": ("Engagement", "Nurture", "on"),
+}
+# The program ids the rest of the suite uses, so a Check against them finds a program.
+_STUB_NAMED_PROGRAMS = (
+    (1001, "evt_261027_example_summit", "event", 9119),
+    (STUB_PROGRAM_NO_SFDC, "evt_261030_partner_meetup", "event", 9119),
+    (1, "eml_2026_newsletter", "email", 9109),
+    (2, "nur_2026_welcome", "nurture", 9109),
+    (7, "web_260312_example_webinar", "webinar", 9105),
+    (9, "cnt_2026_whitepaper", "content", 9106),
+    (12, "evt_260610_example_roadshow", "event", 9115),
+    (13, "evt_260714_example_meetup", "event", 9116),
+    (14, "evt_260818_example_conference", "event", 9117),
+    (77, "evt_251105_example_expo", "event", 9108),
+    (1234, "evt_260922_example_workshop", "event", 9118),
+)
+STUB_LEAD_FIELDS = {
+    "id": FieldInfo("integer", None, False),
+    "email": FieldInfo("email", 255, True),
+    "unsubscribed": FieldInfo("boolean", None, True),
+    "marketingSuspended": FieldInfo("boolean", None, True),
+    **{
+        name: FieldInfo("string", 255, True)
+        for name in ("firstName", "lastName", "title", "company", "country", "state")
+    },
+    "phone": FieldInfo("phone", 255, True),
+    "mobilePhone": FieldInfo("phone", 255, True),
+    "Conference_Notes__c": FieldInfo("text", None, True),
+    "listUploadOptIn": FieldInfo("string", 255, True),
+}
+
+
+def _stub_programs() -> dict[int, ProgramInfo]:
+    """274 programs: the named ones above, 12 events in each month of 2026, meetups, webinars,
+    content, 2025 events, and operational programs."""
+    rows = list(_STUB_NAMED_PROGRAMS)
+    for month in range(1, 13):
+        rows += [
+            (20000 + month * 100 + i, f"evt_26{month:02d}{i + 1:02d}_event_{i + 1}", "event",
+             9109 + month)
+            for i in range(12)
+        ]
+    rows += [(29000 + i, f"evt_2026_meetup_{i + 1}", "event", 9122) for i in range(4)]
+    rows += [(30000 + i, f"web_2026_webinar_{i + 1}", "webinar", 9105) for i in range(40)]
+    rows += [(31000 + i, f"cnt_2026_content_{i + 1}", "content", 9106) for i in range(30)]
+    rows += [(32000 + i, f"evt_2025_event_{i + 1}", "event", 9108) for i in range(30)]
+    rows += [(33000 + i, f"eml_ops_{i + 1}", "email", 9109) for i in range(10)]
+    rows += [(33100 + i, f"nur_ops_{i + 1}", "nurture", 9109) for i in range(5)]
+    programs = {}
+    for program_id, name, kind, folder_id in rows:
+        type_, channel, status = _STUB_KINDS[kind]
+        linked = channel == STUB_EVENTS_CHANNEL and program_id != STUB_PROGRAM_NO_SFDC
+        programs[program_id] = ProgramInfo(
+            id=program_id,
+            name=name,
+            type=type_,
+            channel=channel,
+            status=status,
+            workspace="Default",
+            folder_id=folder_id,
+            folder_type="Folder",
+            url=f"https://app.marketo.invalid/#PG{program_id}A1",
+            sfdc_id=f"701{program_id:015d}" if linked else None,
+            sfdc_name=name if linked else None,
+            updated_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(hours=program_id % 7919),
+        )
+    return programs
+
+
+def _stub_folders(programs: Mapping[int, ProgramInfo]) -> list[FolderInfo]:
+    """Every folder, then every program as a node under its folder, as Get Folders lists
+    them."""
+    paths: dict[int, str] = {}
+    nodes = []
+    for folder_id, name, parent_id, folder_type in _STUB_FOLDERS:
+        paths[folder_id] = f"{paths.get(parent_id, '')}/{name}"
+        nodes.append(
+            FolderInfo(folder_id, name, "Folder", paths[folder_id], parent_id, folder_type)
+        )
+    for p in programs.values():
+        path = f"{paths[p.folder_id]}/{p.name}"
+        nodes.append(FolderInfo(p.id, p.name, "Program", path, p.folder_id, "Marketing Program"))
+    return nodes
 
 
 class StubMarketoClient:
@@ -206,7 +466,10 @@ class StubMarketoClient:
     - Email domains: `skip-<code>.example` fails that record with <code>;
       `unsubscribed.example` and `suspended.example` create people with that flag set.
 
-    Calls scanme never makes (delete, unsubscribe; MKT-6) raise and are still recorded."""
+    Calls scanme never makes (delete, unsubscribe; MKT-6) raise and are still recorded.
+
+    Asset reads answer from `programs`, `folders`, `channels`, and `lead_fields`, a fresh copy
+    of the fixture above per instance, so a test can add or remove what it needs."""
 
     name = "stub"
 
@@ -220,6 +483,13 @@ class StubMarketoClient:
         self._faults: dict[str, deque[MarketoError]] = {op: deque() for op in _OPERATIONS}
         self._next_id = 1
         self._closed = False
+        self.programs = _stub_programs()
+        self.folders = _stub_folders(self.programs)
+        self.channels = {
+            name: ChannelInfo(name, tuple(ChannelStatus(*status) for status in statuses))
+            for name, statuses in _STUB_CHANNELS.items()
+        }
+        self.lead_fields = dict(STUB_LEAD_FIELDS)
 
     def fail_next(self, operation: str, error: MarketoError) -> None:
         if operation not in _OPERATIONS:
@@ -337,6 +607,51 @@ class StubMarketoClient:
     async def check(self, program_id: int, status_name: str) -> None:
         self._call("check", 0)
 
+    async def get_program(self, program_id: int) -> ProgramInfo:
+        if not _is_id(program_id):
+            raise ValueError("program_id must be a positive integer")
+        self._call("get_program", 0)
+        if program_id not in self.programs:
+            raise MarketoError("program_not_found")
+        return self.programs[program_id]
+
+    async def browse_programs(
+        self, offset: int = 0, max_return: int = MAX_ASSET_PAGE, *, folder_id: int | None = None
+    ) -> list[ProgramInfo]:
+        _check_page(offset, max_return, folder_id)
+        self._call("browse_programs", 0)
+        programs = [
+            replace(p, sfdc_id=None, sfdc_name=None)  # as live: Browse sends no sfdc fields
+            for _, p in sorted(self.programs.items())
+            if folder_id is None or (p.folder_type, p.folder_id) == ("Folder", folder_id)
+        ]
+        return programs[offset : offset + max_return]
+
+    async def list_folders(self, root_id: int, max_depth: int) -> list[FolderInfo]:
+        _check_folder_args(root_id, max_depth)
+        self._call("list_folders", 0)
+        found = [n for n in self.folders if n.type == "Folder" and n.id == root_id]
+        level = found
+        for _ in range(max_depth):
+            parents = {n.id for n in level if n.type == "Folder"}
+            level = [n for n in self.folders if n.parent_id in parents]
+            found += level
+        return found
+
+    async def get_channel(self, name: str) -> ChannelInfo:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("a channel name is required")
+        if _UNSAFE_URL.search(name):
+            raise MarketoError("unsupported_channel_name")
+        self._call("get_channel", 0)
+        if name not in self.channels:
+            raise MarketoError("channel_not_found")
+        return self.channels[name]
+
+    async def describe_lead_fields(self) -> dict[str, FieldInfo]:
+        self._call("describe_lead_fields", 0)
+        return dict(self.lead_fields)
+
     async def aclose(self) -> None:
         self._closed = True
 
@@ -362,11 +677,18 @@ _TOKEN_PATH = "/identity/oauth/token"
 _LEADS_PATH = "/rest/v1/leads.json"
 _MEMBERS_PATH = "/rest/v1/programs/{}/members/status.json"
 _PROGRAM_PATH = "/rest/asset/v1/program/{}.json"
+_PROGRAMS_PATH = "/rest/asset/v1/programs.json"
+_FOLDERS_PATH = "/rest/asset/v1/folders.json"
 _CHANNEL_PATH = "/rest/asset/v1/channel/byName.json"
+_DESCRIBE_PATH = "/rest/v1/leads/describe2.json"
 _LOOKUP_FIELDS = "id,email,unsubscribed,marketingSuspended"
 # More than 1000 matches is a 1003, so four pages of 300 hold any sound answer; a fifth allows
 # for an empty last page. A server that keeps paging after that is not understood.
 _MAX_LOOKUP_PAGES = 5
+# 5000 folders and programs under one root. One more page is read, which must be empty: it is
+# how a tree of exactly 5000 ends. A tree past that is refused as not understood, like a lookup
+# that keeps paging.
+_MAX_FOLDER_PAGES = 25
 _TOKEN_CODES = frozenset({"601", "602"})
 # Parsed defensively, as in core/oidc.py: an unexpected body is `malformed`, never a crash.
 _PARSE_ERRORS = (ValueError, KeyError, TypeError, AttributeError, RecursionError)
@@ -400,6 +722,22 @@ def _is_id(value: object) -> bool:
 def _check_size(count: int) -> None:
     if count > MAX_BATCH_RECORDS:
         raise ValueError(f"at most {MAX_BATCH_RECORDS} records per Marketo request")
+
+
+def _check_page(offset: int, max_return: int, folder_id: int | None = None) -> None:
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset must be a non-negative integer")
+    if type(max_return) is not int or not 1 <= max_return <= MAX_ASSET_PAGE:
+        raise ValueError(f"max_return must be from 1 to {MAX_ASSET_PAGE}")
+    if folder_id is not None and not _is_id(folder_id):
+        raise ValueError("folder_id must be a positive integer")
+
+
+def _check_folder_args(root_id: int, max_depth: int) -> None:
+    if not _is_id(root_id):
+        raise ValueError("root_id must be a positive integer")
+    if type(max_depth) is not int or max_depth < 0:
+        raise ValueError("max_depth must be a non-negative integer")
 
 
 def _first_code(entries: object) -> str:
@@ -476,6 +814,146 @@ def _upsert_result(entry: Mapping[str, object]) -> UpsertResult:
     if status == "skipped":  # not written; the reason's code is kept, its text is not
         return UpsertResult(status="failed", code=_first_code(entry.get("reasons")))
     raise _malformed()
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _flag(value: object) -> bool | None:
+    return value if type(value) is bool else None
+
+
+def _node_type(value: object) -> Literal["Folder", "Program"] | None:
+    # Adobe's examples write the type as both "Folder" and "FOLDER".
+    if isinstance(value, str) and value.lower() in ("folder", "program"):
+        return "Folder" if value.lower() == "folder" else "Program"
+    return None
+
+
+# Marketo's folderType labels for a program node (Adobe's FolderResponse enum); any other
+# label (Zone, Marketing Folder, Design Studio types) is a folder.
+_PROGRAM_FOLDER_TYPES = frozenset(
+    {"Marketing Program", "Marketing Event", "Nurture Program", "Email Batch Program"}
+)
+
+
+def _timestamp(value: object) -> datetime | None:
+    """Adobe's examples write `2015-05-21T22:45:13Z+0000`. That form and ISO 8601 with an
+    offset parse; anything else is None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.removesuffix("+0000") if "Z+" in value else value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _program(entry: object) -> ProgramInfo:
+    """An id, name, type, channel, and parent folder are required; the rest is optional. The
+    parent's id is `folder.value` in Adobe's examples and `folder.id` in its Swagger file."""
+    if not isinstance(entry, Mapping) or not isinstance(folder := entry.get("folder"), Mapping):
+        raise _malformed()
+    folder_id = folder.get("value", folder.get("id"))
+    folder_type = _node_type(folder.get("type"))
+    name, kind, channel = entry.get("name"), entry.get("type"), entry.get("channel")
+    if not (
+        _is_id(entry.get("id"))
+        and _is_id(folder_id)
+        and folder_type
+        and all(isinstance(v, str) and v for v in (name, kind, channel))
+    ):
+        raise _malformed()
+    return ProgramInfo(
+        id=entry["id"],
+        name=name,
+        type=kind,
+        channel=channel,
+        status=_text(entry.get("status")),
+        workspace=_text(entry.get("workspace")),
+        folder_id=folder_id,
+        folder_type=folder_type,
+        url=_text(entry.get("url")),
+        sfdc_id=_text(entry.get("sfdcId")),
+        sfdc_name=_text(entry.get("sfdcName")),
+        updated_at=_timestamp(entry.get("updatedAt")),
+    )
+
+
+def _folder(entry: object) -> FolderInfo:
+    """`folderId` ({id, type}) names the node; `parent` is null at a root. When folderId's type
+    is neither Folder nor Program, the node's folderType decides."""
+    if not isinstance(entry, Mapping) or not isinstance(ref := entry.get("folderId"), Mapping):
+        raise _malformed()
+    folder_type, parent = _text(entry.get("folderType")), entry.get("parent")
+    kind = _node_type(ref.get("type"))
+    if kind is None and folder_type is not None:
+        kind = "Program" if folder_type in _PROGRAM_FOLDER_TYPES else "Folder"
+    if not (_is_id(ref.get("id")) and kind):
+        raise _malformed()
+    if parent is not None and not (isinstance(parent, Mapping) and _is_id(parent.get("id"))):
+        raise _malformed()
+    return FolderInfo(
+        id=ref["id"],
+        name=_text(entry.get("name")),
+        type=kind,
+        path=_text(entry.get("path")),
+        parent_id=parent["id"] if parent is not None else None,
+        folder_type=folder_type,
+    )
+
+
+def _channel(entry: object) -> ChannelInfo:
+    if not isinstance(entry, Mapping):
+        raise _malformed()
+    name, statuses = entry.get("name"), entry.get("progressionStatuses")
+    if not (isinstance(name, str) and name and isinstance(statuses, list)):
+        raise _malformed()
+    parsed = []
+    for status in statuses:
+        if not (isinstance(status, Mapping) and _text(status.get("name"))):
+            raise _malformed()
+        step = status.get("step")
+        parsed.append(
+            ChannelStatus(
+                name=status["name"],
+                step=step if type(step) is int else None,
+                success=_flag(status.get("success")),
+                hidden=_flag(status.get("hidden")),
+            )
+        )
+    return ChannelInfo(name=name, statuses=tuple(parsed))
+
+
+def _lead_fields(payload: Mapping[str, object]) -> dict[str, FieldInfo]:
+    """A field row with no name is skipped: there is nothing to key it by."""
+    result = payload.get("result")
+    if not (isinstance(result, list) and result and isinstance(result[0], Mapping)):
+        raise _malformed()
+    rows = result[0].get("fields")
+    if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+        raise _malformed()
+    fields = {}
+    for row in rows:
+        if name := _text(row.get("name")):
+            length = row.get("length")
+            fields[name] = FieldInfo(
+                data_type=_text(row.get("dataType")),
+                length=length if type(length) is int and length > 0 else None,
+                updateable=row.get("updateable") is True,
+            )
+    return fields
+
+
+def _asset_page(payload: Mapping[str, object], max_return: int) -> list[object]:
+    """One browse page. An empty page comes with no `result` at all (and a warning)."""
+    result = payload.get("result")
+    if result is None:
+        return []
+    if not isinstance(result, list) or len(result) > max_return:
+        raise _malformed()
+    return result
 
 
 class LiveMarketoClient:
@@ -753,6 +1231,86 @@ class LiveMarketoClient:
         }
         if status_name not in names:
             raise MarketoError("status_not_found")
+
+    async def _read(
+        self, operation: str, path: str, params: Mapping[str, str] | None = None
+    ) -> Mapping[str, object]:
+        """An asset GET. Its "no data found" answer (702) reads as an empty result."""
+        try:
+            return await self._call(operation, "GET", path, params=params)
+        except MarketoError as exc:
+            if exc.code != "702":
+                raise
+        return {}
+
+    async def get_program(self, program_id: int) -> ProgramInfo:
+        if not _is_id(program_id):
+            raise ValueError("program_id must be a positive integer")
+        programs = (await self._read("get_program", _PROGRAM_PATH.format(program_id))).get(
+            "result"
+        )
+        if not programs:
+            raise MarketoError("program_not_found")
+        if not isinstance(programs, list):
+            raise _malformed()
+        program = _program(programs[0])
+        if program.id != program_id:  # an answer about another program is not understood
+            raise _malformed()
+        return program
+
+    async def browse_programs(
+        self, offset: int = 0, max_return: int = MAX_ASSET_PAGE, *, folder_id: int | None = None
+    ) -> list[ProgramInfo]:
+        """`folder_id` sends filterType=folderId, which Adobe's guide does not document (its
+        Swagger file lists the value); a live instance returned the folder's direct children."""
+        _check_page(offset, max_return, folder_id)
+        params = {"offset": str(offset), "maxReturn": str(max_return)}
+        if folder_id is not None:
+            params |= {"filterType": "folderId", "filterValues": str(folder_id)}
+        payload = await self._read("browse_programs", _PROGRAMS_PATH, params=params)
+        return [_program(entry) for entry in _asset_page(payload, max_return)]
+
+    async def list_folders(self, root_id: int, max_depth: int) -> list[FolderInfo]:
+        """Pages until one is short. Past _MAX_FOLDER_PAGES full pages, only an empty page ends
+        the tree; anything more is `malformed`."""
+        _check_folder_args(root_id, max_depth)
+        root = json.dumps({"id": root_id, "type": "Folder"}, separators=(",", ":"))
+        folders: list[FolderInfo] = []
+        for page in range(_MAX_FOLDER_PAGES + 1):
+            payload = await self._read(
+                "list_folders",
+                _FOLDERS_PATH,
+                params={
+                    "root": root,
+                    "maxDepth": str(max_depth),
+                    "maxReturn": str(MAX_ASSET_PAGE),
+                    "offset": str(page * MAX_ASSET_PAGE),
+                },
+            )
+            entries = _asset_page(payload, MAX_ASSET_PAGE)
+            if page == _MAX_FOLDER_PAGES and entries:
+                break
+            folders += [_folder(entry) for entry in entries]
+            if len(entries) < MAX_ASSET_PAGE:
+                return folders
+        raise _malformed()
+
+    async def get_channel(self, name: str) -> ChannelInfo:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("a channel name is required")
+        if _UNSAFE_URL.search(name):
+            raise MarketoError("unsupported_channel_name")
+        channels = (await self._read("get_channel", _CHANNEL_PATH, params={"Name": name})).get(
+            "result"
+        )
+        if not channels:
+            raise MarketoError("channel_not_found")
+        if not isinstance(channels, list):
+            raise _malformed()
+        return _channel(channels[0])
+
+    async def describe_lead_fields(self) -> dict[str, FieldInfo]:
+        return _lead_fields(await self._call("describe_lead_fields", "GET", _DESCRIBE_PATH))
 
     async def aclose(self) -> None:
         self._closed = True
