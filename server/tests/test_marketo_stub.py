@@ -629,11 +629,12 @@ else:
 
     from arq.logs import default_log_config
 
-    from app.worker import WorkerSettings
+    from app.worker import MarketoWorkerSettings, WorkerSettings
 
     # The arq CLI imports the settings class, then configures its own logger, then starts.
     logging.config.dictConfig(default_log_config(False))
-    asyncio.run(WorkerSettings.on_startup({}))
+    cls = MarketoWorkerSettings if process == "marketo-worker" else WorkerSettings
+    asyncio.run(cls.on_startup({}))
 
 URL = ("https://123-ABC-456.mktorest.com/rest/v1/leads.json?access_token=SENTINEL-TOKEN-1"
        "&filterValues=sentinel.one%40sentinel-mail.example")
@@ -647,7 +648,7 @@ try:
     raise RuntimeError("echo sentinel.six@sentinel-mail.example access_token=SENTINEL-TOKEN-6")
 except RuntimeError:
     logging.getLogger("app.core.marketo").error("call failed", exc_info=True)
-if process == "worker":
+if process != "api":
     try:
         raise RuntimeError("echo sentinel.eight@sentinel-mail.example client_secret=SENTINEL-8")
     except RuntimeError as exc:
@@ -660,7 +661,7 @@ try:
     except RuntimeError:
         raise marketo.MarketoError("606")
 except marketo.MarketoError as exc:
-    logging.getLogger("arq.worker" if process == "worker" else "app.core.marketo").exception(
+    logging.getLogger("arq.worker" if process != "api" else "app.core.marketo").exception(
         "%6.2fs ! %s failed, %s: %s", 0.02, "probe:wrapped()", type(exc).__name__, exc)
 logging.getLogger("scanme.email").info("[console-email] OTP for owner@example.com -> 428913")
 """
@@ -691,26 +692,26 @@ def _probe(mode: str, process: str) -> str:
     return result.stderr
 
 
-@pytest.mark.parametrize("process", ["api", "worker"])
+@pytest.mark.parametrize("process", ["api", "worker", "marketo-worker"])
 def test_no_sentinel_reaches_the_log(process):
     out = _probe("redacted", process)
     for line in ("HTTP Request: POST", "send_request_body", "call failed", "probe:wrapped()"):
         assert line in out  # the lines were written; only their secrets are gone
     assert "Traceback" in out and "Marketo 606" in out
-    if process == "worker":
+    if process != "api":
         assert "probe:sync() failed" in out
     assert "sentinel" not in out.lower(), out
     # No global email redaction: `make otp` still finds its line.
     assert "OTP for owner@example.com -> 428913" in out
 
 
-@pytest.mark.parametrize("process", ["api", "worker"])
+@pytest.mark.parametrize("process", ["api", "worker", "marketo-worker"])
 def test_the_probe_leaks_without_the_filter(process):
     """Positive control: the same run with the installer stubbed out shows every sentinel the
     filter removes. The wrapped MarketoError's cause stays hidden either way: wrapping, not the
     filter, is what keeps a Marketo failure's chain out of arq's traceback."""
     out = _probe("control", process)
-    expected = LEAKS_WITHOUT_FILTER + (WORKER_ONLY if process == "worker" else [])
+    expected = LEAKS_WITHOUT_FILTER + (WORKER_ONLY if process != "api" else [])
     assert [s for s in expected if s not in out] == []
     assert "sentinel.seven" not in out and "SENTINEL-7" not in out
     assert "Marketo 606" in out

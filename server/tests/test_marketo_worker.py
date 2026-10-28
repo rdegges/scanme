@@ -1207,9 +1207,9 @@ async def test_the_cron_runs_the_worker_with_the_held_client(stub):
 
 
 def test_the_cron_is_registered_every_minute_once_with_a_bounded_timeout():
-    from app.worker import MARKETO_SYNC_TIMEOUT_SECONDS, WorkerSettings
+    from app.worker import MARKETO_SYNC_TIMEOUT_SECONDS, MarketoWorkerSettings
 
-    jobs = {job.coroutine.__name__: job for job in WorkerSettings.cron_jobs}
+    jobs = {job.coroutine.__name__: job for job in MarketoWorkerSettings.cron_jobs}
     job = jobs["sync_marketo_leads"]
     assert job.minute == set(range(60))
     assert job.max_tries == 1  # the durable budget is the row's attempts
@@ -1226,23 +1226,23 @@ def test_the_cron_is_registered_every_minute_once_with_a_bounded_timeout():
 async def test_startup_registers_the_connection_and_a_disabled_start_writes_nothing(
     monkeypatch,
 ):
-    from app.worker import WorkerSettings
+    from app.worker import MarketoWorkerSettings
 
     monkeypatch.delenv("RENDER", raising=False)
     ctx: dict = {}
-    await WorkerSettings.on_startup(ctx)
+    await MarketoWorkerSettings.on_startup(ctx)
     assert ctx["marketo"] is None and await _count_connections() == 0
-    await WorkerSettings.on_shutdown(ctx)
+    await MarketoWorkerSettings.on_shutdown(ctx)
 
     monkeypatch.setattr(settings, "marketo_provider", "stub")
     monkeypatch.setattr(settings, "marketo_base_url", "https://mkto.example")
     ctx = {}
-    await WorkerSettings.on_startup(ctx)
+    await MarketoWorkerSettings.on_startup(ctx)
     try:
         assert isinstance(ctx["marketo"], StubMarketoClient)
         assert await _count_connections() == 1
     finally:
-        await WorkerSettings.on_shutdown(ctx)
+        await MarketoWorkerSettings.on_shutdown(ctx)
 
 
 async def _count_connections() -> int:

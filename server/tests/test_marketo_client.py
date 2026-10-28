@@ -1093,10 +1093,11 @@ else:
 
     from arq.logs import default_log_config
 
-    from app.worker import WorkerSettings
+    from app.worker import MarketoWorkerSettings, WorkerSettings
 
     logging.config.dictConfig(default_log_config(False))
-    asyncio.run(WorkerSettings.on_startup({}))
+    cls = MarketoWorkerSettings if process == "marketo-worker" else WorkerSettings
+    asyncio.run(cls.on_startup({}))
 
 from app.config import Settings
 from tests.marketo_contract import LOOKUP, MEMBERSHIP, PROGRAM, TOKEN
@@ -1154,7 +1155,7 @@ async def main():
     await client.lookup(["sentinel.l3" + MAIL])
     await client.upsert_by_email([{"email": "sentinel.l4" + MAIL}])
     await client.set_program_status(1001, "Attended", [7])
-    log = logging.getLogger("arq.worker" if process == "worker" else "app.core.marketo")
+    log = logging.getLogger("arq.worker" if process != "api" else "app.core.marketo")
     for program_id in (13, 14):
         try:
             await client.check(program_id, "Attended")
@@ -1192,7 +1193,7 @@ def _live_probe(mode: str, process: str) -> str:
     return result.stderr
 
 
-@pytest.mark.parametrize("process", ["api", "worker"])
+@pytest.mark.parametrize("process", ["api", "worker", "marketo-worker"])
 def test_no_live_client_sentinel_reaches_the_log(process):
     out = _live_probe("redacted", process)
     for line in ("request POST", "response 200", "response 500", "probe:check() failed"):
@@ -1201,7 +1202,7 @@ def test_no_live_client_sentinel_reaches_the_log(process):
     assert "sentinel" not in out.lower(), out
 
 
-@pytest.mark.parametrize("process", ["api", "worker"])
+@pytest.mark.parametrize("process", ["api", "worker", "marketo-worker"])
 def test_the_live_probe_leaks_without_the_filter(process):
     """Positive control. The transport exception's text (sentinel.l7) stays out either way:
     the client's error has no chain, so arq's traceback cannot print it."""
