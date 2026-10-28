@@ -274,7 +274,7 @@ async def test_two_saves_that_pick_one_program_take_turns(marketo_on):
 # --- the list, the typed id, and an empty list ---------------------------------------------- #
 
 
-async def test_the_list_saves_a_program_and_a_typed_id_wins_over_it(browser, marketo_on):
+async def test_the_list_saves_a_program_and_a_new_typed_id_replaces_it(browser, marketo_on):
     _, event_id = await _signed_in(browser, marketo_on)
     await marketo_assets.refresh(StubMarketoClient())
     page = await browser.get(f"/admin/events/{event_id}/marketo")
@@ -301,6 +301,41 @@ async def test_the_list_saves_a_program_and_a_typed_id_wins_over_it(browser, mar
     r = await _save(browser, event_id, page, program_choice="", program_id="")
     assert r.status_code == 303, r.text
     assert (await _get(event_id)).marketo_program_id is None
+
+
+async def _saved_77(browser, marketo_on):
+    """Program 77 saved, and the page opened on a search that does not list it, so the typed
+    box holds 77 while the admin picks from the list."""
+    _, event_id = await _signed_in(browser, marketo_on)
+    await marketo_assets.refresh(StubMarketoClient())
+    page = await browser.get(f"/admin/events/{event_id}/marketo")
+    assert (await _save(browser, event_id, page, program_id="77")).status_code == 303
+    page = await browser.get(f"/admin/events/{event_id}/marketo?q=summit")
+    assert _typed(page) == "77" and not [o for o in _options(page) if 'value="77"' in o]
+    return event_id, page
+
+
+async def test_a_list_pick_beside_the_saved_typed_id_is_the_change(browser, marketo_on):
+    event_id, page = await _saved_77(browser, marketo_on)
+    r = await _save(browser, event_id, page, program_id="77", program_choice="1001")
+    assert r.status_code == 303, r.text
+    assert (await _get(event_id)).marketo_program_id == 1001
+
+
+async def test_a_typed_id_and_a_list_pick_that_both_change_the_program_are_refused(
+    browser, marketo_on
+):
+    event_id, page = await _saved_77(browser, marketo_on)
+    before = await _get(event_id)
+    r = await _save(browser, event_id, page, program_id="5000", program_choice="1001")
+    assert r.status_code == 422
+    assert (
+        "The typed program id 5000 and the program chosen in the list (1001) differ. Clear one "
+        "of them, then save again."
+    ) in r.text
+    after = await _get(event_id)
+    assert after.marketo_program_id == 77
+    assert after.configuration_revision == before.configuration_revision
 
 
 async def test_a_refused_save_shows_the_entry_where_it_was_made(browser, marketo_on):
