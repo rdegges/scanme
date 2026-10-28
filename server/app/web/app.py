@@ -787,6 +787,16 @@ def _human_time(value: datetime, timezone: str) -> str:
     return f"{local:%b} {local.day}, {local.year}, {clock} {zone}"
 
 
+def _marketo_target(event: Event) -> str | None:
+    """The event's Marketo program as the last passing Check saw it, for example "Visited Booth
+    in evt_261118_example_summit (4821)"; None until a Check has read the program."""
+    if event.marketo_program_id is None or not event.marketo_program_name:
+        return None
+    target = f"{event.marketo_program_name} ({event.marketo_program_id})"
+    status = event.marketo_member_status
+    return f"{status} in {target}" if status else target
+
+
 def _event_values(event: Event) -> dict:
     return {
         "name": event.name,
@@ -818,6 +828,7 @@ async def events_page(request: Request, db: AsyncSession = Depends(get_db, scope
         reviews=reviews,
         event_dates=_event_dates,
         zone_name=_zone_name,
+        marketo_target=_marketo_target,
         saved={"archived": "Event archived.", "restored": "Event restored."}.get(
             request.query_params.get("saved", "")
         ),
@@ -911,6 +922,7 @@ async def event_overview(
         summary=summary,
         review_count=await configuration.review_count(db, event.id),
         fields=fields,
+        marketo_target=_marketo_target(event),
         saved=request.query_params.get("saved") == "1",
     )
 
@@ -2521,6 +2533,8 @@ async def _marketo_page(
     just_checked: bool = False,
     check_error: str | None = None,
     retry_notice: str | None = None,
+    q: str = "",
+    channel: str = "",
 ):
     counts = await marketo_sync.event_counts(db, event.id)
     rows, total = await marketo_sync.event_rows(db, event.id, state=state)
@@ -2528,6 +2542,11 @@ async def _marketo_page(
     fp = marketo.connection_fingerprint(settings)
     check_current = marketo_sync.check_current(event)
     shown = values if values is not None else _marketo_values(event)
+    picker = await marketo_assets.picker(db, event.id, q=q, channel=channel)
+    # The program shows as chosen in the list when it is there to choose; otherwise as typed.
+    pickable = {str(p.program_id) for p in picker.programs if not p.linked_to} if picker else ()
+    choice = shown["program_id"].strip() if shown["program_id"].strip() in pickable else ""
+    url = event.marketo_program_url
     return page(
         request,
         "event_marketo.html",
@@ -2545,6 +2564,16 @@ async def _marketo_page(
         checked_local=_human(event.marketo_checked_at, event.timezone),
         zone_place=_zone_place(event.timezone),
         values=shown,
+        picker=picker,
+        picker_as_of=_human(picker and picker.refreshed_at, event.timezone),
+        picker_limit=marketo_assets.PICKER_LIMIT,
+        q=q,
+        channel=channel,
+        choice=choice,
+        typed="" if choice else shown["program_id"],
+        target=_marketo_target(event),
+        # Only a web address opens from the page; the URL is Marketo's, not scanme's.
+        program_url=url if url and url.startswith("https://") else None,
         expected_revision=(
             event.configuration_revision if expected_revision is None else expected_revision
         ),
@@ -2603,6 +2632,11 @@ async def event_marketo(
     failed = params.get("check_failed", "")
     if failed in _CHECK_REFUSALS:
         check_error = _CHECK_REFUSALS[failed]
+    elif failed == "marketo-program_not_found" and event.marketo_program_id is not None:
+        check_error = (
+            f"Check failed: Marketo has no program {event.marketo_program_id}, or these "
+            "credentials cannot read it. Check the program id."
+        )
     elif failed.startswith("marketo-") and len(failed) <= 48:
         check_error = f"Check failed: {MarketoError(failed.removeprefix('marketo-'))}."
     if (raw := params.get("retried", "")).isascii() and raw.isdigit() and len(raw) <= 9:
@@ -2623,6 +2657,8 @@ async def event_marketo(
         just_checked=just_checked,
         check_error=check_error,
         retry_notice=retry_notice,
+        q=params.get("q", "").strip()[:100],
+        channel=params.get("channel", "")[:200],
     )
 
 
@@ -2650,8 +2686,10 @@ async def event_marketo_save(
         expected = int(data.get("expected_revision", ""))
     except ValueError as exc:
         raise HTTPException(400) from exc
+    # A typed id wins over the list, so an id the list does not hold can always be saved.
+    typed = data.get("program_id", "")
     values = {
-        "program_id": data.get("program_id", ""),
+        "program_id": typed if typed.strip() else data.get("program_choice", ""),
         "member_status": data.get("member_status", ""),
         "dry_run": data.get("dry_run") == "on",
         "enabled": data.get("enabled") == "on",

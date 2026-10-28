@@ -626,7 +626,9 @@ class StubMarketoClient:
     async def check(self, program_id: int, status_name: str) -> CheckedProgram:
         await self._call("check", 0)
         program = self.programs.get(program_id)
-        return CheckedProgram(program, program and self.channels.get(program.channel))
+        if program is None:  # as live: no result for an unknown program id
+            raise MarketoError("program_not_found")
+        return CheckedProgram(program, self.channels.get(program.channel))
 
     async def _read(self, operation: str) -> bool:
         """One asset read. A queued 702 ("no data found") answers as the live client's `_read`

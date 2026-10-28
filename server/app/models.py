@@ -241,6 +241,14 @@ class Event(Base):
     )
     marketo_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     marketo_check_digest: Mapped[str | None] = mapped_column(String(64))
+    # The program as the last passing Check saw it; a new program id clears these. The SFDC
+    # pair is NULL when Marketo had no campaign linked to the program.
+    marketo_program_name: Mapped[str | None] = mapped_column(Text)
+    marketo_program_type: Mapped[str | None] = mapped_column(Text)
+    marketo_program_channel: Mapped[str | None] = mapped_column(Text)
+    marketo_program_url: Mapped[str | None] = mapped_column(Text)
+    marketo_sfdc_campaign_id: Mapped[str | None] = mapped_column(Text)
+    marketo_sfdc_campaign_name: Mapped[str | None] = mapped_column(Text)
     # Look up a missing work email for this event's new leads (spec ENR-2). Off by default:
     # each lookup sends the attendee's name and company to the enrichment providers.
     auto_enrich: Mapped[bool] = mapped_column(
