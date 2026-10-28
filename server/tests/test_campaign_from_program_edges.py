@@ -5,16 +5,16 @@ No test reaches Marketo: the snapshot is written directly, or a Check runs again
 round-trips through the settings form; a program name over 200 characters still lets the portal
 form save other fields; the conflict panel shows and compares the program's campaign; a stale
 revision is a 409 before the campaign rule; a duplicate does not inherit the program's campaign;
-with Marketo disabled the settings form keeps the free-text field. The tests marked
-`PROPOSED CONTRACT` (xfail, non-strict) record that a Check changes the shown campaign without
-moving the event's revision, so a form opened before the Check is refused with a 422.
+with Marketo disabled the settings form keeps the free-text field. A Check that changes the
+program name or its SFDC campaign moves the event's revision by one, so a settings form opened
+before it gets the 409 conflict panel, not the campaign 422; a re-Check that reads the same
+program does not move it.
 """
 
 import dataclasses
 import html
 import uuid
 
-import pytest
 from markupsafe import escape
 from sqlalchemy import select
 
@@ -196,14 +196,14 @@ async def _check(stub, event_id):
     )
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="PROPOSED CONTRACT: a passing Check changes the shown campaign but not "
-    "configuration_revision, so a settings form opened before the first Check is refused with "
-    "the campaign 422 (its other edits are re-shown, not saved) instead of the 409 conflict "
-    "panel or a save.",
-)
-async def test_proposed_contract_a_form_opened_before_the_first_check_is_not_a_422(
+def _conflict_panel(r) -> None:
+    """The portal's configuration_changed answer: the 409 conflict panel, not the 422."""
+    assert r.status_code == 409, r.status_code
+    assert "Someone else changed this event first." in r.text
+    assert MESSAGE not in r.text
+
+
+async def test_a_form_opened_before_the_first_check_gets_the_conflict_panel(
     browser, client, marketo_on, monkeypatch  # noqa: F811
 ):
     stub = StubMarketoClient()
@@ -220,16 +220,11 @@ async def test_proposed_contract_a_form_opened_before_the_first_check_is_not_a_4
     assert form["campaign_name"] == "RSAC-27"
     await check()  # a colleague runs the Check on the Marketo page
     r = await browser.post(path, headers={"Origin": ORIGIN}, data=form | {"location": "Hall D"})
-    assert MESSAGE not in r.text
-    assert r.status_code in (303, 409), r.status_code
+    _conflict_panel(r)
+    assert (await _row(event_id)).location is None
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="PROPOSED CONTRACT: a re-Check that reads a renamed program changes the shown "
-    "campaign without moving configuration_revision, so a form showing the old name is a 422.",
-)
-async def test_proposed_contract_a_renamed_program_on_recheck_is_not_a_422(
+async def test_a_renamed_program_on_recheck_gets_the_conflict_panel(
     browser, client, marketo_on, monkeypatch  # noqa: F811
 ):
     stub = StubMarketoClient()
@@ -250,14 +245,13 @@ async def test_proposed_contract_a_renamed_program_on_recheck_is_not_a_422(
     await check()
     assert (await _row(event_id)).marketo_program_name == old + "_renamed"
     r = await browser.post(path, headers={"Origin": ORIGIN}, data=form | {"location": "Hall D"})
-    assert MESSAGE not in r.text
-    assert r.status_code in (303, 409), r.status_code
+    _conflict_panel(r)
+    assert (await _row(event_id)).location is None
 
 
-async def test_the_revision_does_not_move_when_a_check_names_the_campaign(
+async def test_a_check_that_names_the_campaign_moves_the_revision(
     client, marketo_on, monkeypatch  # noqa: F811
 ):
-    """Pins observed behavior behind the two PROPOSED CONTRACT tests above."""
     stub = StubMarketoClient()
     monkeypatch.setattr(marketo, "get_marketo_client", lambda: stub)
     o = await _owner(client)
@@ -269,7 +263,27 @@ async def test_the_revision_does_not_move_when_a_check_names_the_campaign(
     await check()
     after = (await client.get(f"/v1/events/{event_id}", headers=o)).json()
     assert before["campaign_name"] != after["campaign_name"]
-    assert before["configuration_revision"] == after["configuration_revision"]
+    assert after["configuration_revision"] == before["configuration_revision"] + 1
+
+
+async def test_a_recheck_that_reads_the_same_program_leaves_the_revision(
+    client, marketo_on, monkeypatch  # noqa: F811
+):
+    stub = StubMarketoClient()
+    monkeypatch.setattr(marketo, "get_marketo_client", lambda: stub)
+    o = await _owner(client)
+    event_id = await _event(client, o)
+    actor, check = await _check(stub, event_id)
+    await _settings(actor, uuid.UUID(event_id), program_id=1001,
+                    member_status="Visited Booth", dry_run=False, enabled=False)
+    await check()
+    first = await _row(event_id)
+    await check()
+    again = await _row(event_id)
+    snapshot = ("marketo_program_name", "marketo_sfdc_campaign_id", "marketo_sfdc_campaign_name")
+    assert [getattr(again, c) for c in snapshot] == [getattr(first, c) for c in snapshot]
+    assert again.marketo_checked_at > first.marketo_checked_at  # the Check did run
+    assert again.configuration_revision == first.configuration_revision
 
 
 async def test_clearing_the_program_brings_the_stored_text_back(client, marketo_on):  # noqa: F811

@@ -184,6 +184,24 @@ async def test_with_marketo_disabled_the_stored_text_is_the_campaign(client, mon
     assert (await _envelope(client, o, event_id))["campaign_name"] == "Free text"
 
 
+async def test_with_marketo_disabled_the_export_reports_no_leftover_program(
+    client, monkeypatch
+):
+    monkeypatch.setattr(settings, "marketo_provider", "disabled")
+    o = await _owner(client)
+    event_id = await _event(client, o)
+    await _program(event_id)  # program and snapshot left over from an earlier setup
+    envelope = await _envelope(client, o, event_id)
+    assert {k: envelope[k] for k in (
+        "campaign_name", "marketo_program_id", "marketo_program_name", "sfdc_campaign_id"
+    )} == {
+        "campaign_name": "RSAC-27",
+        "marketo_program_id": None,
+        "marketo_program_name": None,
+        "sfdc_campaign_id": None,
+    }
+
+
 async def test_the_campaign_follows_the_provider_on_off_on(client, monkeypatch):
     o = await _owner(client)
     event_id = await _event(client, o)
