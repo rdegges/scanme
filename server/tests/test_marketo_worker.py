@@ -1230,18 +1230,25 @@ async def test_the_cron_runs_the_worker_with_the_held_client(stub):
     _assert_synced(await _row(lead_id))
 
 
-def test_the_cron_is_registered_every_minute_once_with_a_bounded_timeout():
-    from app.worker import MARKETO_SYNC_TIMEOUT_SECONDS, MarketoWorkerSettings
+def test_the_tick_is_registered_every_ten_seconds_once_with_a_bounded_timeout():
+    from app.worker import (
+        MARKETO_SWEEP_TIMEOUT_SECONDS,
+        MARKETO_SYNC_TIMEOUT_SECONDS,
+        MarketoWorkerSettings,
+    )
 
     jobs = {job.coroutine.__name__: job for job in MarketoWorkerSettings.cron_jobs}
-    job = jobs["sync_marketo_leads"]
-    assert job.minute == set(range(60))
+    job = jobs["marketo_tick"]
+    assert job.minute is None and job.second == {0, 10, 20, 30, 40, 50}
     assert job.max_tries == 1  # the durable budget is the row's attempts
     assert job.timeout_s == MARKETO_SYNC_TIMEOUT_SECONDS
-    # A run starts no call after its deadline, so a live run ends inside the timeout, and a
-    # run cut off by its timeout leaves claims that go stale only after it is dead.
+    # The tick's sweep is bounded and its run starts no call after its deadline, so a live
+    # tick ends inside the timeout, and a tick cut off by its timeout leaves claims that go
+    # stale only after it is dead.
     assert (
-        marketo_sync.RUN_DEADLINE_SECONDS + marketo_sync.CALL_TIMEOUT_SECONDS
+        MARKETO_SWEEP_TIMEOUT_SECONDS
+        + marketo_sync.RUN_DEADLINE_SECONDS
+        + marketo_sync.CALL_TIMEOUT_SECONDS
         < MARKETO_SYNC_TIMEOUT_SECONDS
         < marketo_sync.CLAIM_STALE_AFTER.total_seconds()
     )

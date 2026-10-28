@@ -531,7 +531,7 @@ async def sweep_admin_activity(ctx: dict) -> int:
     return total
 
 
-# The per-minute Marketo sweep converges, so 25 batches of 200 per run is enough. The hourly
+# The Marketo sweep of each tick converges, so 25 batches of 200 per run is enough. The hourly
 # backstop re-reads every synced and held row, so it walks the whole table, however long, under
 # its own job timeout; a cap would leave the rows past it unexamined forever.
 MARKETO_SWEEP_MAX_BATCHES = 25
@@ -599,12 +599,12 @@ async def sweep_marketo_backstop(ctx: dict) -> int:
     return await _sweep_marketo(backstop=True)
 
 
-# A sync run starts no call after its 20-minute deadline (marketo_sync.RUN_DEADLINE_SECONDS),
-# and each call takes at most 30 s (spec MKT-1). The timeout is above that and below the
-# 30-minute stale-claim age, so a run that is cut off has stopped before another worker may
-# take over its claims.
+# The tick's sweep stops after MARKETO_SWEEP_TIMEOUT_SECONDS (the limit the per-minute sweep
+# had), its sync run starts no call after its 20-minute deadline
+# (marketo_sync.RUN_DEADLINE_SECONDS), and each call takes at most 30 s (spec MKT-1). The tick's
+# timeout is above their sum and below the 30-minute stale-claim age, so a run that is cut off
+# has stopped before another worker may take over its claims.
 MARKETO_SYNC_TIMEOUT_SECONDS = 25 * 60
-# Keeps the limit the per-minute sweep had on the shared worker (its 120 s job timeout).
 MARKETO_SWEEP_TIMEOUT_SECONDS = 120
 
 
@@ -627,6 +627,46 @@ async def sync_marketo_leads(ctx: dict) -> int:
             run.claimed, run.synced, run.calls,
         )
     return run.synced
+
+
+async def marketo_tick(ctx: dict) -> int:
+    """Every MARKETO_SYNC_INTERVAL_SECONDS (spec MKT-4): the eligibility sweep, then a sync run,
+    so a lead that becomes eligible is sent by the next tick. One tick at a time on the
+    database (BDFL M3): arq starts a tick on schedule while the last one still runs, and that
+    tick finds the push lock held and returns 0. With `MARKETO_PROVIDER=disabled` this is a
+    no-op: no session, no statement."""
+    if ctx.get("marketo") is None:
+        return 0
+    from app.core import marketo_sync
+
+    async with marketo_sync.push_lock() as held:
+        if not held:
+            return 0
+        try:
+            async with asyncio.timeout(MARKETO_SWEEP_TIMEOUT_SECONDS):
+                await _sweep_marketo(backstop=False)
+        except Exception as exc:  # noqa: BLE001 — the rows already queued still go out
+            # By class only: a database error's text can carry a lead's values.
+            logger.error("marketo sweep failed (%s); the sync runs", type(exc).__name__)
+        return await sync_marketo_leads(ctx)
+
+
+class _QuietTicks(logging.Filter):
+    """Drops arq's INFO start and finish lines of the tick, two every few seconds. Every other
+    arq line of the tick (a failure, a cancel, an abort), and the tick's own line when it sweeps
+    or claims rows, still log."""
+
+    # arq.worker.Worker.run_job's start and finish lines (arq 0.28.0), verbatim.
+    _DROPPED = frozenset({"%6.2fs → %s(%s)%s", "%6.2fs ← %s ● %s"})
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args if isinstance(record.args, tuple) else ()
+        return not (
+            record.levelno == logging.INFO
+            and record.msg in self._DROPPED
+            and len(args) > 1
+            and args[1] == "cron:marketo_tick"
+        )
 
 
 # One enrichment run claims at most ENRICHMENT_CONCURRENCY attempts and runs them at once, each
@@ -714,6 +754,9 @@ async def marketo_startup(ctx: dict) -> None:
     disabled it reads nothing and stays up, idle: a worker that exits is restarted by Render
     in a loop."""
     await startup(ctx)
+    arq_worker = logging.getLogger("arq.worker")
+    if not any(isinstance(f, _QuietTicks) for f in arq_worker.filters):
+        arq_worker.addFilter(_QuietTicks())
     if settings.marketo_provider != "disabled":
         await wait_for_migrations()
     ctx["marketo"] = get_marketo_client()
@@ -760,21 +803,15 @@ class WorkerSettings:
 
 
 class MarketoWorkerSettings:
-    """The Marketo sweep, backstop (with the purge) and sync crons, and the Marketo client. Run
-    one instance. The `marketo_sync` rows in Postgres are the queue; arq only schedules the
-    runs, so a lost Redis job loses no work. With Marketo disabled the worker stays up and the
-    crons find nothing to do."""
+    """The Marketo tick (sweep, then sync) and backstop (with the purge) crons, and the Marketo
+    client. Run one instance. The `marketo_sync` rows in Postgres are the queue; arq only
+    schedules the runs, so a lost Redis job loses no work. With Marketo disabled the worker
+    stays up and the crons find nothing to do."""
 
     queue_name = "arq:marketo"
     on_startup = marketo_startup
     on_shutdown = shutdown
     cron_jobs = [
-        cron(
-            sweep_marketo_eligibility,
-            minute=set(range(60)),
-            second=50,
-            timeout=MARKETO_SWEEP_TIMEOUT_SECONDS,
-        ),
         cron(
             sweep_marketo_backstop,
             minute={37},
@@ -784,9 +821,8 @@ class MarketoWorkerSettings:
         # The durable retry budget is each row's `attempts`, enforced by the claim; ARQ never
         # retries a run.
         cron(
-            sync_marketo_leads,
-            minute=set(range(60)),
-            second=5,
+            marketo_tick,
+            second=set(range(0, 60, settings.marketo_sync_interval_seconds)),
             timeout=MARKETO_SYNC_TIMEOUT_SECONDS,
             max_tries=1,
         ),

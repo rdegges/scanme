@@ -6,8 +6,10 @@ from sqlalchemy.pool import NullPool
 
 from app.config import settings
 
-# asyncpg statement caching is disabled so the app keeps working behind a
-# transaction-pooling pgbouncer (Render); harmless without one.
+# asyncpg statement caching is off so the app can tolerate a pgbouncer; harmless without one.
+# The blueprint connects to Postgres directly. The Marketo worker's push lock is a session-level
+# advisory lock and needs a direct connection (or a session-mode pooler); see
+# docs/operations.md#marketo-worker.
 _engine_kwargs: dict = {"connect_args": {"statement_cache_size": 0}}
 if settings.environment.lower() == "test":
     # NullPool: open a fresh connection per use so pooled connections are never
