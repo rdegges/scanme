@@ -134,6 +134,11 @@ class Settings(BaseSettings):
     marketo_max_tries: int = 5
     # Bounds three 30-second calls plus slack (MKT-3 creation lease).
     marketo_lease_seconds: int = 120
+    # Call budgets (app.core.marketo_budget). Marketo allows 100 calls in any 20 seconds; the
+    # window keeps each process under that. The daily budget is scanme's own cap on the
+    # instance's shared daily quota: unset means no cap, and Marketo's 607 is the only stop.
+    marketo_calls_per_20s: int = 80
+    marketo_daily_call_budget: int | None = None
 
     # Email enrichment for leads captured without one (lead pipeline spec ENR-1). "disabled"
     # sends nothing. "stub" is deterministic and offline. "waterfall" sends the first name, last
@@ -284,6 +289,29 @@ class Settings(BaseSettings):
             raise ValueError(
                 "MARKETO_LEASE_SECONDS must be at least 60 (two 30-second Marketo calls)"
             )
+        return v
+
+    @field_validator("marketo_calls_per_20s")
+    @classmethod
+    def _marketo_window(cls, v: int) -> int:
+        # A run stops when the window is spent, and the next one starts the event again with
+        # its lookup. One event's push (a token, the lookup, the upserts, the membership) must
+        # fit in one window, or its rows never get past the lookup.
+        if not 10 <= v <= 100:
+            raise ValueError("MARKETO_CALLS_PER_20S must be at least 10 and at most 100")
+        return v
+
+    @field_validator("marketo_daily_call_budget", mode="before")
+    @classmethod
+    def _blank_budget_is_unset(cls, v):
+        # Compose and the blueprint pass an unset variable through as "": no daily budget.
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @field_validator("marketo_daily_call_budget")
+    @classmethod
+    def _marketo_daily_budget(cls, v: int | None) -> int | None:
+        if v is not None and v < 0:
+            raise ValueError("MARKETO_DAILY_CALL_BUDGET must be 0 or more (empty = no budget)")
         return v
 
     @property

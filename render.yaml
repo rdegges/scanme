@@ -88,6 +88,10 @@ services:
         value: "5"
       - key: MARKETO_LEASE_SECONDS
         value: "120"
+      - key: MARKETO_CALLS_PER_20S
+        value: "80"
+      - key: MARKETO_DAILY_CALL_BUDGET
+        sync: false       # scanme's own daily call cap (docs/operations.md); empty = no cap
 
   - type: worker
     name: scanme-worker
@@ -156,6 +160,10 @@ services:
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_MAX_TRIES }
       - key: MARKETO_LEASE_SECONDS
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_LEASE_SECONDS }
+      - key: MARKETO_CALLS_PER_20S
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_CALLS_PER_20S }
+      - key: MARKETO_DAILY_CALL_BUDGET
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_DAILY_CALL_BUDGET }
 
   - type: keyvalue
     name: scanme-redis
