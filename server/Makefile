@@ -7,7 +7,7 @@ help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
 	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}'
 
-dev: ## Build + start the whole stack (api, worker, db, redis, minio) and wait until healthy
+dev: ## Build + start the whole stack (api, worker, marketo-worker, db, redis, minio) and wait until healthy
 	@test -f .env || { echo "!! server/.env is missing — copy .env.example and set ANTHROPIC_API_KEY"; exit 1; }
 	@grep -q '^ANTHROPIC_API_KEY=.\+' .env || echo "!! WARNING: ANTHROPIC_API_KEY looks empty in server/.env — real badge OCR will be disabled (leads route to manual review)."
 	docker compose up --build --wait
@@ -43,8 +43,8 @@ otp: ## Print the newest sign-in code from the api log (older codes are not show
 	if [ -z "$$line" ]; then echo "no sign-in code in the api log. Is the stack running (make dev)? Request a code from the portal or the app, then retry."; exit 1; fi; \
 	echo "$$line" | sed -E 's/^.*\| ([0-9-]+ [0-9:]+),[0-9]+ .*OTP for ([^ ]+) -> ([0-9]+)$$/Newest code: \3 (sent to \2 at \1 UTC; codes expire after 10 minutes by default)/'
 
-logs: ## Tail the api + worker logs
-	docker compose logs -f api worker
+logs: ## Tail the api + worker + marketo-worker logs
+	docker compose logs -f api worker marketo-worker
 
 test: ## Run ruff + pytest the way CI does (needs db+redis up)
 	docker compose up -d --wait db redis

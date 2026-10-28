@@ -1,6 +1,8 @@
 # scanme — Render blueprint (https://render.com/docs/blueprint-spec)
 #
-# A self-hoster deploys this verbatim: web (API) + worker + key-value (Redis) + Postgres.
+# A self-hoster deploys this verbatim: web (API) + worker + Marketo worker + key-value (Redis) +
+# Postgres. The Marketo worker is a paid instance even with Marketo off; suspend it while
+# MARKETO_PROVIDER is disabled (docs/self-hosting.md).
 # Badge images live in an S3-compatible bucket that phones can reach; the blueprint asks
 # for SSO and storage values before the first deploy. For email-only authentication, adapt
 # the auth prompts as documented in docs/self-hosting.md before creating the Blueprint.
@@ -94,9 +96,8 @@ services:
     dockerfilePath: ./Dockerfile
     plan: starter
     dockerCommand: "arq app.worker.WorkerSettings"
-    # The worker reads images, writes extraction results, and pushes leads to Marketo; it never
-    # mints tokens, so it gets no JWT secret. Shared values come from the API service so they
-    # are entered once.
+    # The worker reads images and writes extraction results; it never mints tokens, so it gets
+    # no JWT secret. Shared values come from the API service so they are entered once.
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: scanme-db, property: connectionString }
@@ -116,6 +117,27 @@ services:
         fromService: { type: web, name: scanme-api, envVarKey: S3_ACCESS_KEY_ID }
       - key: S3_SECRET_ACCESS_KEY
         fromService: { type: web, name: scanme-api, envVarKey: S3_SECRET_ACCESS_KEY }
+
+  - type: worker
+    name: scanme-marketo-worker
+    runtime: docker
+    rootDir: server
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    # One instance only (docs/operations.md).
+    numInstances: 1
+    # On SIGTERM the running sync gives its unsent rows back before the process exits.
+    maxShutdownDelaySeconds: 60
+    dockerCommand: "arq app.worker.MarketoWorkerSettings"
+    # Pushes leads to Marketo; no JWT secret, no images. The Marketo values come from the API
+    # service so they are entered once.
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: scanme-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: scanme-redis, property: connectionString }
+      - key: ENVIRONMENT
+        value: production
       - key: MARKETO_PROVIDER
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_PROVIDER }
       - key: MARKETO_BASE_URL

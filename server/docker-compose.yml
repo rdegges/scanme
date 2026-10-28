@@ -147,17 +147,6 @@ services:
       EXTRACTION_PROVIDER: ${EXTRACTION_PROVIDER:-claude}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       EXTRACTION_MODEL_ID: ${EXTRACTION_MODEL_ID:-claude-sonnet-4-6}
-      # Marketo push (docs/self-hosting.md). Off unless server/.env sets MARKETO_PROVIDER;
-      # an empty value is off too.
-      MARKETO_PROVIDER: ${MARKETO_PROVIDER:-disabled}
-      MARKETO_BASE_URL: ${MARKETO_BASE_URL:-}
-      MARKETO_CLIENT_ID: ${MARKETO_CLIENT_ID:-}
-      MARKETO_CLIENT_SECRET: ${MARKETO_CLIENT_SECRET:-}
-      MARKETO_FIELD_CONFERENCE_NOTES: ${MARKETO_FIELD_CONFERENCE_NOTES:-}
-      MARKETO_FIELD_LIST_UPLOAD_OPT_IN: ${MARKETO_FIELD_LIST_UPLOAD_OPT_IN:-}
-      MARKETO_CONFERENCE_NOTES_MAX_BYTES: ${MARKETO_CONFERENCE_NOTES_MAX_BYTES:-30000}
-      MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
-      MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
       # Email enrichment (docs/self-hosting.md). Off unless server/.env sets ENRICHMENT_PROVIDER.
       ENRICHMENT_PROVIDER: ${ENRICHMENT_PROVIDER:-disabled}
       ENRICHMENT_DAILY_CAP: ${ENRICHMENT_DAILY_CAP:-}
@@ -176,7 +165,43 @@ services:
         condition: service_healthy
       createbuckets:
         condition: service_completed_successfully
-      # The api runs the migrations; the worker's startup reads the Marketo tables.
+      # The api runs the migrations.
+      api:
+        condition: service_healthy
+
+  # The Marketo crons on their own queue (app.worker.MarketoWorkerSettings), like
+  # scanme-marketo-worker on Render. With MARKETO_PROVIDER off it stays up and does nothing.
+  marketo-worker:
+    build:
+      context: .
+      args:
+        UV_SYNC_GROUPS: ""
+    command: arq app.worker.MarketoWorkerSettings
+    environment:
+      DATABASE_URL: postgresql+asyncpg://scanme_app:scanme_app@db:5432/scanme
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: dev-secret-change-me
+      ENVIRONMENT: development
+      # Marketo push (docs/self-hosting.md). Off unless server/.env sets MARKETO_PROVIDER;
+      # an empty value is off too.
+      MARKETO_PROVIDER: ${MARKETO_PROVIDER:-disabled}
+      MARKETO_BASE_URL: ${MARKETO_BASE_URL:-}
+      MARKETO_CLIENT_ID: ${MARKETO_CLIENT_ID:-}
+      MARKETO_CLIENT_SECRET: ${MARKETO_CLIENT_SECRET:-}
+      MARKETO_FIELD_CONFERENCE_NOTES: ${MARKETO_FIELD_CONFERENCE_NOTES:-}
+      MARKETO_FIELD_LIST_UPLOAD_OPT_IN: ${MARKETO_FIELD_LIST_UPLOAD_OPT_IN:-}
+      MARKETO_CONFERENCE_NOTES_MAX_BYTES: ${MARKETO_CONFERENCE_NOTES_MAX_BYTES:-30000}
+      MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
+      MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # The api runs the migrations; the worker's startup waits for them and reads the Marketo
+      # tables.
       api:
         condition: service_healthy
 

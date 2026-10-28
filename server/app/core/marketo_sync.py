@@ -1528,6 +1528,8 @@ class _Run:
         self.synced = 0
         self.open: dict[uuid.UUID, _Push] = {}
         self.moved: set[uuid.UUID] = set()  # persons whose email this run moved
+        # The rows of the last request sent, until the next one: Marketo may have them.
+        self.flight: set[uuid.UUID] = set()
 
     def spent(self) -> int:
         return len(self.client.calls) - self.start
@@ -1538,6 +1540,7 @@ class _Run:
         them last, and then builds the request (`request(rows, event)`) from the rows still
         eligible. Nothing waits between that check and the call. Returns the rows sent, and the
         result or the MarketoError. Sends nothing when no row is left."""
+        self.flight = set()
         pushes = await self._renew(pushes)
         if not pushes:
             return [], None, None
@@ -1572,6 +1575,7 @@ class _Run:
         if not pushes:
             return [], None, None
         event = checked[pushes[0].claim.lead_id].event
+        self.flight = {x.claim.lead_id for x in pushes}
         try:
             return pushes, await self._call(operation, *request(pushes, event)), None
         except MarketoError as error:
@@ -1607,8 +1611,22 @@ class _Run:
                     error=None if error is None else str(error),
                 )
 
+    async def cancelled(self, claims) -> None:
+        """Shutdown, or the cron's timeout, cancelled the run. Every claimed row it has not
+        sent goes back queued with the attempt refunded; a row it finished, or gave back, is
+        no longer its claim, so the fenced release skips it. A row in the request Marketo may
+        have, or already upserted, stays claimed, and the stale reclaim resumes it."""
+        keep = self.flight | {x.claim.lead_id for x in self.open.values() if x.sent}
+        back = [x for x in self.open.values() if x.claim.lead_id not in keep]
+        async with self.sessions() as db, db.begin():
+            for claim in sorted(claims, key=lambda c: c.lead_id):
+                if claim.lead_id not in keep:
+                    await release_claim(db, claim)
+            await _release_leases(db, back)
+        self._drop(back)
+
     async def event(self, claims: list[Claim]) -> None:
-        self.open = {}
+        self.open, self.flight = {}, set()
         try:
             pushes = await self._prepare(claims)
             pushes = await self._resolve(pushes)
@@ -2505,60 +2523,79 @@ async def sync_marketo_leads(
     (1) re-validate, (2) resolve persons (bindings, holds, creation leases, the lookup),
     (3) re-validate, renew the leases, upsert both partitions, checkpoint, (4) re-validate,
     membership, checkpoint. Rows the run does not reach (the call budget, or a throttle) go
-    back queued with their attempt refunded."""
+    back queued with their attempt refunded, and so do the unsent rows of a cancelled run
+    (`_Run.cancelled`)."""
     run = _Run(client, connection, sessions)
     async with sessions() as db, db.begin():
         await remove_abandoned_persons(db)
-    async with sessions() as db, db.begin():
-        claims = await claim_rows(db, limit=limit)
-        # The claim never writes `next_attempt_at` (claim_rows' invariant), and a refund keeps
-        # it, so it is the due time from before the claim: the only key of the event order.
-        due = dict(
-            (
-                await db.execute(
-                    select(MarketoSync.lead_id, MarketoSync.next_attempt_at).where(
-                        MarketoSync.lead_id == any_(_uuid_array(c.lead_id for c in claims))
-                    )
-                )
-            ).all()
-        ) if claims else {}
-    batches: dict[uuid.UUID, list[Claim]] = {}
-    for claim in claims:
-        batches.setdefault(claim.event_id, []).append(claim)
-    never = datetime.max.replace(tzinfo=UTC)  # a queued row always has a due time
-
-    def oldest_due(batch: list[Claim]) -> tuple[datetime, uuid.UUID]:
-        return min(due.get(c.lead_id) or never for c in batch), batch[0].event_id
-
-    # Oldest due first; a refund keeps the due time. A faulting event falls behind by its own
-    # backoff, and a refunded row is never overtaken by a fresher one.
-    pending = sorted(batches.values(), key=oldest_due)
+    claims: list[Claim] = []
+    pending: list[list[Claim]] = []
     stop: _Stop | None = None
-    for index, batch in enumerate(pending):
-        if stop is not None:
-            # A failed give-back is logged by class only (a database error's text can carry
-            # a lead's values), and the next batches are still given back.
+    index = 0
+    try:
+        async with sessions() as db, db.begin():
+            claims = await claim_rows(db, limit=limit)
+            # The claim never writes `next_attempt_at` (claim_rows' invariant), and a refund keeps
+            # it, so it is the due time from before the claim: the only key of the event order.
+            due = dict(
+                (
+                    await db.execute(
+                        select(MarketoSync.lead_id, MarketoSync.next_attempt_at).where(
+                            MarketoSync.lead_id == any_(_uuid_array(c.lead_id for c in claims))
+                        )
+                    )
+                ).all()
+            ) if claims else {}
+        batches: dict[uuid.UUID, list[Claim]] = {}
+        for claim in claims:
+            batches.setdefault(claim.event_id, []).append(claim)
+        never = datetime.max.replace(tzinfo=UTC)  # a queued row always has a due time
+
+        def oldest_due(batch: list[Claim]) -> tuple[datetime, uuid.UUID]:
+            return min(due.get(c.lead_id) or never for c in batch), batch[0].event_id
+
+        # Oldest due first; a refund keeps the due time. A faulting event falls behind by its own
+        # backoff, and a refunded row is never overtaken by a fresher one.
+        pending = sorted(batches.values(), key=oldest_due)
+        for index, batch in enumerate(pending):
+            if stop is not None:
+                # A failed give-back is logged by class only (a database error's text can
+                # carry a lead's values), and the next batches are still given back.
+                try:
+                    await run.give_back(batch, stop.error)
+                except Exception as exc:  # noqa: BLE001 — logged; the stale reclaim takes them
+                    logger.error(
+                        "marketo sync: rows not given back (%s); they go stale",
+                        type(exc).__name__,
+                    )
+                continue
             try:
-                await run.give_back(batch, stop.error)
-            except Exception as exc:  # noqa: BLE001 — logged; the stale reclaim takes them
-                logger.error(
-                    "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
-                )
-            continue
+                await run.event(batch)
+            except _Stop as exc:
+                stop = exc
+            except Exception:
+                # The events this run will not reach get their rows back, attempt refunded.
+                rest = [claim for later in pending[index + 1 :] for claim in later]
+                try:
+                    await run.give_back(rest, None)
+                except Exception as exc:  # noqa: BLE001 — the run's own error is the one to raise
+                    logger.error(
+                        "marketo sync: rows not given back (%s); they go stale",
+                        type(exc).__name__,
+                    )
+                raise
+    except asyncio.CancelledError:
+        # The event it was on, and the events it has not reached; every claim when it was
+        # cancelled before the batching.
         try:
-            await run.event(batch)
-        except _Stop as exc:
-            stop = exc
-        except Exception:
-            # The events this run will not reach get their rows back, attempt refunded.
-            rest = [claim for later in pending[index + 1 :] for claim in later]
-            try:
-                await run.give_back(rest, None)
-            except Exception as exc:  # noqa: BLE001 — the run's own error is the one to raise
-                logger.error(
-                    "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
-                )
-            raise
+            await run.cancelled(
+                [claim for later in pending[index:] for claim in later] if pending else claims
+            )
+        except Exception as exc:  # noqa: BLE001 — the cancellation is the one to raise
+            logger.error(
+                "marketo sync: rows not given back (%s); they go stale", type(exc).__name__
+            )
+        raise
     return SyncRun(claimed=len(claims), synced=run.synced, calls=run.spent())
 
 

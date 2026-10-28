@@ -367,15 +367,15 @@ def test_out_of_scope_records_keep_lazy_arguments():
 
 
 async def test_the_worker_holds_one_stub_and_closes_it(monkeypatch):
-    from app.worker import WorkerSettings
+    from app.worker import MarketoWorkerSettings
 
     monkeypatch.delenv("RENDER", raising=False)
     monkeypatch.setattr(settings, "marketo_provider", "stub")
     ctx: dict = {}
-    await WorkerSettings.on_startup(ctx)
+    await MarketoWorkerSettings.on_startup(ctx)
     client = ctx["marketo"]
     assert isinstance(client, StubMarketoClient)
-    await WorkerSettings.on_shutdown(ctx)
+    await MarketoWorkerSettings.on_shutdown(ctx)
     assert "marketo" not in ctx
     with pytest.raises(RuntimeError, match="closed"):
         await client.lookup(["a@a.example"])
@@ -383,20 +383,20 @@ async def test_the_worker_holds_one_stub_and_closes_it(monkeypatch):
 
 async def test_shutdown_after_a_refused_startup_does_not_raise(monkeypatch):
     """arq's Worker.run calls close() (and so on_shutdown) even when on_startup raised."""
-    from app.worker import WorkerSettings
+    from app.worker import MarketoWorkerSettings
 
     monkeypatch.setenv("RENDER", "true")
     monkeypatch.setattr(settings, "marketo_provider", "stub")
     ctx: dict = {}
     with pytest.raises(RuntimeError, match="MARKETO_PROVIDER=stub"):
-        await WorkerSettings.on_startup(ctx)
+        await MarketoWorkerSettings.on_startup(ctx)
     assert "marketo" not in ctx
-    await WorkerSettings.on_shutdown(ctx)
+    await MarketoWorkerSettings.on_shutdown(ctx)
 
 
 async def test_the_arq_handler_is_filtered_before_the_refusal(monkeypatch):
     """The refusal itself is logged by arq; its handler must already redact."""
-    from app.worker import WorkerSettings
+    from app.worker import MarketoWorkerSettings
 
     handler = logging.StreamHandler()
     arq_logger = logging.getLogger("arq")
@@ -405,7 +405,7 @@ async def test_the_arq_handler_is_filtered_before_the_refusal(monkeypatch):
     monkeypatch.setattr(settings, "marketo_provider", "live")
     try:
         with pytest.raises(RuntimeError, match="MARKETO_PROVIDER=live needs"):
-            await WorkerSettings.on_startup({})
+            await MarketoWorkerSettings.on_startup({})
         assert any(isinstance(f, RedactingFilter) for f in handler.filters)
     finally:
         arq_logger.removeHandler(handler)
