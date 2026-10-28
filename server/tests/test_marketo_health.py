@@ -199,11 +199,12 @@ def test_the_max_age_must_be_positive():
 
 
 class FakeRedis:
-    """The three calls the alert makes; `fail` makes each raise."""
+    """The calls the alert makes; `fail` makes each raise, `fail_get` only GET. GET answers
+    bytes, as the worker's arq pool does."""
 
-    def __init__(self, fail: bool = False):
+    def __init__(self, fail: bool = False, fail_get: bool = False):
         self.keys: dict[str, tuple[str, int | None]] = {}
-        self.fail = fail
+        self.fail, self.fail_get = fail, fail_get
 
     def _check(self):
         if self.fail:
@@ -212,6 +213,12 @@ class FakeRedis:
     async def exists(self, key):
         self._check()
         return int(key in self.keys)
+
+    async def get(self, key):
+        self._check()
+        if self.fail_get:
+            raise ConnectionError("redis GET failed")
+        return self.keys[key][0].encode() if key in self.keys else None
 
     async def set(self, key, value, ex=None):
         self._check()
@@ -299,7 +306,7 @@ async def test_an_unhealthy_sync_posts_counts_only_and_never_pii(marketo_on, hoo
     assert body["text"].startswith("scanme: the Marketo sync needs attention. 1 lead failed.")
     for sentinel in (NAME, EMAIL, COMPANY, EVENT, "zebulon", "example.com"):
         assert sentinel.lower() not in request.content.decode().lower(), sentinel
-    assert redis.keys[marketo_alert.SENT_KEY] == ("1", marketo_alert.DEDUPE_SECONDS)
+    assert redis.keys[marketo_alert.SENT_KEY] == ("unhealthy", marketo_alert.DEDUPE_SECONDS)
     assert marketo_alert.OPEN_KEY in redis.keys
     assert "sentinel-hook-secret" not in logs.text and "hooks.example" not in logs.text
 
@@ -323,6 +330,47 @@ async def test_a_dedupe_error_still_sends(marketo_on, hook, logs):
     assert await marketo_alert.run(redis, send=hook.send) == "alerted"
     assert await marketo_alert.run(redis, send=hook.send) == "alerted"  # every run, while down
     assert len(hook.requests) == 2
+    assert "dedupe check failed (ConnectionError)" in logs.text
+
+
+async def test_an_unreadable_alert_does_not_dedupe_the_counts_that_follow(marketo_on, hook):
+    """(a) The dedupe is per message kind: once the database reads again, the counts go out."""
+    def broken():
+        raise OSError("database is down")
+
+    redis = FakeRedis()
+    assert await marketo_alert.run(redis, sessions=broken, send=hook.send) == "alerted"
+    assert redis.keys[marketo_alert.SENT_KEY] == ("unreadable", marketo_alert.DEDUPE_SECONDS)
+    await _unhealthy(marketo_on)
+    assert await marketo_alert.run(redis, send=hook.send) == "alerted"
+    assert hook.texts[0] == marketo_alert.UNREADABLE_TEXT
+    assert hook.texts[1].startswith("scanme: the Marketo sync needs attention. 1 lead failed.")
+    assert redis.keys[marketo_alert.SENT_KEY] == ("unhealthy", marketo_alert.DEDUPE_SECONDS)
+
+
+async def test_the_same_kind_twice_is_deduped(marketo_on, hook):
+    """(b) unhealthy then unhealthy, and (c) unreadable then unreadable."""
+    def broken():
+        raise OSError("database is down")
+
+    redis = FakeRedis()
+    assert await marketo_alert.run(redis, sessions=broken, send=hook.send) == "alerted"
+    assert await marketo_alert.run(redis, sessions=broken, send=hook.send) == "deduped"
+    await _unhealthy(marketo_on)
+    redis = FakeRedis()
+    assert await marketo_alert.run(redis, send=hook.send) == "alerted"
+    assert await marketo_alert.run(redis, send=hook.send) == "deduped"
+    assert len(hook.requests) == 2
+
+
+async def test_a_dedupe_get_error_still_sends(marketo_on, hook, logs):
+    """(d) Only the GET fails: every run sends, and records its kind."""
+    await _unhealthy(marketo_on)
+    redis = FakeRedis(fail_get=True)
+    assert await marketo_alert.run(redis, send=hook.send) == "alerted"
+    assert await marketo_alert.run(redis, send=hook.send) == "alerted"
+    assert len(hook.requests) == 2
+    assert redis.keys[marketo_alert.SENT_KEY] == ("unhealthy", marketo_alert.DEDUPE_SECONDS)
     assert "dedupe check failed (ConnectionError)" in logs.text
 
 

@@ -30,7 +30,8 @@ from app.database import SessionLocal
 logger = logging.getLogger(__name__)
 
 DEDUPE_SECONDS = 6 * 60 * 60
-# Set (with the TTL) when an unhealthy alert is posted: the dedupe.
+# Set (with the TTL) when an unhealthy or unreadable alert is posted, to that message's kind:
+# the dedupe. A different kind is a different message and is sent.
 SENT_KEY = "scanme:alert:marketo:sent"
 # Set with no TTL while an unhealthy alert waits for its resolved message.
 OPEN_KEY = "scanme:alert:marketo:open"
@@ -112,6 +113,17 @@ async def _is_set(redis, key: str) -> bool | None:
         return None
 
 
+async def _sent_kind(redis) -> str | None:
+    """The kind of the alert posted within DEDUPE_SECONDS; None when there is none, or when
+    Redis could not say."""
+    try:
+        value = await redis.get(SENT_KEY)
+    except Exception as exc:  # noqa: BLE001 — an unknown dedupe must not stop the alert
+        logger.warning("marketo alert: dedupe check failed (%s)", type(exc).__name__)
+        return None
+    return value.decode() if isinstance(value, bytes) else value
+
+
 async def _send(send: Sender, text: str) -> bool:
     try:
         await send(settings.alert_webhook_url.strip(), {"text": text})
@@ -129,10 +141,11 @@ async def run(redis, *, sessions=SessionLocal, send: Sender | None = None) -> st
     try:
         async with sessions() as db:
             h = await marketo_sync.health(db)
-        healthy, text = h.healthy, None if h.healthy else unhealthy_text(h)
+        healthy, kind = h.healthy, "unhealthy"
+        text = None if h.healthy else unhealthy_text(h)
     except Exception as exc:  # noqa: BLE001 — cannot evaluate is not healthy
         logger.error("marketo alert: health could not be read (%s)", type(exc).__name__)
-        healthy, text = False, UNREADABLE_TEXT
+        healthy, kind, text = False, "unreadable", UNREADABLE_TEXT
     if healthy:
         if not await _is_set(redis, OPEN_KEY):  # None: nothing known to resolve
             return "healthy"
@@ -144,14 +157,14 @@ async def run(redis, *, sessions=SessionLocal, send: Sender | None = None) -> st
             logger.warning("marketo alert: dedupe not cleared (%s)", type(exc).__name__)
         logger.info("marketo alert: resolved message sent")
         return "resolved"
-    if await _is_set(redis, SENT_KEY):  # False or None (the check errored): send
+    if await _sent_kind(redis) == kind:  # another kind, none, or a failed check: send
         return "deduped"
     if not await _send(send, text):
         return "not_sent"
     try:
-        await redis.set(SENT_KEY, "1", ex=DEDUPE_SECONDS)
+        await redis.set(SENT_KEY, kind, ex=DEDUPE_SECONDS)
         await redis.set(OPEN_KEY, "1")
     except Exception as exc:  # noqa: BLE001 — sent; a repeat next run beats a missed alert
         logger.warning("marketo alert: dedupe not recorded (%s)", type(exc).__name__)
-    logger.info("marketo alert: unhealthy message sent")
+    logger.info("marketo alert: %s message sent", kind)
     return "alerted"
