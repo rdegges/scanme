@@ -9,8 +9,7 @@ refuses a forged or malformed list choice without writing, lets a whitespace-onl
 back to the list, and never refuses keeping or clearing a program; and the picker's cost is a
 fixed number of SQL statements whatever the size of the list or the number of events.
 
-The tests named `PROPOSED CONTRACT` are expected to fail (xfail, not strict): they describe what
-the tester proposes for a change of Marketo connection and are not part of the agreed spec.
+A change of Marketo connection clears the old instance's program snapshot.
 """
 
 import dataclasses
@@ -29,7 +28,6 @@ from app.database import SessionLocal, engine
 from app.models import Event, MarketoConnection, MarketoProgram
 from tests.test_marketo_controls import _actor, _settings
 from tests.test_marketo_picker import (
-    SNAPSHOT,
     SUMMIT,
     SharedStub,
     _check,
@@ -436,28 +434,6 @@ async def _checked_then_new_connection(monkeypatch, marketo_on, actor=None):
     return actor, event_id
 
 
-async def test_after_a_connection_change_the_old_snapshot_is_still_shown_today(
-    browser, monkeypatch, marketo_on
-):
-    """Pins today's behavior that the proposals below would change: the Check is cleared, but
-    the program name, type, channel, URL, and SFDC campaign read from the old instance stay
-    and are shown as the event's target."""
-    await _signed_in(browser, marketo_on)
-    _, event_id = await _checked_then_new_connection(
-        monkeypatch, marketo_on, await _web_owner()
-    )
-    event = await _get(event_id)
-    assert all(getattr(event, c) is not None for c in SNAPSHOT)
-    page = await browser.get(f"/admin/events/{event_id}/marketo")
-    assert "Not checked yet." in page.text
-    assert "as the last passing Check read it" in page.text
-
-
-@pytest.mark.xfail(
-    strict=False,
-    raises=AssertionError,
-    reason="PROPOSED CONTRACT: a change of connection clears (or marks as old) the snapshot",
-)
 async def test_proposed_contract_a_new_connection_does_not_show_the_old_instances_program(
     browser, monkeypatch, marketo_on
 ):
@@ -470,18 +446,3 @@ async def test_proposed_contract_a_new_connection_does_not_show_the_old_instance
     # link into the retired instance contradicts itself.
     assert not ("Not checked yet." in page.text and "Open in Marketo" in page.text)
     assert f"Marketo: Visited Booth in {SUMMIT}" not in (await browser.get("/admin/events")).text
-
-
-@pytest.mark.xfail(
-    strict=False,
-    raises=marketo_sync.MarketoSettingsInvalid,
-    reason="PROPOSED CONTRACT: one program per event is per connection (instance)",
-)
-async def test_proposed_contract_a_link_from_a_retired_connection_does_not_block_the_new_one(
-    monkeypatch, marketo_on
-):
-    actor, _ = await _checked_then_new_connection(monkeypatch, marketo_on)
-    fresh = await _named_event(actor.id, connection_fingerprint(settings), "New Instance Booth")
-    # Program 1001 on the new instance is not the old instance's 1001.
-    await _settings(actor, fresh, program_id=1001, member_status="Visited Booth")
-    assert (await _get(fresh)).marketo_program_id == 1001
