@@ -23,16 +23,43 @@
 </section>
 {% endif %}
 
+{% if picker is not none %}<form id="program-search" action="/admin/events/{{ event.id }}/marketo#settings-title" method="get"></form>{% endif %}
 <form class="card" action="/admin/events/{{ event.id }}/marketo" method="post" data-warn-unsaved="{{ 'dirty' if dirty else '' }}" aria-labelledby="settings-title">
   <h2 id="settings-title" class="card-title">Settings</h2>
   <p>Push: <strong>{% if live %}On{% if event.marketo_dry_run %}, as a dry run{% endif %}{% elif event.marketo_enabled %}On, waiting for a Check under the current connection{% else %}Off{% endif %}</strong></p>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
+  {% if picker is not none %}
+  {% if picker.cached %}
+  <div class="search-form program-search">
+    <div class="field">
+      <label for="program_q">Find the program</label>
+      <input id="program_q" name="q" form="program-search" type="search" maxlength="100" autocomplete="off" value="{{ q }}" aria-describedby="choice-help">
+    </div>
+    <div class="field">
+      <label for="program_channel">Channel</label>
+      <select id="program_channel" name="channel" form="program-search">
+        <option value="">All channels</option>
+        {% for name in picker.channels %}<option value="{{ name }}"{% if channel == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+    </div>
+    <button class="secondary" type="submit" form="program-search">Search</button>
+  </div>
+  <div class="field">
+    <label for="program_choice">Program</label>
+    <select id="program_choice" name="program_choice" aria-describedby="choice-help">
+      <option value="">{% if picker.programs %}Choose a program{% else %}No program matches{% endif %}</option>
+      {% for p in picker.programs %}<option value="{{ p.program_id }}"{% if p.linked_to %} disabled{% elif choice == p.program_id|string %} selected{% endif %}>{{ p.name }} ({{ p.program_id }}){% if p.linked_to %}, linked to {{ p.linked_to }}{% else %} · {{ p.channel }}{% endif %}</option>{% endfor %}
+    </select>
+    <p id="choice-help" class="field-help" aria-live="polite">{% if picker.more %}The {{ picker_limit }} newest matches. Search to narrow the list.{% elif picker.programs %}{{ picker.programs|length }} match{{ "es" if picker.programs|length != 1 }}, newest first.{% else %}No program in the list matches.{% endif %} A program linked to another event cannot be chosen. List as of {{ picker_as_of or "—" }}.</p>
+  </div>
+  {% else %}<p class="field-help">The Marketo program list is empty until its first refresh, every night or from Refresh list on the Company page. Until then, type the program id.</p>{% endif %}
+  {% endif %}
   <div class="field-row">
     <div class="field">
       <label for="program_id">Program id</label>
-      <input id="program_id" name="program_id" type="text" inputmode="numeric" maxlength="20" autocomplete="off" value="{{ values.program_id }}" aria-describedby="program-help">
-      <p id="program-help" class="field-help">The Marketo program’s numeric id.</p>
+      <input id="program_id" name="program_id" type="text" inputmode="numeric" maxlength="20" autocomplete="off" value="{{ typed }}" aria-describedby="program-help">
+      <p id="program-help" class="field-help">{% if picker and picker.cached %}If the program is not in the list, type its numeric id. A typed id is used instead of the list.{% else %}The Marketo program’s numeric id.{% endif %}</p>
     </div>
     <div class="field">
       <label for="member_status">Member status</label>
@@ -61,6 +88,15 @@
   {% if check_current %}<p{% if just_checked %} class="status" role="status"{% endif %}>Check passed at {{ checked_local }} for this connection, program, and status.</p>
   {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }}, does not match the current Marketo connection. Run Check again before the push can continue.</p>
   {% else %}<p>Not checked yet.</p>{% endif %}
+  {% if target %}
+  <h3 class="card-title subhead">Program, as the last passing Check read it</h3>
+  <dl class="meta-grid">
+    <div><dt>Program</dt><dd>{{ target }}{% if program_url %} · <a href="{{ program_url }}" rel="noreferrer">Open in Marketo</a>{% endif %}</dd></div>
+    <div><dt>Type</dt><dd>{{ event.marketo_program_type or "—" }}</dd></div>
+    <div><dt>Channel</dt><dd>{{ event.marketo_program_channel or "—" }}</dd></div>
+    <div><dt>SFDC campaign</dt><dd>{% if event.marketo_sfdc_campaign_id or event.marketo_sfdc_campaign_name %}{{ event.marketo_sfdc_campaign_name or "Unnamed" }}{% if event.marketo_sfdc_campaign_id %} ({{ event.marketo_sfdc_campaign_id }}){% endif %}{% else %}None linked in Marketo yet{% endif %}</dd></div>
+  </dl>
+  {% endif %}
   <p class="field-help">{% if not (event.marketo_program_id and event.marketo_member_status) %}Save the program id and the member status above first. {% endif %}Check asks Marketo whether scanme can reach this program and its member status. A pass means they worked at that time. It does not test every field: Marketo can still refuse a lead if one of its fields has a name Marketo does not know.</p>
   <form action="/admin/events/{{ event.id }}/marketo/check" method="post" class="actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -136,4 +172,5 @@
   {% elif counts.total %}<p class="field-help">No lead is in this state.</p>{% endif %}
 </section>
 <script src="/admin/static/forms.js" defer></script>
+<script src="/admin/static/marketo-picker.js" defer></script>
 {% endblock %}

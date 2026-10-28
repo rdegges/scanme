@@ -107,7 +107,8 @@ async def test_check_unlocks_the_push_and_retry_resets_attempts(
     stub.fail_next("check", MarketoError("program_not_found"))
     await page.get_by_role("button", name="Run Check").click()
     await expect(page.get_by_role("alert")).to_have_text(
-        "Check failed: Marketo program_not_found: program not found."
+        "Check failed: Marketo has no program 1001, or these credentials cannot read it. "
+        "Check the program id."
     )
     await expect(page.get_by_label(ENABLE)).to_be_disabled()
     await expect(page.get_by_text("Not checked yet.")).to_be_visible()

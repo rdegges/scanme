@@ -364,7 +364,10 @@ async def test_check_failure_from_the_stub_fault_queue_stores_nothing(browser, m
     page = await browser.get(f"/admin/events/{event_id}/marketo")
     stub.fail_next("check", MarketoError("program_not_found"))
     r = await _check(browser, event_id, page, "marketo-program_not_found")
-    assert "Check failed: Marketo program_not_found: program not found." in r.text
+    assert (
+        f"Check failed: Marketo has no program {PROGRAM}, or these credentials cannot read it. "
+        "Check the program id."
+    ) in r.text
     assert BANNER in r.text and "disabled" in _enable_box(r)
     event = await _get(event_id)
     assert (event.marketo_checked_at, event.marketo_check_digest) == (None, None)
