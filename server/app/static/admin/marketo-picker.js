@@ -54,6 +54,9 @@
   // The search fields sit inside the settings form but belong to the search form: a search is
   // not an unsaved settings edit, so forms.js does not hear about it.
   query.addEventListener("input", function (event) { event.stopPropagation(); soon(); });
+  // `change` fires when the box loses focus; `search` when its clear button empties it.
+  query.addEventListener("change", function (event) { event.stopPropagation(); });
+  query.addEventListener("search", function (event) { event.stopPropagation(); soon(); });
   channel.addEventListener("input", function (event) { event.stopPropagation(); });
   channel.addEventListener("change", function (event) { event.stopPropagation(); update(); });
   search.addEventListener("submit", function (event) {

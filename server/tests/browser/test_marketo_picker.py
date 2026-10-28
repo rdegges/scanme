@@ -153,8 +153,7 @@ async def test_without_javascript_search_and_the_plain_list_still_work(
     await expect(page).to_have_url(searched)
     program = page.get_by_label("Program", exact=True)
     await program.select_option(label=f"{SUMMIT} (1001) · Events")
-    await page.get_by_label("Program id").fill("")
-    await page.get_by_role("button", name="Save").click()
+    await page.get_by_role("button", name="Save").click()  # the saved 999999 is still typed
     await expect(page.get_by_role("status")).to_have_text("Marketo settings saved.")
     await page.get_by_role("button", name="Run Check").click()
     await expect(page.get_by_text("Check passed at", exact=False)).to_be_visible()

@@ -2694,16 +2694,32 @@ async def event_marketo_save(
         expected = int(data.get("expected_revision", ""))
     except ValueError as exc:
         raise HTTPException(400) from exc
-    # A typed id wins over the list, so an id the list does not hold can always be saved.
-    typed = data.get("program_id", "")
+    # The form sends a typed id and a list choice. One of them alone, or both when equal, is the
+    # program. When both are set and differ, the one that is not the saved program is the
+    # admin's change. When neither is the saved program, nothing is saved: the page names both
+    # ids and asks the admin to clear one.
+    typed = data.get("program_id", "").strip()
+    chosen = data.get("program_choice", "").strip()
+    saved = "" if event.marketo_program_id is None else str(event.marketo_program_id)
+    program, ambiguous = typed or chosen, None
+    if typed and chosen and typed != chosen:
+        if typed == saved:
+            program = chosen
+        elif chosen != saved:
+            ambiguous = (
+                f"The typed program id {typed} and the program chosen in the list ({chosen}) "
+                "differ. Clear one of them, then save again."
+            )
     values = {
-        "program_id": typed if typed.strip() else data.get("program_choice", ""),
+        "program_id": program,
         "member_status": data.get("member_status", ""),
         "dry_run": data.get("dry_run") == "on",
         "enabled": data.get("enabled") == "on",
     }
     try:
         try:
+            if ambiguous is not None:
+                raise marketo_sync.MarketoSettingsInvalid(ambiguous)
             await marketo_sync.set_marketo_settings(
                 db,
                 actor=CurrentUser(id=user.id, role=user.role),

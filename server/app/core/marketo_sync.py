@@ -394,6 +394,7 @@ async def _disable_for_new_connection(db: AsyncSession) -> None:
                     Event.marketo_enabled.is_(True),
                     Event.marketo_checked_at.is_not(None),
                     Event.marketo_check_digest.is_not(None),
+                    Event.marketo_program_name.is_not(None),
                 )
             )
             .order_by(Event.id)
@@ -408,11 +409,14 @@ async def _disable_for_new_connection(db: AsyncSession) -> None:
                 ("marketo_enabled", event.marketo_enabled),
                 ("marketo_checked_at", event.marketo_checked_at is not None),
                 ("marketo_check_digest", event.marketo_check_digest is not None),
+                # What the old instance's Check read is not this instance's program.
+                ("marketo_program_snapshot", event.marketo_program_name is not None),
             )
             if was_set
         ]
         event.marketo_enabled = False
         event.marketo_checked_at = event.marketo_check_digest = None
+        _set_snapshot(event, None)
         event.marketo_config_generation += 1
         event_ops.bump(event)
         await db.flush()
