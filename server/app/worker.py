@@ -608,7 +608,8 @@ async def sweep_marketo_backstop(ctx: dict) -> int:
 MARKETO_SYNC_TIMEOUT_SECONDS = 25 * 60
 # Keeps the limit the per-minute sweep had on the shared worker (its 120 s job timeout).
 MARKETO_SWEEP_TIMEOUT_SECONDS = 120
-# The program refresh's lease outlasts this (app.core.marketo_assets.RUN_TIMEOUT_SECONDS).
+# The program refresh starts no request after the sync run's 20-minute deadline; its lease
+# outlasts this (app.core.marketo_assets.RUN_TIMEOUT_SECONDS).
 MARKETO_REFRESH_TIMEOUT_SECONDS = 30 * 60
 
 

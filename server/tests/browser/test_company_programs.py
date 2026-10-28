@@ -36,6 +36,7 @@ def marketo_on(monkeypatch):
         return redis
 
     monkeypatch.setattr(marketo_assets, "_redis", connect)
+    monkeypatch.setattr(marketo_assets, "CALL_SPACING_SECONDS", 0)
     return redis
 
 

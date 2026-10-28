@@ -13,10 +13,16 @@ metadata only, no personal data. Two writers keep them:
 - A passing Check, which stores the program and the channel it has just read, sfdc fields
   included: Browse sends none, so a refresh never clears them.
 
-A run stops at its page cap or on any Marketo error (a call budget, 606, 607, a 5xx, a folder
-tree past Get Folders' 5000 nodes) and records why. It keeps its place: the next run resumes
-there, and nothing is deleted until a run has read every page. No transaction is open while
-Marketo answers. With Marketo disabled there is no client, so nothing is read or written.
+A run stops at its page cap, at the sync run's deadline (RUN_DEADLINE_SECONDS), or on any Marketo
+error (a call budget, 606, 607, a 5xx, a folder tree past Get Folders' 5000 nodes), and records
+why. It keeps its place: the next run resumes there, and nothing is deleted until a run has read
+every page. No transaction is open while Marketo answers. With Marketo disabled there is no
+client, so nothing is read or written.
+
+Calls: the refresh shares its process's 20-second window (MARKETO_CALLS_PER_20S) with the sync
+runs. It waits CALL_SPACING_SECONDS between its requests, so it takes at most 21 requests of any
+20 seconds and leaves the rest to sync. If the window or the daily budget refuses a request, the
+refresh stops like a sync run and the next run resumes it.
 
 When the cache is stale, a new program is missing from it or a renamed one shows its old name.
 The Company page shows when the list was last complete, and Check re-reads its program live.
@@ -24,8 +30,11 @@ The Company page shows when the list was last complete, and Check re-reads its p
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Literal
@@ -57,7 +66,10 @@ logger = logging.getLogger(__name__)
 FOLDER_DEPTH = 10
 # Browse pages one run reads before it stops and leaves the rest to the next run.
 PAGES_PER_RUN = 50
-# The job's timeout; a run's lease outlasts it, so a cut-off run never shares the cache.
+# The least time between two of a run's requests (see the module docstring).
+CALL_SPACING_SECONDS = 1.0
+# The job's timeout, above the run's deadline plus one call; a run's lease outlasts it, so a
+# cut-off run never shares the cache.
 RUN_TIMEOUT_SECONDS = 30 * 60
 _LEASE = timedelta(seconds=RUN_TIMEOUT_SECONDS + 5 * 60)
 # "Refresh list" on the Company page: at most one request in this long, held in Redis.
@@ -70,12 +82,19 @@ QUEUE = "arq:marketo"  # MarketoWorkerSettings.queue_name
 # Why a run stopped, beyond `marketo-<code>` for a Marketo error.
 _STOPS = {
     "page_cap": f"It read {PAGES_PER_RUN * MAX_ASSET_PAGE:,} programs, the most for one run",
+    "deadline": (
+        f"It ran for {marketo_sync.RUN_DEADLINE_SECONDS // 60} minutes, the most for one run"
+    ),
     "folder_not_found": "A folder in MARKETO_PROGRAM_FOLDER_IDS was not found in Marketo",
     "folder_tree": (
         "A folder in MARKETO_PROGRAM_FOLDER_IDS has more than 5,000 folders and programs within "
         f"{FOLDER_DEPTH} levels, or Marketo's answer was not understood; list smaller folders"
     ),
 }
+
+
+# Stops that are part of normal running: not counted as failures.
+_PAUSES = frozenset({"page_cap", "deadline", "marketo-call_budget"})
 
 
 def stop_message(code: str) -> str:
@@ -91,6 +110,34 @@ class _Stopped(Exception):
 
 class _LeaseLost(Exception):
     """Another run holds the refresh now: this one writes nothing more."""
+
+
+class _Pacer:
+    """A run's `before_call` hook, in front of the client's own (the call budgets). Before each
+    request it stops the run when a request could outlast the deadline, waits until
+    CALL_SPACING_SECONDS have passed since the run's last request, then asks the budgets."""
+
+    def __init__(
+        self,
+        inner: Callable[[], Awaitable[None]] | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.inner, self._clock, self._sleep = inner, clock, sleep
+        self.deadline = clock() + marketo_sync.RUN_DEADLINE_SECONDS
+        self._last: float | None = None
+
+    async def __call__(self) -> None:
+        if self._clock() + marketo_sync.CALL_TIMEOUT_SECONDS > self.deadline:
+            raise _Stopped("deadline")
+        if self._last is not None:
+            wait = self._last + CALL_SPACING_SECONDS - self._clock()
+            if wait > 0:
+                await self._sleep(wait)
+        self._last = self._clock()
+        if self.inner is not None:
+            await self.inner()
 
 
 @dataclass(frozen=True)
@@ -109,6 +156,10 @@ class _Run:
     offset: int
     kept: int = 0
     outside: int = 0
+
+
+# The pacer's clock and sleep, for tests.
+_clock, _sleep = time.monotonic, asyncio.sleep
 
 
 def _folders_key(folders: tuple[int, ...]) -> str:
@@ -368,6 +419,8 @@ async def refresh(
         run = await _claim(db, connection.id, _folders_key(folders), start=start)
     if isinstance(run, str):
         return Refresh(run)
+    pacer = _Pacer(client.before_call, clock=_clock, sleep=_sleep)
+    client.before_call = pacer
     try:
         paths = await _folder_paths(client, folders)
         await _read_programs(client, run, paths, sessions)
@@ -382,11 +435,12 @@ async def refresh(
             async with sessions() as db, db.begin():
                 state = await _hold(db, run)
                 state.stop, state.stopped_at = code, now()
-                if code != "page_cap":
+                if code not in _PAUSES:
                     state.failures += 1
         except _LeaseLost:
             result = Refresh("lost")
     finally:
+        client.before_call = pacer.inner
         async with sessions() as db, db.begin():
             await db.execute(
                 update(MarketoProgramRefresh)
@@ -416,7 +470,7 @@ async def run_refresh(*, start: bool) -> Refresh:
             result.kept, result.outside,
         )
     elif result.outcome == "stopped":
-        log = logger.info if result.stop == "page_cap" else logger.warning
+        log = logger.info if result.stop in _PAUSES else logger.warning
         log("marketo programs: refresh stopped (%s); the next run resumes", result.stop)
     return result
 

@@ -45,6 +45,12 @@ from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused f
 EVENT_FOLDERS = {STUB_EVENTS_FOLDER, *range(9110, 9123)}
 
 
+@pytest.fixture(autouse=True)
+def unpaced(monkeypatch):
+    """The refresh's spacing between requests is tested on its own, with a fake clock."""
+    monkeypatch.setattr(marketo_assets, "CALL_SPACING_SECONDS", 0)
+
+
 @pytest.fixture
 def marketo_on(monkeypatch):
     monkeypatch.setattr(settings, "marketo_provider", "stub")
@@ -493,6 +499,150 @@ async def test_a_program_browse_lists_twice_in_one_page_is_stored_once(marketo_o
     assert result.outcome == "complete"
     assert result.kept + result.outside == len(stub.programs) - 1  # page 1's last one is lost
     assert set(await _programs()) <= _event_programs(stub)
+
+
+# --- the shared call window, the deadline, and the stub's parity with live ------------------ #
+
+
+class FakeClock:
+    """Time moves only when the pacer sleeps, or when a test moves it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    fake = FakeClock()
+    monkeypatch.setattr(marketo_assets, "_clock", fake)
+    monkeypatch.setattr(marketo_assets, "_sleep", fake.sleep)
+    return fake
+
+
+async def test_the_refresh_spaces_its_requests_and_still_asks_the_budgets(
+    marketo_on, monkeypatch, clock
+):
+    monkeypatch.setattr(marketo_assets, "CALL_SPACING_SECONDS", 1.0)
+    folders(monkeypatch, f"{STUB_EVENTS_FOLDER},9105")
+    sent: list[float] = []
+
+    async def budget():
+        sent.append(clock.now)
+
+    stub = StubMarketoClient()
+    stub.before_call = budget
+    assert (await marketo_assets.refresh(stub)).outcome == "complete"
+    assert len(sent) == len(stub.calls) >= 5
+    assert all(b - a >= 1.0 for a, b in zip(sent, sent[1:], strict=False))
+    # So at most 21 of the refresh's requests fall in any 20 seconds of the shared window.
+    assert max(sum(1 for t in sent if start <= t < start + 20) for start in sent) <= 21
+    assert stub.before_call is budget  # the client's own hook is back after the run
+
+
+async def test_a_refused_20_second_window_pauses_the_run_and_the_next_resumes(marketo_on):
+    stub = Spy()
+    refused = []
+
+    async def window():
+        if len(stub.calls) == 1 and not refused:  # the second request finds the window spent
+            refused.append(True)
+            raise MarketoError("call_budget")
+
+    stub.before_call = window
+    first = await marketo_assets.refresh(stub)
+    assert (first.outcome, first.stop) == ("stopped", "marketo-call_budget")
+    state = await _state()
+    # A pause, as for a sync run: not counted as a failure, and resumed where it stopped.
+    assert (state.next_offset, state.failures) == (200, 0)
+    assert (await worker_resume(stub)).outcome == "complete"
+    # The refused request was never sent; the next run asked for the same page again.
+    assert stub.offsets == [0, 200, 200] and stub.calls.count("browse_programs") == 2
+
+
+async def test_the_run_stops_at_the_sync_runs_deadline_and_the_next_resumes(
+    marketo_on, monkeypatch, clock
+):
+    stub = StubMarketoClient()
+
+    async def slow():
+        clock.now += 19 * 60 + 45  # the first request seems to take almost 20 minutes
+
+    stub.before_call = slow
+    first = await marketo_assets.refresh(stub)
+    # The second request could still be running at 20 minutes plus one call: it is not sent.
+    assert (first.outcome, first.stop) == ("stopped", "deadline")
+    assert stub.calls == ["browse_programs"]
+    state = await _state()
+    assert (state.stop, state.failures, state.next_offset) == ("deadline", 0, 200)
+    assert marketo_assets.stop_message("deadline") == (
+        "It ran for 20 minutes, the most for one run"
+    )
+    stub.before_call = None
+    assert (await worker_resume(stub)).outcome == "complete"
+
+
+@pytest.mark.parametrize(
+    ("operation", "call", "expected"),
+    [
+        ("browse_programs", lambda c: c.browse_programs(0), []),
+        ("list_folders", lambda c: c.list_folders(STUB_EVENTS_FOLDER, 10), []),
+        ("get_program", lambda c: c.get_program(1001), "program_not_found"),
+        ("get_channel", lambda c: c.get_channel(STUB_EVENTS_CHANNEL), "channel_not_found"),
+    ],
+)
+async def test_a_queued_702_reads_as_no_data_on_the_stub_as_on_live(
+    marketo_on, operation, call, expected
+):
+    stub = StubMarketoClient()
+    stub.fail_next(operation, MarketoError("702"))
+    if isinstance(expected, str):
+        with pytest.raises(MarketoError) as raised:
+            await call(stub)
+        assert raised.value.code == expected
+    else:
+        assert await call(stub) == expected
+    assert stub.calls == [operation]
+
+
+async def test_a_702_on_a_later_browse_page_ends_the_list_on_both_clients(marketo_on):
+    stub = Spy()
+    stub.fail_next("browse_programs", MarketoError("702"))
+    result = await marketo_assets.refresh(stub)
+    assert (result.outcome, result.kept) == ("complete", 0)  # Marketo found no programs
+
+
+async def test_the_stub_pages_get_folders_as_live_does(marketo_on):
+    stub = StubMarketoClient()
+    events = await stub.list_folders(STUB_EVENTS_FOLDER, 10)
+    assert len(events) < MAX_ASSET_PAGE and stub.calls == ["list_folders"]
+    stub.calls.clear()
+    everything = await stub.list_folders(9099, 10)
+    assert len(everything) == len(stub.folders) > MAX_ASSET_PAGE
+    assert stub.calls == ["list_folders"] * (len(everything) // MAX_ASSET_PAGE + 1)
+
+
+@pytest.mark.parametrize(("extra", "pages", "refused"), [(4999, 26, False), (5000, 26, True)])
+async def test_the_stub_refuses_a_tree_past_5000_nodes_like_live(marketo_on, extra, pages, refused):
+    stub = StubMarketoClient()
+    root = FolderInfo(70000, "Big", "Folder", "/Big", None)
+    stub.folders = [root] + [
+        FolderInfo(70001 + i, f"F{i}", "Folder", f"/Big/F{i}", 70000) for i in range(extra)
+    ]
+    if refused:
+        with pytest.raises(MarketoError) as raised:
+            await stub.list_folders(70000, 10)
+        assert raised.value.code == "malformed"
+    else:
+        assert len(await stub.list_folders(70000, 10)) == 5000
+    assert stub.calls == ["list_folders"] * pages
 
 
 # --- two runs, transactions ----------------------------------------------------------------- #
