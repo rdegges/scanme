@@ -17,6 +17,7 @@ from app.config import settings
 from app.core import consent, marketo_sync
 from app.core import leads as lead_ops
 from app.core.marketo import MarketoError, StubMarketoClient
+from app.core.marketo_budget import CallBudget
 from app.database import SessionLocal, engine
 from app.deps import CurrentUser
 from app.models import Lead, MarketoPerson, MarketoSync
@@ -375,7 +376,7 @@ async def test_a_refund_with_no_throttle_leaves_the_due_time_as_it_was(stub, mon
     row = await _row(lead_id)
     assert (row.state, row.attempts, row.next_attempt_at) == ("queued", 0, due)
 
-    monkeypatch.setattr(marketo_sync, "MAX_CALLS_PER_RUN", 1)  # the lookup only
+    stub.before_call = CallBudget(1, None)  # the lookup only
     await _run(stub)
     row = await _row(lead_id)
     assert (row.state, row.attempts, row.next_attempt_at) == ("queued", 0, due)

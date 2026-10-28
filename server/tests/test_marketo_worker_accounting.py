@@ -16,6 +16,7 @@ from sqlalchemy import func, select, text
 from app.config import settings
 from app.core import marketo_sync
 from app.core.marketo import MarketoError, StubMarketoClient
+from app.core.marketo_budget import WINDOW_SECONDS, CallBudget
 from app.database import SessionLocal
 from tests.test_marketo_sync import _event, _owner, _row, _sql
 from tests.test_marketo_worker import _assert_synced, _queued, _run, _wrap
@@ -116,7 +117,8 @@ async def test_a_refund_with_no_throttle_restores_the_attempts_and_the_due_time(
     due = await _retried(lead_id, attempts=2)
     kind, statement = REFUNDS[path]
     if kind == "budget":
-        monkeypatch.setattr(marketo_sync, "MAX_CALLS_PER_RUN", 0)
+        stub.before_call = CallBudget(1, None, clock=lambda: 0.0)
+        await stub.before_call()  # the window is spent before the run starts
     else:
         _after_claim(monkeypatch, statement)
     run = await _run(stub)
@@ -243,7 +245,7 @@ async def test_the_event_with_the_oldest_due_row_goes_first_whatever_its_other_r
     """The key is the smallest due time among an event's claimed rows. Event A holds the
     oldest row and the newest; event B's single row sits between them. The budget covers one
     event, so the order decides alone."""
-    monkeypatch.setattr(marketo_sync, "MAX_CALLS_PER_RUN", 3)  # lookup, upsert, membership
+    stub.before_call = CallBudget(3, None)  # lookup, upsert, membership
     owner = await _owner()
     a_event, a_old = await _queued(owner, stub.fingerprint, "a.old@example.com")
     _, a_new = await _queued(owner, stub.fingerprint, "a.new@example.com", event_id=a_event)
@@ -260,7 +262,7 @@ async def test_the_event_with_the_oldest_due_row_goes_first_whatever_its_other_r
 
 
 async def test_events_due_at_the_same_time_go_in_event_id_order(stub, monkeypatch):
-    monkeypatch.setattr(marketo_sync, "MAX_CALLS_PER_RUN", 3)
+    stub.before_call = CallBudget(3, None)
     owner = await _owner()
     one_event, one = await _queued(owner, stub.fingerprint, "tie.one@example.com")
     two_event, two = await _queued(owner, stub.fingerprint, "tie.two@example.com")
@@ -278,7 +280,7 @@ async def test_a_stale_reclaimed_row_keeps_its_place_ahead_of_a_fresher_event(
     """A worker died holding a row. Its due time is from before that claim, so the stale
     reclaim puts it ahead of an event that fell due later; the fresher event is refunded with
     its due time as it was."""
-    monkeypatch.setattr(marketo_sync, "MAX_CALLS_PER_RUN", 3)
+    stub.before_call = CallBudget(3, None)
     owner = await _owner()
     _, fresh = await _queued(owner, stub.fingerprint, "fresher.event@example.com")
     _, died = await _queued(owner, stub.fingerprint, "worker.died@example.com")
@@ -300,7 +302,8 @@ async def test_a_budget_refund_keeps_its_place_across_runs_while_fresh_events_ar
 ):
     """The row the budget stopped keeps its due time, so a fresher event never overtakes it:
     with a budget of one event per run it is reached on the very next run."""
-    monkeypatch.setattr(marketo_sync, "MAX_CALLS_PER_RUN", 3)
+    clock = [0.0]
+    stub.before_call = CallBudget(3, None, clock=lambda: clock[0])
     owner = await _owner()
     _, first = await _queued(owner, stub.fingerprint, "first.due@example.com")
     _, second = await _queued(owner, stub.fingerprint, "second.due@example.com")
@@ -310,6 +313,7 @@ async def test_a_budget_refund_keeps_its_place_across_runs_while_fresh_events_ar
     _assert_synced(await _row(first))
     assert (await _row(second)).next_attempt_at == second_due
     _, fresh = await _queued(owner, stub.fingerprint, "arrives.later@example.com")
+    clock[0] += WINDOW_SECONDS  # the next run has a fresh window
     await _run(stub)
     _assert_synced(await _row(second))
     assert (await _row(fresh)).state == "queued"

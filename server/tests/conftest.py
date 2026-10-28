@@ -27,7 +27,13 @@ for _name in (
     "MARKETO_PROGRAM_FOLDER_IDS",
 ):
     os.environ[_name] = ""
-for _name in ("MARKETO_MAX_TRIES", "MARKETO_LEASE_SECONDS", "MARKETO_CONFERENCE_NOTES_MAX_BYTES"):
+for _name in (
+    "MARKETO_MAX_TRIES",
+    "MARKETO_LEASE_SECONDS",
+    "MARKETO_CONFERENCE_NOTES_MAX_BYTES",
+    "MARKETO_CALLS_PER_20S",
+    "MARKETO_DAILY_CALL_BUDGET",
+):
     os.environ.pop(_name, None)
 # Nor Sumble or Anthropic for enrichment: tests that want a provider build it with fakes (or
 # select the stub) themselves.
@@ -89,6 +95,15 @@ def no_provider_keys(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def fresh_marketo_window(monkeypatch):
+    """Every client `get_marketo_client` builds shares the process's 20-second window, so no
+    test starts with calls another test made in it."""
+    from app.core import marketo_budget  # after the settings rebuild above
+
+    monkeypatch.setattr(marketo_budget, "PROCESS_WINDOW", marketo_budget.Window())
+
+
 async def _recreate_test_db() -> None:
     admin_test = os.environ["ADMIN_DATABASE_URL"].replace("+asyncpg", "")
     # Connect to the maintenance DB (as the superuser) to drop/recreate scanme_test.
@@ -130,7 +145,7 @@ _TABLES = (
     "lead_custom_value, lead, event_consent_notice, consent_notice, event_custom_field, event, "
     "idempotency_key, extraction_job, capture_image, refresh_token, auth_request, "
     "web_session, web_auth_transaction, admin_activity, company_settings, app_user, "
-    "marketo_connection, enrichment_quota"
+    "marketo_connection, enrichment_quota, marketo_call_usage"
 )
 
 
