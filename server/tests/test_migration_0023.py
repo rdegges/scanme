@@ -59,6 +59,15 @@ def scratch_db():
         m._maintenance(*_DROP)
 
 
+async def _listed_at(conn) -> bool:
+    return bool(
+        await conn.fetchval(
+            "SELECT count(*) FROM information_schema.columns "
+            "WHERE table_name = 'marketo_program' AND column_name = 'listed_at'"
+        )
+    )
+
+
 async def _tables(conn) -> set[str]:
     rows = await conn.fetch(
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
@@ -80,6 +89,7 @@ def test_0023_on_a_populated_0022_database_and_back(scratch_db):
     up = _alembic("upgrade", "0023")
     assert up.returncode == 0, up.stderr
     assert _run(_tables) == TABLES
+    assert _run(_listed_at) is True
 
     async def check(conn):
         program = (
@@ -117,6 +127,7 @@ def test_0023_on_a_populated_0022_database_and_back(scratch_db):
     down = _alembic("downgrade", "0022")
     assert down.returncode == 0, down.stderr
     assert _run(_tables) == set()
+    assert _run(_listed_at) is False
     up = _alembic("upgrade", "head")
     assert up.returncode == 0, up.stderr
     assert _run(_tables) == TABLES

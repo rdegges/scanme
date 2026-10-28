@@ -19,9 +19,8 @@ from app.core.marketo import StubMarketoClient
 from app.database import SessionLocal, engine
 
 MARKETO_CRONS = {
-    "sweep_marketo_eligibility",
+    "marketo_tick",
     "sweep_marketo_backstop",
-    "sync_marketo_leads",
     "refresh_marketo_programs",
     "resume_marketo_programs",
 }
@@ -96,11 +95,8 @@ def test_each_worker_has_exactly_its_own_crons():
     assert [f.name for f in worker.MarketoWorkerSettings.functions] == [
         "refresh_marketo_programs"
     ]
-    (sweep,) = [
-        job for job in worker.MarketoWorkerSettings.cron_jobs
-        if job.coroutine is worker.sweep_marketo_eligibility
-    ]
-    assert sweep.timeout_s == 120
+    # The tick's sweep keeps the limit the per-minute sweep cron had.
+    assert worker.MARKETO_SWEEP_TIMEOUT_SECONDS == 120
 
 
 def test_the_marketo_worker_has_its_own_queue_and_keeps_no_results():
@@ -149,6 +145,7 @@ async def test_a_disabled_marketo_worker_starts_idle_without_a_statement(fast_po
             await asyncio.wait_for(worker.MarketoWorkerSettings.on_startup(ctx), timeout=5)
             assert ctx["marketo"] is None
             assert await worker.sync_marketo_leads(ctx) == 0
+            assert await worker.marketo_tick(ctx) == 0
             await worker.MarketoWorkerSettings.on_shutdown(ctx)
         finally:
             sa_event.remove(engine.sync_engine, "before_cursor_execute", record)

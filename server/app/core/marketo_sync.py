@@ -29,7 +29,8 @@ import logging
 import random
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -67,7 +68,7 @@ from app.core.marketo import (
     connection_fingerprint,
 )
 from app.core.security import now
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app.deps import CurrentUser
 from app.models import (
     MARKETO_SYNC_STATES,
@@ -2563,6 +2564,48 @@ async def remove_abandoned_persons(db: AsyncSession, *, limit: int = PURGE_BATCH
     picked = select(p.id).where(abandoned).limit(limit).with_for_update(skip_locked=True)
     deleted = await db.execute(delete(p).where(p.id.in_(picked), abandoned).returning(p.id))
     return len(deleted.all())
+
+
+# The push lock (BDFL M3): one sweep and sync tick at a time on this database. Above the int4
+# range, so neither the owner-bootstrap key (7723391) nor a hashtext() key in app.core.auth can
+# equal it, and not the enrichment claim's key.
+PUSH_LOCK_KEY = int.from_bytes(b"scanmkt1", "big")
+
+
+@asynccontextmanager
+async def push_lock() -> AsyncIterator[bool]:
+    """Yield whether this tick holds the push lock; False when another tick holds it. The lock
+    is session-level, on one connection checked out for the whole tick, so it outlives the
+    tick's own transactions, and it is released in `finally`. A connection that does not
+    confirm the unlock is invalidated: closing it ends its database session and the lock with
+    it, so the pool never hands the lock to the connection's next user."""
+    async with engine.connect() as conn:
+        held = False
+        try:
+            held = (
+                await conn.execute(
+                    text("SELECT pg_try_advisory_lock(:key)"), {"key": PUSH_LOCK_KEY}
+                )
+            ).scalar_one()
+            await conn.commit()  # no transaction stays open for the run; the lock is the session's
+            yield held
+        finally:
+            if held:
+                why = "not held"
+                try:
+                    released = (
+                        await conn.execute(
+                            text("SELECT pg_advisory_unlock(:key)"), {"key": PUSH_LOCK_KEY}
+                        )
+                    ).scalar_one()
+                    await conn.commit()
+                except Exception as exc:  # noqa: BLE001 — not confirmed: the connection is dropped
+                    released, why = False, type(exc).__name__
+                if not released:
+                    logger.warning(
+                        "marketo sync: push lock not released (%s); dropping its connection", why
+                    )
+                    await conn.invalidate()
 
 
 async def sync_marketo_leads(
