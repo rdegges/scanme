@@ -612,11 +612,28 @@ async def test_a_queued_702_reads_as_no_data_on_the_stub_as_on_live(
     assert stub.calls == [operation]
 
 
-async def test_a_702_on_a_later_browse_page_ends_the_list_on_both_clients(marketo_on):
+async def test_a_702_on_the_first_browse_page_reads_as_an_instance_with_no_programs(marketo_on):
     stub = Spy()
     stub.fail_next("browse_programs", MarketoError("702"))
     result = await marketo_assets.refresh(stub)
     assert (result.outcome, result.kept) == ("complete", 0)  # Marketo found no programs
+    assert stub.offsets == [0]
+
+
+async def test_a_702_on_a_later_browse_page_ends_the_list(marketo_on):
+    """The stub answers a queued 702 as the live client does: no data, so the list ends."""
+
+    class LaterNoData(Spy):
+        async def browse_programs(self, offset=0, max_return=MAX_ASSET_PAGE, *, folder_id=None):
+            if offset == MAX_ASSET_PAGE:
+                self.fail_next("browse_programs", MarketoError("702"))
+            return await super().browse_programs(offset, max_return, folder_id=folder_id)
+
+    stub = LaterNoData()
+    result = await marketo_assets.refresh(stub)
+    assert (result.outcome, result.kept) == ("complete", MAX_ASSET_PAGE)
+    assert stub.offsets == [0, MAX_ASSET_PAGE]
+    assert set(await _programs()) == set(sorted(stub.programs)[:MAX_ASSET_PAGE])
 
 
 async def test_the_stub_pages_get_folders_as_live_does(marketo_on):
