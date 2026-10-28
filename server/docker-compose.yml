@@ -101,6 +101,7 @@ services:
       MARKETO_CONFERENCE_NOTES_MAX_BYTES: ${MARKETO_CONFERENCE_NOTES_MAX_BYTES:-30000}
       MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
       MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
+      MARKETO_PROGRAM_FOLDER_IDS: ${MARKETO_PROGRAM_FOLDER_IDS:-}
       # Email enrichment (docs/self-hosting.md). Off unless server/.env sets ENRICHMENT_PROVIDER.
       # The api only queues lookups, but its boot check refuses a provider without its keys.
       ENRICHMENT_PROVIDER: ${ENRICHMENT_PROVIDER:-disabled}
@@ -193,6 +194,7 @@ services:
       MARKETO_CONFERENCE_NOTES_MAX_BYTES: ${MARKETO_CONFERENCE_NOTES_MAX_BYTES:-30000}
       MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
       MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
+      MARKETO_PROGRAM_FOLDER_IDS: ${MARKETO_PROGRAM_FOLDER_IDS:-}
     volumes:
       - .:/app
     depends_on:

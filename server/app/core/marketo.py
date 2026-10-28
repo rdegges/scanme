@@ -172,6 +172,15 @@ class ChannelInfo:
 
 
 @dataclass(frozen=True)
+class CheckedProgram:
+    """What a passing Check read, for the program cache: the program and its channel. Each is
+    None when its answer does not parse in full; that never fails a Check."""
+
+    program: ProgramInfo | None
+    channel: ChannelInfo | None
+
+
+@dataclass(frozen=True)
 class FieldInfo:
     """A lead field from Describe Lead (describe2). `updateable` is True only when Marketo
     answered the JSON boolean true."""
@@ -203,8 +212,9 @@ class MarketoClient(Protocol):
         self, program_id: int, status_name: str, lead_ids: Sequence[int]
     ) -> list[MembershipResult]: ...
 
-    async def check(self, program_id: int, status_name: str) -> None:
-        """Raise MarketoError unless these credentials can read the program and its status."""
+    async def check(self, program_id: int, status_name: str) -> CheckedProgram:
+        """Raise MarketoError unless these credentials can read the program and its status;
+        return what was read."""
         ...
 
     async def get_program(self, program_id: int) -> ProgramInfo:
@@ -604,8 +614,10 @@ class StubMarketoClient:
                 results.append(MembershipResult(lead_id=lead_id, status="applied"))
         return results
 
-    async def check(self, program_id: int, status_name: str) -> None:
+    async def check(self, program_id: int, status_name: str) -> CheckedProgram:
         self._call("check", 0)
+        program = self.programs.get(program_id)
+        return CheckedProgram(program, program and self.channels.get(program.channel))
 
     async def get_program(self, program_id: int) -> ProgramInfo:
         if not _is_id(program_id):
@@ -926,6 +938,14 @@ def _channel(entry: object) -> ChannelInfo:
     return ChannelInfo(name=name, statuses=tuple(parsed))
 
 
+def _parsed[T](parse: Callable[[object], T], entry: object) -> T | None:
+    """What a Check read, for the cache only: an answer the strict parser refuses is None."""
+    try:
+        return parse(entry)
+    except MarketoError:
+        return None
+
+
 def _lead_fields(payload: Mapping[str, object]) -> dict[str, FieldInfo]:
     """A field row with no name is skipped: there is nothing to key it by."""
     result = payload.get("result")
@@ -1188,7 +1208,7 @@ class LiveMarketoClient:
                 raise _malformed()
         return results
 
-    async def check(self, program_id: int, status_name: str) -> None:
+    async def check(self, program_id: int, status_name: str) -> CheckedProgram:
         """Read the program, then its channel by name, and confirm that the status is one of the
         channel's. CHECK_TIMEOUT bounds the whole Check, a token request included."""
         if not _is_id(program_id):
@@ -1196,13 +1216,13 @@ class LiveMarketoClient:
         timed_out = False
         try:
             async with asyncio.timeout(self.check_timeout):
-                await self._check(program_id, status_name)
+                return await self._check(program_id, status_name)
         except TimeoutError:
             timed_out = True
         if timed_out:
             raise MarketoError("timeout")
 
-    async def _check(self, program_id: int, status_name: str) -> None:
+    async def _check(self, program_id: int, status_name: str) -> CheckedProgram:
         payload = await self._call("check", "GET", _PROGRAM_PATH.format(program_id))
         programs = payload.get("result")
         if not programs:
@@ -1231,6 +1251,10 @@ class LiveMarketoClient:
         }
         if status_name not in names:
             raise MarketoError("status_not_found")
+        program, channel = _parsed(_program, programs[0]), _parsed(_channel, channels[0])
+        if program is not None and program.id != program_id:
+            program = None
+        return CheckedProgram(program, channel)
 
     async def _read(
         self, operation: str, path: str, params: Mapping[str, str] | None = None

@@ -542,6 +542,67 @@ class MarketoSync(Base):
     updated_at: Mapped[datetime] = _created()
 
 
+class MarketoProgram(Base):
+    """A cached Marketo program (app.core.marketo_assets): metadata only, no personal data.
+    `updated_at` is Marketo's; `fetched_at` is when scanme last read the program. Browse sends
+    no sfdc fields, so only a Check writes them."""
+
+    __tablename__ = "marketo_program"
+
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("marketo_connection.id", ondelete="CASCADE"), primary_key=True
+    )
+    program_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    type: Mapped[str] = mapped_column(Text, nullable=False)
+    channel: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str | None] = mapped_column(Text)
+    folder_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    folder_path: Mapped[str | None] = mapped_column(Text)
+    url: Mapped[str | None] = mapped_column(Text)
+    sfdc_id: Mapped[str | None] = mapped_column(Text)
+    sfdc_name: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class MarketoChannel(Base):
+    """A cached channel: its statuses as [{name, step, success, hidden}], in Marketo's order."""
+
+    __tablename__ = "marketo_channel"
+
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("marketo_connection.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    statuses: Mapped[list] = mapped_column(JSONB, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class MarketoProgramRefresh(Base):
+    """The program cache's refresh, per connection. `run_started_at` is set while a full run is
+    under way (`next_offset` is where it resumes); `refreshed_at` is when the last complete run
+    started, so every cached row is at least that fresh. The lease keeps two runs apart.
+    `failures` counts the runs in a row that ended on an error."""
+
+    __tablename__ = "marketo_program_refresh"
+
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("marketo_connection.id", ondelete="CASCADE"), primary_key=True
+    )
+    folders: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    run_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_offset: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    run_outside: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    outside: Mapped[int | None] = mapped_column(Integer)
+    stop: Mapped[str | None] = mapped_column(String(40))
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class EnrichmentJob(Base):
     """One email lookup for one lead (spec ENR-2). `claim_token` names the worker attempt that
     may write; `candidates` holds at most three ranked candidates and never their sources.

@@ -1,4 +1,5 @@
 import os
+import re
 from functools import lru_cache
 
 import httpx
@@ -134,6 +135,9 @@ class Settings(BaseSettings):
     marketo_max_tries: int = 5
     # Bounds three 30-second calls plus slack (MKT-3 creation lease).
     marketo_lease_seconds: int = 120
+    # The program cache (app.core.marketo_assets) keeps only the programs in these folders and
+    # up to 10 levels below them. Comma-separated Marketo folder ids; empty = every program.
+    marketo_program_folder_ids: str = ""
 
     # Email enrichment for leads captured without one (lead pipeline spec ENR-1). "disabled"
     # sends nothing. "stub" is deterministic and offline. "waterfall" sends the first name, last
@@ -286,6 +290,21 @@ class Settings(BaseSettings):
             )
         return v
 
+    @field_validator("marketo_program_folder_ids")
+    @classmethod
+    def _folder_ids(cls, v: str) -> str:
+        if not all(re.fullmatch(r"[0-9]+", p.strip()) and int(p) > 0 for p in _parts(v)):
+            raise ValueError(
+                "MARKETO_PROGRAM_FOLDER_IDS must be Marketo folder ids separated by commas, "
+                "or empty"
+            )
+        return v
+
+    @property
+    def marketo_program_folders(self) -> tuple[int, ...]:
+        """The configured folder ids, each once, in order; () means every program."""
+        return tuple(dict.fromkeys(int(p) for p in _parts(self.marketo_program_folder_ids)))
+
     @property
     def s3_internal_endpoint(self) -> str | None:
         return self.s3_endpoint_url.strip() or None
@@ -336,6 +355,10 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+
+def _parts(value: str) -> list[str]:
+    return [part.strip() for part in value.split(",") if part.strip()]
 
 
 @lru_cache

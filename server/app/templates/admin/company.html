@@ -62,5 +62,27 @@
   </dl>
   <p class="field-help">An operator sets the Marketo instance, the credentials, and the field names in the server settings. This page never shows the credentials. Each event’s program and status are on that event’s Marketo page.</p>
 </section>
+{% if programs is not none %}
+<section class="card" aria-labelledby="programs-title">
+  <h2 id="programs-title" class="card-title">Marketo programs</h2>
+  {% if refresh == "queued" %}<p class="status" role="status">Refresh requested. The list updates within a few minutes.</p>
+  {% elif refresh == "cooldown" %}<p class="status" role="status">A refresh was requested less than {{ cooldown_minutes }} minutes ago. Try again later.</p>
+  {% elif refresh == "unavailable" %}<p class="error" role="alert">The refresh could not be requested. Try again later.</p>
+  {% elif refresh == "off" %}<p class="error" role="alert">Marketo is off in this deployment, so there is no list to refresh.</p>{% endif %}
+  <dl class="meta-grid">
+    <div><dt>Programs in the list</dt><dd>{{ "{:,}".format(programs.programs) }}</dd></div>
+    <div><dt>List as of</dt><dd>{{ programs_as_of or "Not refreshed yet" }}</dd></div>
+    <div><dt>Folders</dt><dd>{% if programs.folders %}{{ programs.folders|join(", ") }}, to {{ folder_depth }} levels below{% else %}All programs{% endif %}</dd></div>
+    {% if programs.folders %}<div><dt>Outside the fetched folders</dt><dd>{% if programs.outside is not none %}{{ "{:,}".format(programs.outside) }}{% else %}—{% endif %}</dd></div>{% endif %}
+    {% if programs.running %}<div><dt>Refresh</dt><dd>Under way. Until it ends, the list can still show programs that were removed in Marketo.</dd></div>{% endif %}
+    {% if programs_stop %}<div><dt>Last refresh stopped</dt><dd><span class="error-inline">{{ programs_stop }}</span> at {{ programs_stopped_at }}. The next run continues from there{% if programs.failures > 1 %}; {{ programs.failures }} runs in a row stopped on an error{% endif %}.</dd></div>{% endif %}
+  </dl>
+  <p class="field-help">scanme keeps its own copy of the Marketo program list, so pages do not wait on Marketo. It refreshes every night{% if programs.folders %}, and keeps only the programs in the folders above. Programs in other folders, or deeper than {{ folder_depth }} levels, are counted as outside and are not in the list{% endif %}. An operator sets the folders in <code>MARKETO_PROGRAM_FOLDER_IDS</code>.</p>
+  <form action="/admin/company/marketo-programs/refresh" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary" type="submit">Refresh list</button>
+  </form>
+</section>
+{% endif %}
 <script src="/admin/static/forms.js" defer></script>
 {% endblock %}

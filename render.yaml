@@ -88,6 +88,8 @@ services:
         value: "5"
       - key: MARKETO_LEASE_SECONDS
         value: "120"
+      - key: MARKETO_PROGRAM_FOLDER_IDS
+        sync: false       # folder ids the program list keeps, comma-separated; empty = all
 
   - type: worker
     name: scanme-worker
@@ -156,6 +158,8 @@ services:
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_MAX_TRIES }
       - key: MARKETO_LEASE_SECONDS
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_LEASE_SECONDS }
+      - key: MARKETO_PROGRAM_FOLDER_IDS
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_PROGRAM_FOLDER_IDS }
 
   - type: keyvalue
     name: scanme-redis

@@ -18,7 +18,13 @@ from app.config import settings
 from app.core.marketo import StubMarketoClient
 from app.database import SessionLocal, engine
 
-MARKETO_CRONS = {"sweep_marketo_eligibility", "sweep_marketo_backstop", "sync_marketo_leads"}
+MARKETO_CRONS = {
+    "sweep_marketo_eligibility",
+    "sweep_marketo_backstop",
+    "sync_marketo_leads",
+    "refresh_marketo_programs",
+    "resume_marketo_programs",
+}
 
 _SCRIPT = ScriptDirectory(str(worker._MIGRATIONS))
 HEAD = _SCRIPT.get_current_head()
@@ -86,7 +92,10 @@ def test_each_worker_has_exactly_its_own_crons():
         "enrich_leads",
     }
     assert not _crons(worker.WorkerSettings) & MARKETO_CRONS
-    assert not getattr(worker.MarketoWorkerSettings, "functions", [])
+    # The only job queued from outside: the Company page's "Refresh list".
+    assert [f.name for f in worker.MarketoWorkerSettings.functions] == [
+        "refresh_marketo_programs"
+    ]
     (sweep,) = [
         job for job in worker.MarketoWorkerSettings.cron_jobs
         if job.coroutine is worker.sweep_marketo_eligibility

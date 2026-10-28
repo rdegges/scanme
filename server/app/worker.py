@@ -7,8 +7,9 @@ hasn't already edited, routing low-confidence/incomplete results to needs_review
 retaining the original for human review. `ping` remains for broker liveness checks.
 
 Two arq workers run from this module. `WorkerSettings` runs extraction, enrichment and the
-storage sweeps. `MarketoWorkerSettings` runs only the Marketo crons, on its own queue and its
-own service, so a burst of extraction work cannot hold them up.
+storage sweeps. `MarketoWorkerSettings` runs only the Marketo jobs (the crons and the program
+cache refresh), on its own queue and its own service, so a burst of extraction work cannot hold
+them up.
 
 Single-tenant: the worker reads/writes with a plain session (one deployment = one company,
 no RLS), so a future GC sweep can scan all queued jobs / orphaned images freely.
@@ -24,6 +25,7 @@ from pathlib import Path
 
 from alembic.script import ScriptDirectory
 from arq import Retry, cron
+from arq import func as arq_func
 from arq.connections import RedisSettings
 from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -605,6 +607,8 @@ async def sweep_marketo_backstop(ctx: dict) -> int:
 MARKETO_SYNC_TIMEOUT_SECONDS = 25 * 60
 # Keeps the limit the per-minute sweep had on the shared worker (its 120 s job timeout).
 MARKETO_SWEEP_TIMEOUT_SECONDS = 120
+# The program refresh's lease outlasts this (app.core.marketo_assets.RUN_TIMEOUT_SECONDS).
+MARKETO_REFRESH_TIMEOUT_SECONDS = 30 * 60
 
 
 async def sync_marketo_leads(ctx: dict) -> int:
@@ -626,6 +630,22 @@ async def sync_marketo_leads(ctx: dict) -> int:
             run.claimed, run.synced, run.calls,
         )
     return run.synced
+
+
+async def refresh_marketo_programs(ctx: dict) -> int:
+    """Refresh the program cache (app.core.marketo_assets): resume the run in progress, or start
+    a full one. Nightly, and on demand from the Company page. With Marketo disabled: no client,
+    no session, no call."""
+    from app.core import marketo_assets
+
+    return (await marketo_assets.run_refresh(start=True)).kept
+
+
+async def resume_marketo_programs(ctx: dict) -> int:
+    """Resume a refresh that stopped at its page cap or on a call budget; start none."""
+    from app.core import marketo_assets
+
+    return (await marketo_assets.run_refresh(start=False)).kept
 
 
 # One enrichment run claims at most ENRICHMENT_CONCURRENCY attempts and runs them at once, each
@@ -759,14 +779,22 @@ class WorkerSettings:
 
 
 class MarketoWorkerSettings:
-    """The Marketo sweep, backstop (with the purge) and sync crons, and the Marketo client. Run
-    one instance. The `marketo_sync` rows in Postgres are the queue; arq only schedules the
-    runs, so a lost Redis job loses no work. With Marketo disabled the worker stays up and the
-    crons find nothing to do."""
+    """The Marketo sweep, backstop (with the purge) and sync crons, the program cache refresh,
+    and the Marketo client. Run one instance. The `marketo_sync` rows in Postgres are the
+    queue; arq only schedules the runs, so a lost Redis job loses no work. With Marketo disabled
+    the worker stays up and the crons find nothing to do."""
 
     queue_name = "arq:marketo"
     on_startup = marketo_startup
     on_shutdown = shutdown
+    # "Refresh list" on the Company page queues this one (app.core.marketo_assets).
+    functions = [
+        arq_func(
+            refresh_marketo_programs,
+            timeout=MARKETO_REFRESH_TIMEOUT_SECONDS,
+            max_tries=1,
+        ),
+    ]
     cron_jobs = [
         cron(
             sweep_marketo_eligibility,
@@ -787,6 +815,23 @@ class MarketoWorkerSettings:
             minute=set(range(60)),
             second=5,
             timeout=MARKETO_SYNC_TIMEOUT_SECONDS,
+            max_tries=1,
+        ),
+        # The full refresh runs after Marketo's daily quota resets (00:00 CST, 06:00 UTC); a run
+        # that stopped early resumes at the next hour's run.
+        cron(
+            refresh_marketo_programs,
+            hour={7},
+            minute={23},
+            second=0,
+            timeout=MARKETO_REFRESH_TIMEOUT_SECONDS,
+            max_tries=1,
+        ),
+        cron(
+            resume_marketo_programs,
+            minute={53},
+            second=35,
+            timeout=MARKETO_REFRESH_TIMEOUT_SECONDS,
             max_tries=1,
         ),
     ]
