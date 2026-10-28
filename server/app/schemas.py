@@ -14,6 +14,9 @@ from pydantic import (
     model_validator,
 )
 
+from app.core.events import campaign_for
+from app.models import Event
+
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -242,6 +245,16 @@ class EventOut(ORMModel):
     auto_enrich: bool = False
     created_by: uuid.UUID
     created_at: datetime
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _campaign_for(cls, data: Any, handler):
+        # Every event response is built from the row here, so no route can show the stored text
+        # where the Marketo program names the campaign.
+        out = handler(data)
+        if isinstance(data, Event):
+            out.campaign_name = campaign_for(data)
+        return out
 
 
 class ConsentNoticeOut(ORMModel):

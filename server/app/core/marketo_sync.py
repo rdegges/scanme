@@ -846,7 +846,21 @@ async def check_event(
         stamp = now()
         event.marketo_checked_at = stamp
         event.marketo_check_digest = check_digest(connection.fp, program_id, member_status)
+        # The program's name is the event's campaign (events.campaign_for), so a Check that
+        # changes what an event response shows moves the revision, and a form opened before it
+        # gets the conflict panel. A re-Check that reads the same program moves nothing.
+        seen = (
+            event.marketo_program_name,
+            event.marketo_sfdc_campaign_id,
+            event.marketo_sfdc_campaign_name,
+        )
         _set_snapshot(event, checked and checked.program)
+        if seen != (
+            event.marketo_program_name,
+            event.marketo_sfdc_campaign_id,
+            event.marketo_sfdc_campaign_name,
+        ):
+            event_ops.bump(event)
         await db.flush()
         adopted = await adopt_connection(db, event, connection)
         from app.core import marketo_assets  # it imports this module

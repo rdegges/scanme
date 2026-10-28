@@ -22,7 +22,9 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core import activity, consent, stats
+from app.core.events import campaign_for
 from app.core.lead_views import custom_values_by_lead
 from app.core.security import now
 from app.deps import CurrentUser
@@ -343,11 +345,18 @@ async def generate_export(
             if notice_ids
             else {}
         )
+        marketo_off = settings.marketo_provider == "disabled"
         envelope = {
             "event_id": str(event.id),
             "event_name": event.name,
-            "campaign_name": event.campaign_name,
+            "campaign_name": campaign_for(event),
             "event_description": event.description,
+            # The program as the last passing Check read it; the SFDC id is null until Marketo
+            # links a campaign to the program. With Marketo disabled all three are null, so a
+            # program left from an earlier setup is not reported.
+            "marketo_program_id": None if marketo_off else event.marketo_program_id,
+            "marketo_program_name": None if marketo_off else event.marketo_program_name,
+            "sfdc_campaign_id": None if marketo_off else event.marketo_sfdc_campaign_id,
             "count": len(leads),
             "leads": [
                 lead_to_json(
