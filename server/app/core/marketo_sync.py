@@ -878,7 +878,8 @@ async def check_event(
     No transaction is open while Marketo answers (MKT-1): the settings are read and committed
     first, and the result is stored in a second transaction only if the settings and the
     connection are still the ones that were checked. So call this outside a request
-    transaction. A failed Check raises the client's MarketoError and stores nothing; a passing
+    transaction. A hot status must be one of the statuses of the channel the client read. A
+    failed Check raises the client's MarketoError and stores nothing; a passing
     one also stores the program it read on the event (name, type, channel, URL, SFDC campaign),
     and the program and channel in the program cache. It also ends a config pause: the rows
     held `marketo_config` queue again at the next sweep, and rows that a config error failed
@@ -912,6 +913,12 @@ async def check_event(
         if program_id is None or member_status is None:
             raise MarketoSettingsInvalid("Set the program and the member status first.")
     checked = await client.check(program_id, member_status)
+    if hot_status is not None:
+        # The client checks the event's status; the hot one is checked against the channel it
+        # read, with no other call. A channel that did not parse proves nothing: it fails.
+        channel = checked and checked.channel
+        if not channel or hot_status not in {x.name for x in channel.statuses}:
+            raise MarketoError("status_not_found")
     async with sessions() as db, db.begin():
         current = await register_connection(db)
         event = await event_ops.lock_event(db, event_id)

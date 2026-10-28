@@ -133,6 +133,28 @@ async def test_check_binds_the_hot_status_it_read(stub):
     assert marketo_sync.check_current(event)
 
 
+@pytest.mark.parametrize("hot", ["Visited the Booth", "Attended On-demand"])
+async def test_check_fails_for_a_hot_status_the_channel_does_not_have(stub, hot):
+    """Not a status of the program's channel (a typo, or another channel's status): the
+    Check fails with no other call and stores nothing."""
+    owner = await _owner()
+    event_id = await _event(owner, stub.fingerprint)
+    await _sql(
+        "UPDATE event SET marketo_hot_member_status = :hot, marketo_check_digest = NULL, "
+        "marketo_checked_at = NULL, marketo_enabled = false WHERE id = :id",
+        id=event_id, hot=hot,
+    )
+    with pytest.raises(MarketoError) as raised:
+        await marketo_sync.check_event(
+            stub, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id
+        )
+    assert raised.value.code == "status_not_found"
+    assert stub.calls == ["check"]
+    async with SessionLocal() as db:
+        event = await db.get(Event, event_id)
+    assert (event.marketo_checked_at, event.marketo_check_digest) == (None, None)
+
+
 async def test_a_hot_status_changed_during_check_stores_nothing(stub):
     owner = await _owner()
     event_id = await _event(owner, stub.fingerprint)
