@@ -651,13 +651,13 @@ async def test_a_rate_limit_backs_off_through_next_attempt_at_without_sleeping(s
     assert (await _run(stub)).claimed == 0  # not due yet
 
 
-async def test_a_transient_error_spends_the_attempt_and_backs_off(stub):
+async def test_a_transient_error_refunds_the_attempt_and_backs_off(stub):
     owner = await _owner()
     _, lead_id = await _queued(owner, stub.fingerprint)
     stub.fail_next("upsert_by_email", MarketoError("http_5xx"))
     await _run(stub)
     row = await _row(lead_id)
-    assert (row.state, row.attempts, row.phase) == ("queued", 1, None)
+    assert (row.state, row.attempts, row.retries, row.phase) == ("queued", 0, 1, None)
     assert row.last_error == "Marketo http_5xx: Marketo server error"
     async with SessionLocal() as db:
         db_now = (await db.execute(select(func.now()))).scalar_one()
@@ -724,7 +724,7 @@ async def test_each_call_is_bounded_by_its_timeout(stub, monkeypatch):
     await _run(stub)
     assert time.monotonic() - started < 5
     row = await _row(lead_id)
-    assert (row.state, row.attempts) == ("queued", 1)
+    assert (row.state, row.attempts, row.retries) == ("queued", 0, 1)
     assert row.last_error == "Marketo timeout: Marketo did not answer in time"
 
 

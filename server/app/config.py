@@ -134,6 +134,9 @@ class Settings(BaseSettings):
     # Marketo field and the CRM field it syncs to; the CSV keeps the notes whole.
     marketo_conference_notes_max_bytes: int = 30000
     marketo_max_tries: int = 5
+    # A Marketo-side transient error (5xx, timeout, connection, 601/602) never fails a lead: it
+    # waits a random time up to 30 s doubled per error in a row, never longer than this.
+    marketo_max_backoff_seconds: int = 3600
     # Bounds three 30-second calls plus slack (MKT-3 creation lease).
     marketo_lease_seconds: int = 120
     # Call budgets (app.core.marketo_budget). Marketo allows 100 calls in any 20 seconds; the
@@ -302,6 +305,15 @@ class Settings(BaseSettings):
             raise ValueError(
                 "MARKETO_LEASE_SECONDS must be at least 60 (two 30-second Marketo calls)"
             )
+        return v
+
+    @field_validator("marketo_max_backoff_seconds")
+    @classmethod
+    def _marketo_max_backoff(cls, v: int) -> int:
+        # At least the first wait, so the backoff grows at all; at most a day, so a value
+        # typed in milliseconds is refused instead of parking every lead for weeks.
+        if not 30 <= v <= 86400:
+            raise ValueError("MARKETO_MAX_BACKOFF_SECONDS must be at least 30 and at most 86400")
         return v
 
     @field_validator("marketo_calls_per_20s")

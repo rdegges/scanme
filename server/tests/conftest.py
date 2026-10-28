@@ -29,6 +29,7 @@ for _name in (
     os.environ[_name] = ""
 for _name in (
     "MARKETO_MAX_TRIES",
+    "MARKETO_MAX_BACKOFF_SECONDS",
     "MARKETO_LEASE_SECONDS",
     "MARKETO_CONFERENCE_NOTES_MAX_BYTES",
     "MARKETO_CALLS_PER_20S",

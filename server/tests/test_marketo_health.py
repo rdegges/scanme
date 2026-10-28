@@ -92,25 +92,25 @@ async def test_a_failed_lead_is_unhealthy_at_once(marketo_on):
 
 
 async def test_two_hours_of_5xx_with_retry_forever_is_unhealthy(marketo_on):
-    """P7's retry forever, simulated: each run's 5xx is followed by its refund (the attempt back,
-    queued again, a later due time). The claim moves `updated_at` and the requeue moves
-    `next_attempt_at` on every try, so only an age from the lead or the row's creation sees the
-    backlog."""
+    """BDFL M5: two hours of 5xx under the retry forever rule (MKT-4 amendment). Every run
+    refunds the attempt and queues the row again with a later due time; the claim moves
+    `updated_at` and the requeue moves `next_attempt_at` on every try, and nothing moves
+    `queued_at`, so the age rule sees the backlog. The clock is the `at` of the read; each
+    run's backoff is passed by making the row due."""
     stub = StubMarketoClient()
     _, _, lead_id = await _queued_lead(marketo_on)
     start = now()
     seen = []
-    for minute in range(0, 121, 5):
+    for n, minute in enumerate(range(0, 121, 5), start=1):
         stub.fail_next("lookup", MarketoError("http_5xx"))
         async with SessionLocal() as db, db.begin():
             connection = await marketo_sync.register_connection(db)
         await marketo_sync.sync_marketo_leads(stub, connection)
         row = await _row(lead_id)
         assert row.last_error == str(MarketoError("http_5xx"))
+        assert (row.state, row.attempts, row.retries) == ("queued", 0, n)
         await _sql(
-            "UPDATE marketo_sync SET state = 'queued', attempts = greatest(attempts - 1, 0), "
-            "next_attempt_at = now() WHERE lead_id = :id",
-            id=lead_id,
+            "UPDATE marketo_sync SET next_attempt_at = now() WHERE lead_id = :id", id=lead_id
         )
         h = await _health(at=start + timedelta(minutes=minute))
         seen.append((minute, h.healthy))

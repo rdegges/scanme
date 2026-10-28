@@ -86,6 +86,8 @@ services:
         value: "30000"    # 1..30000; lower it to the CRM field's length if that is shorter
       - key: MARKETO_MAX_TRIES
         value: "5"
+      - key: MARKETO_MAX_BACKOFF_SECONDS
+        value: "3600"     # 30..86400: the longest wait after a Marketo-side transient error
       - key: MARKETO_LEASE_SECONDS
         value: "120"
       - key: MARKETO_CALLS_PER_20S
@@ -168,6 +170,8 @@ services:
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_CONFERENCE_NOTES_MAX_BYTES }
       - key: MARKETO_MAX_TRIES
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_MAX_TRIES }
+      - key: MARKETO_MAX_BACKOFF_SECONDS
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_MAX_BACKOFF_SECONDS }
       - key: MARKETO_LEASE_SECONDS
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_LEASE_SECONDS }
       - key: MARKETO_CALLS_PER_20S
