@@ -1,9 +1,9 @@
-"""The worker's boot check and the Marketo provider guards (spec MKT-1).
+"""The workers' boot check and the Marketo provider guards (spec MKT-1).
 
-The worker gets no JWT secret on Render, so it must not run the API's checks. It runs only the
-integration checks, with the same hosted-environment detection. These tests start a fresh
-interpreter with the exact Render worker environment: an in-process run would inherit the
-suite's forced test settings and prove nothing about a deploy.
+The workers get no JWT secret on Render, so they must not run the API's checks. They run only
+the integration checks, with the same hosted-environment detection. These tests start a fresh
+interpreter with the exact Render environment of each worker: an in-process run would inherit
+the suite's forced test settings and prove nothing about a deploy.
 """
 
 import os
@@ -23,10 +23,10 @@ from app.core.guardrails import (
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# render.yaml's scanme-worker envVars, key for key (the suite's container mounts only server/, so
-# the blueprint is copied, not read: change both together). Values are placeholders; Render also
-# sets RENDER=true on every service. Absent: JWT_SECRET, EMAIL_PROVIDER, the portal and sign-in
-# settings.
+# render.yaml's scanme-worker and scanme-marketo-worker envVars, key for key (the suite's
+# container mounts only server/, so the blueprint is copied, not read: change both together).
+# Values are placeholders; Render also sets RENDER=true on every service. Absent: JWT_SECRET,
+# EMAIL_PROVIDER, the portal and sign-in settings, and MARKETO_* on scanme-worker.
 RENDER_WORKER_ENV = {
     "DATABASE_URL": "postgresql://scanme:placeholder@scanme-db:5432/scanme",
     "REDIS_URL": "redis://scanme-redis:6379",
@@ -37,6 +37,11 @@ RENDER_WORKER_ENV = {
     "S3_BUCKET": "scanme-uploads",
     "S3_ACCESS_KEY_ID": "placeholder",
     "S3_SECRET_ACCESS_KEY": "placeholder",
+}
+RENDER_MARKETO_WORKER_ENV = {
+    "DATABASE_URL": "postgresql://scanme:placeholder@scanme-db:5432/scanme",
+    "REDIS_URL": "redis://scanme-redis:6379",
+    "ENVIRONMENT": "production",
     "MARKETO_PROVIDER": "disabled",
     "MARKETO_BASE_URL": "",
     "MARKETO_CLIENT_ID": "",
@@ -48,14 +53,22 @@ RENDER_WORKER_ENV = {
 }
 
 _START_WORKER = """
-import asyncio
-from app.worker import WorkerSettings
+import asyncio, sys
+from app import worker
 
+cls = getattr(worker, sys.argv[1])
 ctx = {}
-asyncio.run(WorkerSettings.on_startup(ctx))
+asyncio.run(cls.on_startup(ctx))
 print("worker started; marketo client:", ctx.get("marketo"))
-asyncio.run(WorkerSettings.on_shutdown(ctx))
+if getattr(cls, "on_shutdown", None):
+    asyncio.run(cls.on_shutdown(ctx))
 """
+
+# Each worker with its own Render environment.
+WORKERS = {
+    "WorkerSettings": RENDER_WORKER_ENV,
+    "MarketoWorkerSettings": RENDER_MARKETO_WORKER_ENV,
+}
 
 LIVE_CREDENTIALS = {
     "MARKETO_BASE_URL": "https://123-ABC-456.mktorest.com",
@@ -75,18 +88,20 @@ print("api check passed")
 """
 
 
-def _run(script: str, tmp_path: Path, **extra: str) -> subprocess.CompletedProcess:
+def _run(
+    script: str, tmp_path: Path, worker: str = "WorkerSettings", **extra: str
+) -> subprocess.CompletedProcess:
     # Only the Render env reaches the child: no suite settings, and a working directory with
     # no .env file for pydantic-settings to read.
     env = {
         "PATH": os.environ.get("PATH", ""),
         "PYTHONPATH": str(ROOT),
         "RENDER": "true",
-        **RENDER_WORKER_ENV,
+        **WORKERS[worker],
         **extra,
     }
     return subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", script, worker],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -95,16 +110,19 @@ def _run(script: str, tmp_path: Path, **extra: str) -> subprocess.CompletedProce
     )
 
 
-def test_the_worker_starts_under_the_render_worker_env(tmp_path):
-    result = _run(_START_WORKER, tmp_path)
+@pytest.mark.parametrize("worker", WORKERS)
+def test_the_worker_starts_under_the_render_worker_env(tmp_path, worker):
+    """The database in this env is unreachable, so the start also proves that neither worker
+    touches it with Marketo disabled: no migration wait, no connection registry write."""
+    result = _run(_START_WORKER, tmp_path, worker)
     assert result.returncode == 0, result.stderr
     assert "worker started; marketo client: None" in result.stdout
 
 
-def test_the_worker_starts_with_an_empty_marketo_provider(tmp_path):
-    """An empty value is disabled. The database in this env is unreachable, so the start also
-    proves that a disabled worker does not touch it (no connection registry write)."""
-    result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER="")
+@pytest.mark.parametrize("worker", WORKERS)
+def test_the_worker_starts_with_an_empty_marketo_provider(tmp_path, worker):
+    """An empty value is disabled."""
+    result = _run(_START_WORKER, tmp_path, worker, MARKETO_PROVIDER="")
     assert result.returncode == 0, result.stderr
     assert "worker started; marketo client: None" in result.stdout
 
@@ -117,25 +135,28 @@ def test_the_api_check_would_refuse_the_same_env(tmp_path):
     assert "JWT_SECRET" in result.stderr
 
 
+@pytest.mark.parametrize("worker", WORKERS)
 @pytest.mark.parametrize(
     ("provider", "needle"),
     [("stub", "MARKETO_PROVIDER=stub"), ("live", NEEDS_CREDENTIALS)],
 )
 def test_the_worker_refuses_marketo_stub_and_live_without_credentials_on_render(
-    tmp_path, provider, needle
+    tmp_path, worker, provider, needle
 ):
-    result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER=provider)
+    result = _run(_START_WORKER, tmp_path, worker, MARKETO_PROVIDER=provider)
     assert result.returncode != 0
     assert needle in result.stderr
     assert "worker started" not in result.stdout
 
 
-def test_the_worker_starts_live_with_credentials_on_render(tmp_path):
-    """Startup builds the live client and sends nothing: the token is fetched on first use.
-    It records the connection (spec MKT-3), so this start gets the suite's database."""
+def test_the_marketo_worker_starts_live_with_credentials_on_render(tmp_path):
+    """Startup waits for the migrations (the suite's database is at head), builds the live
+    client and sends nothing: the token is fetched on first use. It records the connection
+    (spec MKT-3), so this start gets the suite's database."""
     result = _run(
         _START_WORKER,
         tmp_path,
+        "MarketoWorkerSettings",
         MARKETO_PROVIDER="live",
         DATABASE_URL=os.environ["DATABASE_URL"],
         **LIVE_CREDENTIALS,
@@ -162,15 +183,25 @@ asyncio.run(main())
 """
 
 
-def test_arq_is_given_the_startup_and_shutdown_hooks():
+def test_the_extraction_worker_starts_live_with_credentials_and_holds_no_client(tmp_path):
+    """scanme-worker no longer pushes to Marketo: it neither builds a client nor reads the
+    database at startup, whatever the Marketo settings."""
+    result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER="live", **LIVE_CREDENTIALS)
+    assert result.returncode == 0, result.stderr
+    assert "worker started; marketo client: None" in result.stdout
+
+
+@pytest.mark.parametrize("name", WORKERS)
+def test_arq_is_given_the_startup_and_shutdown_hooks(name):
     """Wiring only; test_marketo_hardening.py runs the hooks and checks the client lifecycle."""
     from arq.worker import create_worker
 
-    from app.worker import WorkerSettings
+    from app import worker as module
 
-    worker = create_worker(WorkerSettings)
-    assert worker.on_startup is WorkerSettings.on_startup
-    assert worker.on_shutdown is WorkerSettings.on_shutdown
+    cls = getattr(module, name)
+    worker = create_worker(cls)
+    assert worker.on_startup is cls.on_startup
+    assert worker.on_shutdown is getattr(cls, "on_shutdown", None)
 
 
 # --- the provider matrix, in process --------------------------------------------------------- #
