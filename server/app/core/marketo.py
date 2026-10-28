@@ -619,7 +619,7 @@ class StubMarketoClient:
     async def get_program(self, program_id: int) -> ProgramInfo:
         if not _is_id(program_id):
             raise ValueError("program_id must be a positive integer")
-        self._call("get_program", 0)
+        await self._call("get_program", 0)
         if program_id not in self.programs:
             raise MarketoError("program_not_found")
         return self.programs[program_id]
@@ -628,7 +628,7 @@ class StubMarketoClient:
         self, offset: int = 0, max_return: int = MAX_ASSET_PAGE, *, folder_id: int | None = None
     ) -> list[ProgramInfo]:
         _check_page(offset, max_return, folder_id)
-        self._call("browse_programs", 0)
+        await self._call("browse_programs", 0)
         programs = [
             replace(p, sfdc_id=None, sfdc_name=None)  # as live: Browse sends no sfdc fields
             for _, p in sorted(self.programs.items())
@@ -638,7 +638,7 @@ class StubMarketoClient:
 
     async def list_folders(self, root_id: int, max_depth: int) -> list[FolderInfo]:
         _check_folder_args(root_id, max_depth)
-        self._call("list_folders", 0)
+        await self._call("list_folders", 0)
         found = [n for n in self.folders if n.type == "Folder" and n.id == root_id]
         level = found
         for _ in range(max_depth):
@@ -652,13 +652,13 @@ class StubMarketoClient:
             raise ValueError("a channel name is required")
         if _UNSAFE_URL.search(name):
             raise MarketoError("unsupported_channel_name")
-        self._call("get_channel", 0)
+        await self._call("get_channel", 0)
         if name not in self.channels:
             raise MarketoError("channel_not_found")
         return self.channels[name]
 
     async def describe_lead_fields(self) -> dict[str, FieldInfo]:
-        self._call("describe_lead_fields", 0)
+        await self._call("describe_lead_fields", 0)
         return dict(self.lead_fields)
 
     async def aclose(self) -> None:
