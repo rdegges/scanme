@@ -105,6 +105,36 @@ async def _lock_holders() -> list[str]:
         )
 
 
+# The suite's engine is a NullPool (app.database, ENVIRONMENT=test): every connection closes on
+# check-in, and closing a session ends its advisory locks, so on it a tick that never unlocked
+# would still look released. Production uses a QueuePool, where the tick's connection goes back
+# to the pool still open and only the unlock in `push_lock` frees the lock. The lock tests run
+# the tick's lock connection on a pool of one, the production shape.
+@pytest.fixture
+async def pooled(monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.config import settings
+
+    pool = create_async_engine(
+        settings.sqlalchemy_url,
+        pool_size=1,
+        max_overflow=0,
+        pool_pre_ping=True,
+        connect_args={"statement_cache_size": 0},
+    )
+    monkeypatch.setattr(marketo_sync, "engine", pool)
+    try:
+        yield pool
+    finally:
+        await pool.dispose()
+
+
+async def _pooled_pid(pool) -> int:
+    async with pool.connect() as conn:
+        return (await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+
+
 # --- the setting and the schedule -------------------------------------------------------- #
 
 
@@ -257,7 +287,7 @@ async def test_a_tick_while_another_runs_never_touches_the_rows(stub, claims):
 # --- the lock is released ---------------------------------------------------------------- #
 
 
-async def test_the_lock_is_released_after_an_exception(stub):
+async def test_the_lock_is_released_after_an_exception(stub, pooled):
     owner = await _owner()
     _, lead_id = await _queued(owner, stub.fingerprint)
     real = stub.lookup
@@ -268,6 +298,8 @@ async def test_the_lock_is_released_after_an_exception(stub):
     stub.lookup = broken
     with pytest.raises(RuntimeError):
         await _tick(stub)
+    # Back in the pool, still open: the unlock, not a close, freed the lock.
+    assert pooled.pool.checkedin() == 1
     assert await _lock_holders() == [] and await _lock_free()
     stub.lookup = real
     await _due(lead_id)
@@ -275,7 +307,7 @@ async def test_the_lock_is_released_after_an_exception(stub):
     _assert_synced(await _row(lead_id))
 
 
-async def test_the_lock_is_released_when_the_tick_is_cancelled(stub):
+async def test_the_lock_is_released_when_the_tick_is_cancelled(stub, pooled):
     """arq's job timeout and a shutdown both cancel the tick."""
     owner = await _owner()
     _, lead_id = await _queued(owner, stub.fingerprint)
@@ -291,7 +323,7 @@ async def test_the_lock_is_released_when_the_tick_is_cancelled(stub):
     assert await _state(lead_id) == ("running", None)
 
 
-async def test_a_failed_unlock_drops_the_connection(stub, logs):
+async def test_a_failed_unlock_drops_the_connection(stub, logs, pooled):
     """The pool must never hand a connection that may still hold the lock to its next user:
     closing the connection ends the session, and the lock with it."""
     owner = await _owner()
@@ -305,18 +337,77 @@ async def test_a_failed_unlock_drops_the_connection(stub, logs):
     def on_invalidate(dbapi_connection, record, exception):
         invalidated.append(exception)
 
-    sa_event.listen(engine.sync_engine, "before_cursor_execute", fail_unlock)
-    sa_event.listen(engine.sync_engine.pool, "invalidate", on_invalidate)
+    sa_event.listen(pooled.sync_engine, "before_cursor_execute", fail_unlock)
+    sa_event.listen(pooled.sync_engine.pool, "invalidate", on_invalidate)
     try:
         assert await _tick(stub) == 1
     finally:
-        sa_event.remove(engine.sync_engine, "before_cursor_execute", fail_unlock)
-        sa_event.remove(engine.sync_engine.pool, "invalidate", on_invalidate)
-    assert len(invalidated) == 1
+        sa_event.remove(pooled.sync_engine, "before_cursor_execute", fail_unlock)
+        sa_event.remove(pooled.sync_engine.pool, "invalidate", on_invalidate)
+    # On the pool, only dropping the connection ends the session that may hold the lock.
     assert await _lock_holders() == [] and await _lock_free()
+    assert len(invalidated) == 1
     _assert_synced(await _row(lead_id))
     assert "push lock not released (RuntimeError); dropping its connection" in logs.text
     assert "pat.lane" not in logs.text
+
+
+async def test_a_tick_checks_its_connection_in_without_the_lock(stub, pooled):
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+    assert await _tick(stub) == 1
+    _assert_synced(await _row(lead_id))
+    assert pooled.pool.checkedin() == 1
+    assert await _lock_holders() == [] and await _lock_free()
+    pid = await _pooled_pid(pooled)
+    # The next tick reuses that connection, takes the lock again, and frees it again.
+    assert await _tick(stub) == 0
+    assert await _pooled_pid(pooled) == pid
+    assert await _lock_holders() == []
+
+
+async def test_a_tick_that_finds_the_lock_held_elsewhere_keeps_no_share_of_it(
+    stub, pooled, claims
+):
+    """pg_try_advisory_lock is reentrant per session: a share left on the loser's pooled
+    connection would let a later tick on that connection run beside the real holder."""
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+    key = {"key": marketo_sync.PUSH_LOCK_KEY}
+    async with engine.connect() as other:
+        assert (await other.execute(text("SELECT pg_try_advisory_lock(:key)"), key)).scalar_one()
+        await other.commit()
+        assert await _tick(stub) == 0
+        assert claims == [] and stub.calls == []
+        assert len(await _lock_holders()) == 1  # `other` only
+        await other.execute(text("SELECT pg_advisory_unlock(:key)"), key)
+        await other.commit()
+    assert await _lock_holders() == []
+    assert await _tick(stub) == 1
+    _assert_synced(await _row(lead_id))
+
+
+async def test_a_tick_cancelled_again_during_its_unlock_leaves_no_lock_behind(stub, pooled):
+    """A second cancel can land while the `finally` awaits the unlock (arq's shutdown cancels
+    every running job; a timeout cancel can follow). Once the tick has ended, no session holds
+    the push lock, so another worker or connection can take it."""
+    owner = await _owner()
+    await _queued(owner, stub.fingerprint)
+    gate = _Gate(stub, "lookup")
+    tick = asyncio.create_task(_tick(stub))
+    await gate.wait_entered()
+    cancels = 0
+    for _ in range(10_000):
+        if tick.done():
+            break
+        tick.cancel()
+        cancels += 1
+        await asyncio.sleep(0)
+    assert cancels > 1  # a cancel landed after the first one, inside the `finally`
+    with pytest.raises(asyncio.CancelledError):
+        await tick
+    await asyncio.sleep(0.2)  # let any close the pool scheduled finish
+    assert await _lock_holders() == []
 
 
 # --- a sweep that fails still lets the sync run ------------------------------------------ #
