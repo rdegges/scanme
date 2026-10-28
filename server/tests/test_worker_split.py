@@ -84,6 +84,8 @@ def test_each_worker_has_exactly_its_own_crons():
         "sweep_storage_measurements",
         "sweep_admin_activity",
         "enrich_leads",
+        # The Marketo health alert watches the Marketo worker, so it runs here (BDFL M7).
+        "alert_marketo_health",
     }
     assert not _crons(worker.WorkerSettings) & MARKETO_CRONS
     assert not getattr(worker.MarketoWorkerSettings, "functions", [])

@@ -37,6 +37,7 @@ RENDER_WORKER_ENV = {
     "S3_BUCKET": "scanme-uploads",
     "S3_ACCESS_KEY_ID": "placeholder",
     "S3_SECRET_ACCESS_KEY": "placeholder",
+    "ALERT_WEBHOOK_URL": "",
 }
 RENDER_MARKETO_WORKER_ENV = {
     "DATABASE_URL": "postgresql://scanme:placeholder@scanme-db:5432/scanme",

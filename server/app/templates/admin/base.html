@@ -20,6 +20,7 @@
       <a href="/admin/team"{% if request.url.path.startswith("/admin/team") %} aria-current="page"{% endif %}>Team</a>
       <a href="/admin/storage"{% if request.url.path == "/admin/storage" %} aria-current="page"{% endif %}>Storage</a>
       <a href="/admin/activity"{% if request.url.path == "/admin/activity" %} aria-current="page"{% endif %}>Activity</a>
+      {% if marketo_on %}<a href="/admin/marketo"{% if request.url.path == "/admin/marketo" %} aria-current="page"{% endif %}>Marketo sync</a>{% endif %}
     </nav>
     <form action="/admin/auth/logout" method="post" class="sign-out" aria-label="Account">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -30,6 +31,7 @@
   </header>
   <main id="main" tabindex="-1" class="{% block main_class %}{% endblock %}">
     <div class="company-label">{{ company_name }}</div>
+    {% include "_marketo_health.html" %}
     {% block content %}{% endblock %}
   </main>
   <footer>

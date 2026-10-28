@@ -6,6 +6,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.config import settings
 from app.core import company
+from app.core.marketo_alert import no_alert_target
 from app.core.web_sessions import SESSION_COOKIE, TRANSACTION_COOKIE, csrf_token
 
 ASSET_ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +36,11 @@ def page(request: Request, name: str, *, status_code: int = 200, **context):
             "company_name": current.display_name,
             "privacy_url": privacy,
             "support_email": current.support_email,
+            # The Marketo banner (spec MKT-5 amendment); the template shows it to managers only.
+            "marketo_on": settings.marketo_provider != "disabled",
+            "marketo_health": getattr(request.state, "marketo_health", None),
+            "marketo_health_unreadable": getattr(request.state, "marketo_health_unreadable", False),
+            "no_alert_target": no_alert_target(settings),
             **({"csrf_token": csrf_token(secret)} if secret else {}),
             **context,
         },

@@ -29,6 +29,7 @@ from app.core import (
     idempotency,
     lead_views,
     marketo,
+    marketo_alert,
     marketo_sync,
     oidc,
     security,
@@ -2575,14 +2576,7 @@ async def event_marketo(
         check_error = _CHECK_REFUSALS[failed]
     elif failed.startswith("marketo-") and len(failed) <= 48:
         check_error = f"Check failed: {MarketoError(failed.removeprefix('marketo-'))}."
-    if (raw := params.get("retried", "")).isascii() and raw.isdigit() and len(raw) <= 9:
-        retried = int(raw)
-        retry_notice = (
-            f"Queued {retried} lead{'' if retried == 1 else 's'} again. Reload this page to "
-            "see their progress."
-            if retried
-            else "Nothing to retry: no lead has failed."
-        )
+    retry_notice = _retry_notice(params.get("retried", ""))
     return await _marketo_page(
         request,
         db,
@@ -2593,6 +2587,19 @@ async def event_marketo(
         just_checked=just_checked,
         check_error=check_error,
         retry_notice=retry_notice,
+    )
+
+
+def _retry_notice(raw: str) -> str | None:
+    """The `retried` count after a Retry redirect; display-only."""
+    if not (raw.isascii() and raw.isdigit() and len(raw) <= 9):
+        return None
+    retried = int(raw)
+    if not retried:
+        return "Nothing to retry: no lead has failed."
+    return (
+        f"Queued {retried} lead{'' if retried == 1 else 's'} again. Reload this page to see "
+        "their progress."
     )
 
 
@@ -2806,6 +2813,68 @@ async def event_marketo_preview(
         simulated=settings.marketo_provider == "stub",
         notes_max_bytes=settings.marketo_conference_notes_max_bytes,
     )
+
+
+# --- Marketo sync across events (spec MKT-5 amendment) ------------------------------------- #
+
+
+@web.get("/marketo")
+async def marketo_status(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+    """Every event's Marketo sync: failed, retrying, paused, held by reason, and the oldest
+    unsynced lead's wait, from Postgres. Read-only, and it never registers the connection."""
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    health = await marketo_sync.health(db)
+    order = list(_HOLD_LABELS)
+    events = [
+        {
+            "health": e,
+            "attention": bool(e.failed or e.late or e.unswept),
+            "oldest": marketo_alert.duration(health.at - e.oldest) if e.oldest else None,
+            "held": [
+                (_HOLD_LABELS.get(reason, reason), count)
+                for reason, count in sorted(
+                    e.held.items(),
+                    key=lambda item: order.index(item[0]) if item[0] in order else len(order),
+                )
+            ],
+        }
+        for e in health.events
+    ]
+    events.sort(key=lambda row: not row["attention"])  # stable: by name within each group
+    return page(
+        request,
+        "marketo.html",
+        user=user,
+        health=health,
+        events=events,
+        limit=marketo_alert.duration(health.max_age),
+        oldest=marketo_alert.duration(health.at - health.oldest) if health.oldest else None,
+        provider=settings.marketo_provider,
+        simulated=settings.marketo_provider == "stub",
+        retry_notice=_retry_notice(request.query_params.get("retried", "")),
+        csrf_token=sessions.csrf_token(session_secret(request)),
+    )
+
+
+@web.post("/marketo/retry")
+async def marketo_retry_all(
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    request_id: str = Depends(get_request_id),
+):
+    """Retry every failed lead of every event."""
+    secret = session_secret(request)
+    await checked_form(request, secret)
+    user = await _manager(request, db)
+    retried = await marketo_sync.retry_failed(
+        db,
+        actor=CurrentUser(id=user.id, role=user.role),
+        request_id=request_id,
+        event_id=None,
+    )
+    return RedirectResponse(f"/admin/marketo?retried={retried}", status_code=303)
 
 
 # --- Activity (spec AUDIT-1) ---------------------------------------------------------------- #
