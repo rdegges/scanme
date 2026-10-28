@@ -802,7 +802,7 @@ def test_hold_reasons_match_the_spec_and_cover_every_consent_hold():
         "no_email", "consent", "consent_pending", "consent_not_asked", "consent_declined",
         "consent_declined_group", "review", "extraction_pending", "duplicate",
         "marketo_suppressed", "marketo_ambiguous", "marketo_person_collision",
-        "marketo_email_conflict", "connection_changed", "disabled",
+        "marketo_email_conflict", "connection_changed", "marketo_config", "disabled",
     )
     assert set(consent.HOLDS) <= set(marketo_sync.HOLD_REASONS)
     assert marketo_sync.WORKER_HOLDS == {

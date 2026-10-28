@@ -225,14 +225,14 @@ async def test_a_non_retryable_lookup_error_fails_the_batch_with_no_write(stub):
     event_id, first = await _queued(owner, stub.fingerprint)
     second = await _lead(event_id, owner, email="second@example.com")
     await sweep_marketo_eligibility({})
-    stub.fail_next("lookup", MarketoError("603"))
+    stub.fail_next("lookup", MarketoError("1003"))
     await _run(stub)
     assert stub.calls == ["lookup"]
     for lead_id in (first, second):
         row = await _row(lead_id)
         # A failed lookup is recorded as a failed upsert, so it survives a hold (§13 PR 9).
         assert (row.state, row.claim_token, row.upsert_outcome) == ("failed", None, "failed")
-        assert row.last_error == "Marketo 603: access denied: check the API role's permissions"
+        assert row.last_error == "Marketo 1003: invalid data"
     assert await _count(MarketoPerson) == 0 and stub.people == {}
 
 
@@ -589,7 +589,7 @@ async def test_a_failed_give_back_of_unreached_events_is_logged_and_the_runs_err
 async def test_a_failed_lookup_is_sent_again_after_the_lead_changes(stub):
     owner = await _owner()
     _, lead_id = await _queued(owner, stub.fingerprint)
-    stub.fail_next("lookup", MarketoError("603"))
+    stub.fail_next("lookup", MarketoError("1003"))
     await _run(stub)
     assert (await _state(lead_id)) == ("failed", None)
     await _edit(lead_id, company="Edited Co")
