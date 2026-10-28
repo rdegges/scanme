@@ -30,6 +30,7 @@ from app.core import (
     lead_views,
     marketo,
     marketo_alert,
+    marketo_assets,
     marketo_sync,
     oidc,
     security,
@@ -464,8 +465,10 @@ def _company_page(
     status_code: int = 200,
     error: str | None = None,
     marketo_connection: marketo_sync.ConnectionSummary,
+    programs: marketo_assets.Summary | None,
     conflict: company.Company | None = None,
     saved: bool = False,
+    refresh: str | None = None,
 ):
     # On a conflict, say which of the colleague's values differ from what the admin typed, so
     # "save again to replace them" is an informed choice rather than a diff by eye.
@@ -500,7 +503,18 @@ def _company_page(
         marketo_connection=marketo_connection,
         simulated=marketo_connection.provider == "stub",
         first_seen_local=_human(marketo_connection.first_seen_at, current.default_timezone),
+        programs=programs,
+        programs_as_of=_human(programs and programs.refreshed_at, current.default_timezone),
+        programs_stop=programs and programs.stop and marketo_assets.stop_message(programs.stop),
+        programs_stopped_at=_human(programs and programs.stopped_at, current.default_timezone),
+        folder_depth=marketo_assets.FOLDER_DEPTH,
+        refresh=refresh if refresh in _REFRESH_OUTCOMES else None,
+        cooldown_minutes=marketo_assets.COOLDOWN_SECONDS // 60,
     )
+
+
+# What "Refresh list" can answer (marketo_assets.request_refresh); anything else shows nothing.
+_REFRESH_OUTCOMES = frozenset({"queued", "cooldown", "unavailable", "off"})
 
 
 _COMPANY_LABELS = {
@@ -546,8 +560,10 @@ async def company_page(request: Request, db: AsyncSession = Depends(get_db, scop
         values=_company_values(current),
         expected_revision=current.revision,
         marketo_connection=await marketo_sync.connection_summary(db),
+        programs=await marketo_assets.summary(db),
         saved=current.revision > 0
         and request.query_params.get("saved") == str(current.revision),
+        refresh=request.query_params.get("refresh"),
     )
 
 
@@ -591,6 +607,7 @@ async def company_save(
             values=changes,
             expected_revision=expected,
             marketo_connection=await marketo_sync.connection_summary(db),
+            programs=await marketo_assets.summary(db),
             status_code=422,
             error=_company_error(str(exc)),
         )
@@ -603,10 +620,23 @@ async def company_save(
             values=changes,
             expected_revision=current.revision,
             marketo_connection=await marketo_sync.connection_summary(db),
+            programs=await marketo_assets.summary(db),
             status_code=409,
             conflict=current,
         )
     return RedirectResponse(f"/admin/company?saved={saved.revision}", status_code=303)
+
+
+@web.post("/company/marketo-programs/refresh")
+async def company_refresh_programs(request: Request):
+    """Refresh list: queue a program cache refresh on the Marketo worker. It calls Redis, not
+    Marketo, and holds no transaction while it does."""
+    secret = session_secret(request)
+    await checked_form(request, secret)
+    async with SessionLocal() as db, db.begin():
+        await _manager(request, db)
+    outcome = await marketo_assets.request_refresh()
+    return RedirectResponse(f"/admin/company?refresh={outcome}#programs-title", status_code=303)
 
 
 # --- Events (spec EVT-1/EVT-2/EVT-3) ------------------------------------------------------- #

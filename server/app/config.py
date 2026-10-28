@@ -1,4 +1,5 @@
 import os
+import re
 from functools import lru_cache
 
 import httpx
@@ -140,6 +141,9 @@ class Settings(BaseSettings):
     # instance's shared daily quota: unset means no cap, and Marketo's 607 is the only stop.
     marketo_calls_per_20s: int = 80
     marketo_daily_call_budget: int | None = None
+    # The program cache (app.core.marketo_assets) keeps only the programs in these folders and
+    # up to 10 levels below them. Comma-separated Marketo folder ids; empty = every program.
+    marketo_program_folder_ids: str = ""
     # The Marketo worker's tick (spec MKT-4): the eligibility sweep, then a sync run.
     marketo_sync_interval_seconds: int = 10
     # Marketo health (spec MKT-5 amendment): a lead that has waited this long for Marketo, or
@@ -330,6 +334,21 @@ class Settings(BaseSettings):
             raise ValueError("MARKETO_HEALTH_MAX_AGE_MINUTES must be at least 1")
         return v
 
+    @field_validator("marketo_program_folder_ids")
+    @classmethod
+    def _folder_ids(cls, v: str) -> str:
+        if not all(re.fullmatch(r"[0-9]+", p.strip()) and int(p) > 0 for p in _parts(v)):
+            raise ValueError(
+                "MARKETO_PROGRAM_FOLDER_IDS must be Marketo folder ids separated by commas, "
+                "or empty"
+            )
+        return v
+
+    @property
+    def marketo_program_folders(self) -> tuple[int, ...]:
+        """The configured folder ids, each once, in order; () means every program."""
+        return tuple(dict.fromkeys(int(p) for p in _parts(self.marketo_program_folder_ids)))
+
     @field_validator("marketo_sync_interval_seconds")
     @classmethod
     def _marketo_interval(cls, v: int) -> int:
@@ -391,6 +410,10 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+
+def _parts(value: str) -> list[str]:
+    return [part.strip() for part in value.split(",") if part.strip()]
 
 
 @lru_cache
