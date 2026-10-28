@@ -152,13 +152,14 @@ def marketo_payload(lead: Lead, custom: dict[str, Any]) -> dict[str, str]:
     """The upsert record for one eligible lead: the CSV's values, raw (no spreadsheet
     neutralizing), under Marketo's REST names. A field with no configured API name is not
     sent, and neither is an empty value, so a push never blanks what Marketo already holds.
-    Only eligible leads are pushed, so the opt-in is always Yes."""
+    The opt-in is Yes for a lead `consent.marketing_opt_in` accepts and omitted for every
+    other eligible lead: never No, never blank (MKT-2 amendment)."""
     names = dict(_REST_FIELDS)
     if settings.marketo_field_conference_notes.strip():
         names["Conference Notes"] = settings.marketo_field_conference_notes.strip()
     if settings.marketo_field_list_upload_opt_in.strip():
         names["List Upload Opt-In"] = settings.marketo_field_list_upload_opt_in.strip()
-    values = export.marketo_values(lead, custom, "Yes")
+    values = export.marketo_values(lead, custom, "Yes" if consent.marketing_opt_in(lead) else "")
     return {names[column]: value for column, value in values.items() if column in names and value}
 
 
@@ -2521,33 +2522,35 @@ async def sync_marketo_leads(
     run = _Run(client, connection, sessions)
     async with sessions() as db, db.begin():
         await remove_abandoned_persons(db)
-    async with sessions() as db, db.begin():
-        claims = await claim_rows(db, limit=limit)
-        # The claim never writes `next_attempt_at` (claim_rows' invariant), and a refund keeps
-        # it, so it is the due time from before the claim: the only key of the event order.
-        due = dict(
-            (
-                await db.execute(
-                    select(MarketoSync.lead_id, MarketoSync.next_attempt_at).where(
-                        MarketoSync.lead_id == any_(_uuid_array(c.lead_id for c in claims))
-                    )
-                )
-            ).all()
-        ) if claims else {}
-    batches: dict[uuid.UUID, list[Claim]] = {}
-    for claim in claims:
-        batches.setdefault(claim.event_id, []).append(claim)
-    never = datetime.max.replace(tzinfo=UTC)  # a queued row always has a due time
-
-    def oldest_due(batch: list[Claim]) -> tuple[datetime, uuid.UUID]:
-        return min(due.get(c.lead_id) or never for c in batch), batch[0].event_id
-
-    # Oldest due first; a refund keeps the due time. A faulting event falls behind by its own
-    # backoff, and a refunded row is never overtaken by a fresher one.
-    pending = sorted(batches.values(), key=oldest_due)
+    claims: list[Claim] = []
+    pending: list[list[Claim]] = []
     stop: _Stop | None = None
     index = 0
     try:
+        async with sessions() as db, db.begin():
+            claims = await claim_rows(db, limit=limit)
+            # The claim never writes `next_attempt_at` (claim_rows' invariant), and a refund keeps
+            # it, so it is the due time from before the claim: the only key of the event order.
+            due = dict(
+                (
+                    await db.execute(
+                        select(MarketoSync.lead_id, MarketoSync.next_attempt_at).where(
+                            MarketoSync.lead_id == any_(_uuid_array(c.lead_id for c in claims))
+                        )
+                    )
+                ).all()
+            ) if claims else {}
+        batches: dict[uuid.UUID, list[Claim]] = {}
+        for claim in claims:
+            batches.setdefault(claim.event_id, []).append(claim)
+        never = datetime.max.replace(tzinfo=UTC)  # a queued row always has a due time
+
+        def oldest_due(batch: list[Claim]) -> tuple[datetime, uuid.UUID]:
+            return min(due.get(c.lead_id) or never for c in batch), batch[0].event_id
+
+        # Oldest due first; a refund keeps the due time. A faulting event falls behind by its own
+        # backoff, and a refunded row is never overtaken by a fresher one.
+        pending = sorted(batches.values(), key=oldest_due)
         for index, batch in enumerate(pending):
             if stop is not None:
                 # A failed give-back is logged by class only (a database error's text can
@@ -2576,9 +2579,12 @@ async def sync_marketo_leads(
                     )
                 raise
     except asyncio.CancelledError:
-        # The event it was on, and the events it has not reached.
+        # The event it was on, and the events it has not reached; every claim when it was
+        # cancelled before the batching.
         try:
-            await run.cancelled([claim for later in pending[index:] for claim in later])
+            await run.cancelled(
+                [claim for later in pending[index:] for claim in later] if pending else claims
+            )
         except Exception as exc:  # noqa: BLE001 — the cancellation is the one to raise
             logger.error(
                 "marketo sync: rows not given back (%s); they go stale", type(exc).__name__

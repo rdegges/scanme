@@ -604,6 +604,8 @@ async def sweep_marketo_backstop(ctx: dict) -> int:
 # stopped before another worker may take over its claims, and it gives back what it did not
 # send.
 MARKETO_SYNC_TIMEOUT_SECONDS = 25 * 60
+# Keeps the limit the per-minute sweep had on the shared worker (its 120 s job timeout).
+MARKETO_SWEEP_TIMEOUT_SECONDS = 120
 
 
 async def sync_marketo_leads(ctx: dict) -> int:
@@ -767,7 +769,12 @@ class MarketoWorkerSettings:
     on_startup = marketo_startup
     on_shutdown = shutdown
     cron_jobs = [
-        cron(sweep_marketo_eligibility, minute=set(range(60)), second=50),
+        cron(
+            sweep_marketo_eligibility,
+            minute=set(range(60)),
+            second=50,
+            timeout=MARKETO_SWEEP_TIMEOUT_SECONDS,
+        ),
         cron(
             sweep_marketo_backstop,
             minute={37},
