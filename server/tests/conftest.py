@@ -26,7 +26,7 @@ for _name in (
     "MARKETO_FIELD_LIST_UPLOAD_OPT_IN",
 ):
     os.environ[_name] = ""
-for _name in ("MARKETO_MAX_TRIES", "MARKETO_LEASE_SECONDS"):
+for _name in ("MARKETO_MAX_TRIES", "MARKETO_LEASE_SECONDS", "MARKETO_CONFERENCE_NOTES_MAX_BYTES"):
     os.environ.pop(_name, None)
 # Nor Sumble or Anthropic for enrichment: tests that want a provider build it with fakes (or
 # select the stub) themselves.

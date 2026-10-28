@@ -21,6 +21,7 @@
     {% for label, value in sent %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}
   </dl>
   {% else %}<p class="field-help">Nothing to send: every mapped field is empty.</p>{% endif %}
+  {% if found.notes_cut %}<p class="field-help">Notes cut to fit: the conference notes are longer than the {{ "{:,}".format(notes_max_bytes) }}-byte limit, so the push sends them shortened. The full notes stay in scanme and in the CSV export.</p>{% endif %}
   <details class="technical">
     <summary>Technical details</summary>
     <p class="field-help">scanme builds this preview from the lead when you open the page and does not store it.</p>

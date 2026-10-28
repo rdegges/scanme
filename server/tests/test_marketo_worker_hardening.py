@@ -183,6 +183,9 @@ async def test_an_update_answered_for_another_id_never_rebinds_the_person(stub):
 
 async def test_an_oversized_record_fails_alone_before_any_upsert(stub, monkeypatch):
     monkeypatch.setattr(settings, "marketo_field_conference_notes", "conferenceNotes")
+    # The notes cap keeps every real record far below the request limit; lift it past what
+    # its setting allows so that the size guard behind it is still exercised.
+    monkeypatch.setattr(settings, "marketo_conference_notes_max_bytes", 2 * 1024 * 1024)
     owner = await _owner()
     event_id = await _event(owner, stub.fingerprint)
     big = await _lead(event_id, owner, email="big@example.com", notes="x" * (950 * 1024))

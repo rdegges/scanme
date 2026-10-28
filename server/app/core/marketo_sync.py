@@ -153,14 +153,25 @@ def marketo_payload(lead: Lead, custom: dict[str, Any]) -> dict[str, str]:
     neutralizing), under Marketo's REST names. A field with no configured API name is not
     sent, and neither is an empty value, so a push never blanks what Marketo already holds.
     The opt-in is Yes for a lead `consent.marketing_opt_in` accepts and omitted for every
-    other eligible lead: never No, never blank (MKT-2 amendment)."""
+    other eligible lead: never No, never blank (MKT-2 amendment). Conference Notes are cut to
+    `MARKETO_CONFERENCE_NOTES_MAX_BYTES`; the CSV keeps them whole."""
     names = dict(_REST_FIELDS)
     if settings.marketo_field_conference_notes.strip():
         names["Conference Notes"] = settings.marketo_field_conference_notes.strip()
     if settings.marketo_field_list_upload_opt_in.strip():
         names["List Upload Opt-In"] = settings.marketo_field_list_upload_opt_in.strip()
     values = export.marketo_values(lead, custom, "Yes" if consent.marketing_opt_in(lead) else "")
+    values["Conference Notes"] = export.cap_conference_notes(
+        export.conference_note_segments(lead, custom), settings.marketo_conference_notes_max_bytes
+    )
     return {names[column]: value for column, value in values.items() if column in names and value}
+
+
+def notes_cut(lead: Lead, custom: dict[str, Any], payload: Mapping[str, str]) -> bool:
+    """The payload sends shorter Conference Notes than the lead has: derived on demand from
+    the payload, never stored."""
+    field = settings.marketo_field_conference_notes.strip()
+    return bool(field) and payload.get(field, "") != export.conference_notes(lead, custom)
 
 
 def payload_digest(payload: dict[str, str]) -> str:
@@ -2852,6 +2863,19 @@ async def event_rows(
     return [(row, lead) for row, lead in rows], total
 
 
+async def leads_with_notes_cut(db: AsyncSession, leads: Sequence[Lead]) -> set[uuid.UUID]:
+    """The leads whose payload, built now, cuts their Conference Notes. Reads only."""
+    if not settings.marketo_field_conference_notes.strip() or not leads:
+        return set()
+    custom = await custom_values_by_lead(db, [lead.id for lead in leads])
+    cut: set[uuid.UUID] = set()
+    for lead in leads:
+        values = {cv.key: cv.value for cv in custom.get(lead.id, [])}
+        if notes_cut(lead, values, marketo_payload(lead, values)):
+            cut.add(lead.id)
+    return cut
+
+
 @dataclass(frozen=True)
 class LeadPreview:
     """What a push of this lead would send now, rendered on demand and never stored."""
@@ -2860,6 +2884,7 @@ class LeadPreview:
     preview: DryRunPreview
     row: MarketoSync | None
     marketo_lead_id: int | None  # the bound person's id: the record is updated by it
+    notes_cut: bool  # the Conference Notes were cut to fit the byte limit
 
 
 async def preview_lead(db: AsyncSession, lead: Lead) -> LeadPreview:
@@ -2882,4 +2907,5 @@ async def preview_lead(db: AsyncSession, lead: Lead) -> LeadPreview:
         preview=dry_run_preview(payload, marketo_lead_id=marketo_lead_id),
         row=row,
         marketo_lead_id=marketo_lead_id,
+        notes_cut=notes_cut(lead, custom, payload),
     )

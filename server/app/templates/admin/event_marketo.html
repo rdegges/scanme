@@ -113,7 +113,7 @@
       <tr>
         <td data-label="Lead"><a class="person-name" href="/admin/leads/{{ r.lead.id }}">{{ r.name }}</a><span class="person-email">{{ r.lead.email or "No email" }}</span></td>
         <td data-label="State"><span class="chip{% if r.row.state == 'failed' %} review{% elif r.row.state == 'synced' %} ok{% endif %}">{{ state_labels.get(r.row.state, r.row.state) }}</span>{% if r.row.hold_reason %}<span class="row-note">{{ hold_labels.get(r.row.hold_reason, r.row.hold_reason) }}</span>{% endif %}{% if r.help %}<span class="row-note muted">{{ r.help }}</span>{% endif %}</td>
-        <td data-label="Outcome">{{ r.outcome }}{% if r.row.last_error %}<span class="row-note error-inline">{{ r.row.last_error }}</span>{% endif %}</td>
+        <td data-label="Outcome">{{ r.outcome }}{% if r.row.last_error %}<span class="row-note error-inline">{{ r.row.last_error }}</span>{% endif %}{% if r.notes_cut %}<span class="row-note muted">Notes cut to fit</span>{% endif %}</td>
         <td data-label="Attempts">{{ r.attempts or "—" }}</td>
         <td data-label="Last attempt" class="nowrap">{{ r.last_attempt or "—" }}</td>
         <td data-label="Actions" class="row-actions">
