@@ -146,6 +146,12 @@ class Settings(BaseSettings):
     marketo_program_folder_ids: str = ""
     # The Marketo worker's tick (spec MKT-4): the eligibility sweep, then a sync run.
     marketo_sync_interval_seconds: int = 10
+    # Marketo health (spec MKT-5 amendment): a lead that has waited this long for Marketo, or
+    # any failed lead, makes the sync unhealthy. The portal banner and the alert both use it.
+    marketo_health_max_age_minutes: int = 15
+    # Optional Slack-compatible incoming webhook for the Marketo health alert, posted by the
+    # extraction worker. A credential: never logged. Empty = no alert.
+    alert_webhook_url: str = ""
 
     # Email enrichment for leads captured without one (lead pipeline spec ENR-1). "disabled"
     # sends nothing. "stub" is deterministic and offline. "waterfall" sends the first name, last
@@ -319,6 +325,13 @@ class Settings(BaseSettings):
     def _marketo_daily_budget(cls, v: int | None) -> int | None:
         if v is not None and v < 0:
             raise ValueError("MARKETO_DAILY_CALL_BUDGET must be 0 or more (empty = no budget)")
+        return v
+
+    @field_validator("marketo_health_max_age_minutes")
+    @classmethod
+    def _marketo_health_age(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("MARKETO_HEALTH_MAX_AGE_MINUTES must be at least 1")
         return v
 
     @field_validator("marketo_program_folder_ids")

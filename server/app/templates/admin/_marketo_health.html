@@ -1,0 +1,12 @@
+{% if user and marketo_on %}
+{% set h = marketo_health %}
+{% set limit = (h.max_age.total_seconds() // 60) | int if h else 0 %}
+{% if marketo_health_unreadable %}<p class="health-banner" role="note"><strong>scanme could not check the Marketo sync.</strong> Reload the page. If this message stays, check the database and the Marketo worker.</p>
+{% elif h and not h.healthy %}<p class="health-banner" role="note"><strong>The Marketo sync needs attention.</strong>
+{% if h.failed %} {{ h.failed }} lead{{ "" if h.failed == 1 else "s" }} failed.{% endif %}
+{% if h.late %} {{ h.late }} lead{{ "" if h.late == 1 else "s" }} waited more than {{ limit }} minutes for Marketo.{% endif %}
+{% if h.unswept %} {{ h.unswept }} lead{{ "" if h.unswept == 1 else "s" }} waited more than {{ limit }} minutes for the Marketo worker to pick {{ "it" if h.unswept == 1 else "them" }} up.{% endif %}
+{% if request.url.path != "/admin/marketo" %} <a href="/admin/marketo">Open Marketo sync</a>{% endif %}</p>
+{% endif %}
+{% if no_alert_target %}<p class="health-banner" role="note"><strong>No alert target is configured.</strong> Nothing sends an alert when the Marketo sync stalls or fails. An operator sets <code>ALERT_WEBHOOK_URL</code> on the worker to send one.</p>{% endif %}
+{% endif %}

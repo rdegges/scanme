@@ -1005,23 +1005,33 @@ async def retry_failed(
     *,
     actor: CurrentUser,
     request_id: str,
-    event_id: uuid.UUID,
+    event_id: uuid.UUID | None,
     lead_ids: Sequence[uuid.UUID] | None = None,
 ) -> int:
     """Admin Retry: the event's failed rows (all, or those of `lead_ids`) get their attempts
-    back and queue again. A row that failed at `phase='upserted'` resumes at membership; the
+    back and queue again; `event_id=None` retries the failed rows of every event, with one
+    activity row per event. A row that failed at `phase='upserted'` resumes at membership; the
     upsert is never repeated. The failed claim no longer counts against the row (`claim_at`
     is cleared), so a hold that comes and goes does not undo the Retry. The sweep re-checks
     each row. Returns the number of rows; zero records nothing."""
-    if (await db.execute(select(Event.id).where(Event.id == event_id))).first() is None:
+    if (
+        event_id is not None
+        and (await db.execute(select(Event.id).where(Event.id == event_id))).first() is None
+    ):
         raise event_ops.EventNotFound()
     s = MarketoSync
-    query = select(s.lead_id).where(s.event_id == event_id, s.state == "failed")
+    query = select(s.lead_id, s.event_id).where(s.state == "failed")
+    if event_id is not None:
+        query = query.where(s.event_id == event_id)
     if lead_ids is not None:
         query = query.where(s.lead_id == any_(_uuid_array(lead_ids)))
-    ids = list((await db.execute(query.order_by(s.lead_id).with_for_update())).scalars())
+    rows = (await db.execute(query.order_by(s.lead_id).with_for_update())).all()
+    ids = [row.lead_id for row in rows]
     if not ids:
         return 0
+    per_event: dict[uuid.UUID, int] = {}
+    for row in rows:
+        per_event[row.event_id] = per_event.get(row.event_id, 0) + 1
     await db.execute(
         update(s)
         .where(s.lead_id == any_(_uuid_array(ids)))
@@ -1035,15 +1045,16 @@ async def retry_failed(
             reevaluate_at=func.clock_timestamp(),
         )
     )
-    await activity.record(
-        db,
-        actor_id=actor.id,
-        action="marketo.retry_requested",
-        target_type="event",
-        target_id=event_id,
-        request_id=request_id,
-        counts={"rows": len(ids)},
-    )
+    for retried_event, count in sorted(per_event.items()):
+        await activity.record(
+            db,
+            actor_id=actor.id,
+            action="marketo.retry_requested",
+            target_type="event",
+            target_id=retried_event,
+            request_id=request_id,
+            counts={"rows": count},
+        )
     return len(ids)
 
 
@@ -2961,6 +2972,166 @@ async def event_rows(
         )
     ).all()
     return [(row, lead) for row, lead in rows], total
+
+
+# --- health (MKT-5 amendment) ------------------------------------------------------------- #
+
+# Holds that mean the push itself is stuck, not that the lead waits for a person: a row held
+# for one of them is unsynced, and the Marketo page counts it as paused.
+PAUSED_HOLDS: tuple[str, ...] = ()
+_UNSYNCED = ("queued", "running", "failed")
+
+
+@dataclass(frozen=True)
+class EventHealth:
+    event_id: uuid.UUID
+    name: str
+    enabled: bool
+    failed: int
+    retrying: int  # queued or running again after an error
+    paused: int
+    held: dict[str, int]  # hold reason -> rows, the paused holds included
+    late: int  # unsynced rows, other than failed ones, waiting longer than the max age
+    unswept: int  # leads the sweep has not looked at since they changed, for longer than it
+    oldest: datetime | None  # since when the longest-waiting unsynced lead waits
+
+
+@dataclass(frozen=True)
+class Health:
+    """The Marketo sync's health, from Postgres only. A row's wait starts when its lead last
+    changed or when the row was made, whichever is later; never at `next_attempt_at`, which a
+    retry moves forward. A lead the sweep has not looked at since it changed (no row, or a row
+    older than the change) waits from the lead's `updated_at`, so a dead sweep shows too."""
+
+    at: datetime
+    max_age: timedelta
+    events: tuple[EventHealth, ...]
+
+    @property
+    def failed(self) -> int:
+        return sum(e.failed for e in self.events)
+
+    @property
+    def late(self) -> int:
+        return sum(e.late for e in self.events)
+
+    @property
+    def unswept(self) -> int:
+        return sum(e.unswept for e in self.events)
+
+    @property
+    def oldest(self) -> datetime | None:
+        return min((e.oldest for e in self.events if e.oldest is not None), default=None)
+
+    @property
+    def healthy(self) -> bool:
+        return not (self.failed or self.late or self.unswept)
+
+
+async def health(db: AsyncSession, *, at: datetime | None = None) -> Health:
+    """Read-only. Unhealthy when a row is failed, when an unsynced row (queued, running, failed,
+    or held for a `PAUSED_HOLDS` reason) has waited longer than MARKETO_HEALTH_MAX_AGE_MINUTES,
+    or when a lead of an enabled event has waited that long for the sweep. Reads no setting but
+    the max age, so the extraction worker, which has no Marketo settings, gets the same answer
+    as the API."""
+    at = at or now()
+    max_age = timedelta(minutes=settings.marketo_health_max_age_minutes)
+    cutoff = at - max_age
+    s = MarketoSync
+    events = (
+        await db.execute(
+            select(Event.id, Event.name, Event.marketo_enabled)
+            .where(
+                or_(
+                    Event.marketo_enabled.is_(True),
+                    Event.id.in_(select(s.event_id).distinct()),
+                )
+            )
+            .order_by(Event.name, Event.id)
+        )
+    ).all()
+    if not events:
+        return Health(at=at, max_age=max_age, events=())
+    held: dict[uuid.UUID, dict[str, int]] = {}
+    for event_id, hold, count in (
+        await db.execute(
+            select(s.event_id, s.hold_reason, func.count())
+            .where(s.state == "held")
+            .group_by(s.event_id, s.hold_reason)
+        )
+    ).all():
+        held.setdefault(event_id, {})[hold] = count
+    unsynced = or_(s.state.in_(_UNSYNCED), and_(s.state == "held", s.hold_reason.in_(PAUSED_HOLDS)))
+    since = func.greatest(Lead.updated_at, s.created_at)
+    waiting = {
+        row.event_id: row
+        for row in (
+            await db.execute(
+                select(
+                    s.event_id,
+                    func.count().filter(s.state == "failed").label("failed"),
+                    func.count()
+                    .filter(s.state.in_(("queued", "running")), s.last_error.is_not(None))
+                    .label("retrying"),
+                    func.count().filter(s.state != "failed", since < cutoff).label("late"),
+                    func.min(since).label("oldest"),
+                )
+                .join(Lead, Lead.id == s.lead_id)
+                .where(unsynced)
+                .group_by(s.event_id)
+            )
+        ).all()
+    }
+    # The sweep's own triggers for a lead it owes a look: a primary with no row, or a row the
+    # lead changed after. Unsynced rows are aged above already.
+    unswept = {
+        row.event_id: row
+        for row in (
+            await db.execute(
+                select(
+                    Lead.event_id,
+                    func.count().filter(Lead.updated_at < cutoff).label("late"),
+                    func.min(Lead.updated_at).label("oldest"),
+                )
+                .select_from(Lead)
+                .join(Event, and_(Event.id == Lead.event_id, Event.marketo_enabled.is_(True)))
+                .outerjoin(s, s.lead_id == Lead.id)
+                .where(
+                    or_(
+                        and_(s.lead_id.is_(None), Lead.dedup_state == "primary"),
+                        and_(
+                            s.lead_id.is_not(None),
+                            not_(unsynced),
+                            or_(
+                                s.snapshot_lead_updated_at.is_(None),
+                                Lead.updated_at > s.snapshot_lead_updated_at,
+                            ),
+                        ),
+                    )
+                )
+                .group_by(Lead.event_id)
+            )
+        ).all()
+    }
+    out = []
+    for event_id, name, enabled in events:
+        rows, missed, holds = waiting.get(event_id), unswept.get(event_id), held.get(event_id, {})
+        oldest = [r.oldest for r in (rows, missed) if r is not None and r.oldest is not None]
+        out.append(
+            EventHealth(
+                event_id=event_id,
+                name=name,
+                enabled=enabled,
+                failed=rows.failed if rows else 0,
+                retrying=rows.retrying if rows else 0,
+                paused=sum(holds.get(reason, 0) for reason in PAUSED_HOLDS),
+                held=holds,
+                late=rows.late if rows else 0,
+                unswept=missed.late if missed else 0,
+                oldest=min(oldest, default=None),
+            )
+        )
+    return Health(at=at, max_age=max_age, events=tuple(out))
 
 
 async def leads_with_notes_cut(db: AsyncSession, leads: Sequence[Lead]) -> set[uuid.UUID]:

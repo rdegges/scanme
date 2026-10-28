@@ -96,6 +96,9 @@ services:
         sync: false       # folder ids the program list keeps, comma-separated; empty = all
       - key: MARKETO_SYNC_INTERVAL_SECONDS
         value: "10"       # 5, 10, 15, 20, 30 or 60: how often the Marketo worker sweeps and pushes
+      # Read only to say "No alert target is configured" on the portal; the worker posts.
+      - key: ALERT_WEBHOOK_URL
+        fromService: { type: worker, name: scanme-worker, envVarKey: ALERT_WEBHOOK_URL }
 
   - type: worker
     name: scanme-worker
@@ -125,6 +128,9 @@ services:
         fromService: { type: web, name: scanme-api, envVarKey: S3_ACCESS_KEY_ID }
       - key: S3_SECRET_ACCESS_KEY
         fromService: { type: web, name: scanme-api, envVarKey: S3_SECRET_ACCESS_KEY }
+      # The Marketo health alert runs here, not on the Marketo worker it watches.
+      - key: ALERT_WEBHOOK_URL
+        sync: false   # optional Slack-compatible incoming webhook (a credential); empty = no alert
 
   - type: worker
     name: scanme-marketo-worker

@@ -34,8 +34,11 @@ for _name in (
     "MARKETO_CALLS_PER_20S",
     "MARKETO_DAILY_CALL_BUDGET",
     "MARKETO_SYNC_INTERVAL_SECONDS",
+    "MARKETO_HEALTH_MAX_AGE_MINUTES",
 ):
     os.environ.pop(_name, None)
+# Nor a real alert webhook: the health alert tests post through a mock transport only.
+os.environ["ALERT_WEBHOOK_URL"] = ""
 # Nor Sumble or Anthropic for enrichment: tests that want a provider build it with fakes (or
 # select the stub) themselves.
 os.environ["ENRICHMENT_PROVIDER"] = "disabled"
