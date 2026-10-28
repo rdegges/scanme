@@ -16,8 +16,14 @@ import pytest
 
 from app.config import Settings, settings
 from app.core.marketo import (
+    MAX_ASSET_PAGE,
     MAX_BATCH_BYTES,
     MAX_BATCH_RECORDS,
+    STUB_EVENTS_CHANNEL,
+    STUB_EVENTS_FOLDER,
+    STUB_HIDDEN_STATUS,
+    STUB_PROGRAM_NO_SFDC,
+    FieldInfo,
     MarketoClient,
     MarketoError,
     MarketoPerson,
@@ -341,6 +347,199 @@ async def test_a_closed_stub_refuses_calls(stub):
     await stub.aclose()
     with pytest.raises(RuntimeError, match="closed"):
         await stub.lookup(["x@a.example"])
+
+
+# --- the stub's assets ----------------------------------------------------------------------- #
+
+# A real Events channel's statuses, as the stub fixture must name them (read-only probe of a
+# real instance, 2026-10-27).
+EVENT_STATUSES = {
+    "Not in Program",
+    "Invited",
+    "Registration Error",
+    "Waitlisted",
+    "Cold Import",
+    "MOps - Move",
+    "Registered",
+    "Attended",
+    "No Show",
+    "Requested a Demo",
+    "Visited Booth",
+    "Visited Booth - Hot Lead",
+    "Watched On-Demand",
+    "Watched On-Demand - Ungated",
+    "Booked Demo",
+}
+ASSET_READS = {
+    "get_program": lambda c: c.get_program(1001),
+    "browse_programs": lambda c: c.browse_programs(),
+    "list_folders": lambda c: c.list_folders(STUB_EVENTS_FOLDER, 1),
+    "get_channel": lambda c: c.get_channel(STUB_EVENTS_CHANNEL),
+    "describe_lead_fields": lambda c: c.describe_lead_fields(),
+}
+
+
+async def test_the_events_channel_has_the_real_statuses_and_one_hidden(stub):
+    channel = await stub.get_channel(STUB_EVENTS_CHANNEL)
+    by_name = {s.name: s for s in channel.statuses}
+    assert set(by_name) == EVENT_STATUSES and len(channel.statuses) == 15
+    assert [(s.name, s.step) for s in channel.statuses if s.hidden] == [(STUB_HIDDEN_STATUS, 10)]
+    assert STUB_HIDDEN_STATUS == "Invited"
+    assert all(type(s.step) is int and type(s.success) is bool for s in channel.statuses)
+
+
+async def test_the_hot_lead_status_shares_the_booth_visits_step(stub):
+    """As on the real instance: the two differ only by success, so no step order separates
+    them, and many statuses share a step."""
+    by_name = {s.name: s for s in (await stub.get_channel(STUB_EVENTS_CHANNEL)).statuses}
+    booth, hot = by_name["Visited Booth"], by_name["Visited Booth - Hot Lead"]
+    assert booth.step == hot.step == 30
+    assert (booth.success, hot.success) == (False, True)
+    steps = [s.step for s in by_name.values()]
+    assert len(set(steps)) < len(steps)
+
+
+async def test_the_folder_tree_is_shaped_like_an_events_teams(stub):
+    (events,) = await stub.list_folders(STUB_EVENTS_FOLDER, 0)
+    assert events.path == (
+        "/Marketing Activities/Default/MAIN/Active Marketing Programs"
+        "/2026 Active Marketing Programs/2026 - Events (EVT)"
+    )
+    children = [f for f in await stub.list_folders(STUB_EVENTS_FOLDER, 1) if f.id != events.id]
+    assert children[9].name == "2026 - EVT - 10 - October"
+    assert children[-1].name == "2026 - EVT - Local Meetups" and len(children) == 13
+    assert {f.parent_id for f in children} == {events.id}
+    assert {f.folder_type for f in children} == {"Marketing Folder"}
+
+
+async def test_list_folders_honors_the_depth_and_includes_programs(stub):
+    everything = await stub.list_folders(9099, 10)
+    assert len(everything) == len(stub.folders)
+    assert everything[0].folder_type == "Zone" and everything[0].parent_id is None
+    under_events = await stub.list_folders(STUB_EVENTS_FOLDER, 2)
+    programs = [f for f in under_events if f.type == "Program"]
+    assert programs and all(stub.programs[f.id].channel for f in programs)
+    assert {f.folder_type for f in programs} == {"Marketing Program"}
+    assert len(await stub.list_folders(STUB_EVENTS_FOLDER, 1)) == 14  # no programs yet
+    assert await stub.list_folders(424242, 10) == []
+    assert await stub.list_folders(1001, 10) == []  # a program is not a Folder root
+
+
+async def test_there_are_250_plus_programs_of_mixed_types_and_channels(stub):
+    programs = list(stub.programs.values())
+    assert len(programs) >= 250
+    assert {p.type for p in programs} == {"Default", "Email", "Event", "Engagement",
+                                          "EventWithWebinar"}
+    assert len({p.channel for p in programs}) >= 4
+    folder_ids = {f.id for f in stub.folders if f.type == "Folder"}
+    assert all(p.folder_id in folder_ids and p.folder_type == "Folder" for p in programs)
+    assert all(p.channel in stub.channels for p in programs)
+
+
+async def test_one_event_program_has_no_sfdc_link(stub):
+    unlinked = await stub.get_program(STUB_PROGRAM_NO_SFDC)
+    assert unlinked.channel == STUB_EVENTS_CHANNEL
+    assert (unlinked.sfdc_id, unlinked.sfdc_name) == (None, None)
+    linked = await stub.get_program(1001)
+    assert linked.sfdc_id and linked.sfdc_name
+
+
+@pytest.mark.parametrize("program_id", [1, 2, 7, 9, 12, 13, 14, 77, 1001, 1234, 4242])
+async def test_the_program_ids_the_suite_uses_exist(stub, program_id):
+    assert (await stub.get_program(program_id)).id == program_id
+
+
+async def test_program_1001_takes_the_sync_tests_status(stub):
+    program = await stub.get_program(1001)
+    channel = await stub.get_channel(program.channel)
+    assert "Visited Booth" in {s.name for s in channel.statuses}
+
+
+async def test_browse_sends_no_sfdc_fields_like_the_live_instance(stub):
+    (browsed,) = [p for p in await stub.browse_programs(0, 200) if p.id == 1001]
+    full = await stub.get_program(1001)
+    assert (browsed.sfdc_id, browsed.sfdc_name) == (None, None)
+    assert full.sfdc_id and browsed == dataclasses.replace(full, sfdc_id=None, sfdc_name=None)
+
+
+async def test_browse_in_a_folder_returns_its_direct_children_only(stub):
+    october = await stub.browse_programs(folder_id=9119)
+    assert {p.folder_id for p in october} == {9119}
+    assert {1001, STUB_PROGRAM_NO_SFDC} <= {p.id for p in october} and len(october) == 14
+    assert await stub.browse_programs(folder_id=STUB_EVENTS_FOLDER) == []  # only subfolders
+    with pytest.raises(ValueError, match="folder_id"):
+        await stub.browse_programs(folder_id=0)
+
+
+async def test_browse_pages_through_every_program_once(stub):
+    seen, offset = [], 0
+    while True:
+        page = await stub.browse_programs(offset, MAX_ASSET_PAGE)
+        seen += page
+        if len(page) < MAX_ASSET_PAGE:
+            break
+        offset += len(page)
+    assert [p.id for p in seen] == sorted(stub.programs)
+    assert stub.calls == ["browse_programs"] * 2
+    assert await stub.browse_programs(10_000, 5) == []
+
+
+@pytest.mark.parametrize(("offset", "max_return"), [(-1, 1), (0, 0), (0, 201), (True, 1)])
+async def test_the_stub_refuses_bad_paging_like_the_live_client(stub, offset, max_return):
+    with pytest.raises(ValueError):
+        await stub.browse_programs(offset, max_return)
+    with pytest.raises(ValueError):
+        await stub.list_folders(STUB_EVENTS_FOLDER, -1)
+    assert stub.calls == []
+
+
+async def test_describe_has_the_fields_scanme_writes(stub):
+    fields = await stub.describe_lead_fields()
+    assert fields["Conference_Notes__c"] == FieldInfo("text", None, True)
+    assert fields["listUploadOptIn"] == FieldInfo("string", 255, True)
+    for name in ("firstName", "lastName", "email", "title", "company", "phone", "mobilePhone",
+                 "country", "state"):
+        assert fields[name].updateable
+    assert fields["marketingSuspended"].data_type == "boolean"
+
+
+async def test_unknown_assets_raise_their_codes(stub):
+    with pytest.raises(MarketoError) as program:
+        await stub.get_program(2_147_483_647)
+    with pytest.raises(MarketoError) as channel:
+        await stub.get_channel("No Such Channel")
+    assert (program.value.code, channel.value.code) == ("program_not_found", "channel_not_found")
+
+
+@pytest.mark.parametrize("operation", sorted(ASSET_READS))
+async def test_each_asset_read_takes_a_scripted_fault_once(stub, operation):
+    """A -> B -> A: success, the scripted failure, success again."""
+    read = ASSET_READS[operation]
+    first = await read(stub)
+    stub.fail_next(operation, MarketoError("603"))
+    with pytest.raises(MarketoError) as raised:
+        await read(stub)
+    assert raised.value.code == "603"
+    assert await read(stub) == first
+    assert stub.calls == [operation] * 3
+
+
+async def test_each_stub_has_its_own_copy_of_the_assets(stub):
+    other = StubMarketoClient()
+    del stub.programs[1001]
+    stub.lead_fields.pop("listUploadOptIn")
+    assert (await other.get_program(1001)).id == 1001
+    assert "listUploadOptIn" in await other.describe_lead_fields()
+    returned = await other.describe_lead_fields()
+    returned.clear()  # a caller changing the answer does not change the stub
+    assert "listUploadOptIn" in await other.describe_lead_fields()
+
+
+@pytest.mark.parametrize("operation", sorted(ASSET_READS))
+async def test_a_closed_stub_refuses_asset_reads(stub, operation):
+    await stub.aclose()
+    with pytest.raises(RuntimeError, match="closed"):
+        await ASSET_READS[operation](stub)
 
 
 # --- redaction ------------------------------------------------------------------------------- #

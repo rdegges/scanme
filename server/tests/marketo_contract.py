@@ -7,16 +7,20 @@ row without both fails at import.
 
 `uncited` lists what the client relies on that no checked page states. Each such item fails
 closed (a wrong guess fails the call, it never sends more than intended) and is listed in the
-spec's §13 record, to be confirmed on the real instance.
+spec's §13 record, to be confirmed on the real instance. The asset-read rows checked on
+CHECKED_ASSETS list theirs here only; `make marketo-live-probe` is what settles them (TBV).
 
 `observed_live`: seen on one Marketo instance on that date, read-only; not an Adobe citation.
+A row's `observed_on` names that date when it is not OBSERVED_LIVE.
 """
 
 import re
 from dataclasses import dataclass
 
 CHECKED = "2026-10-14"
+CHECKED_ASSETS = "2026-10-27"
 OBSERVED_LIVE = "2026-10-15"
+OBSERVED_LIVE_ASSETS = "2026-10-27"  # the asset reads, by the operator's read-only probe
 
 _EL = "https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest"
 AUTH_PAGE = f"{_EL}/authentication"
@@ -38,6 +42,16 @@ SWAGGER_MAPI = (
 SWAGGER_ASSET = (
     "https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-asset.json"
 )
+# The API reference pages render the Swagger files above; on CHECKED_ASSETS they were read
+# through those files, and the Experience League guide through its GitHub sources.
+ASSET_REFERENCE = "https://developer.adobe.com/marketo-apis/api/asset"
+MAPI_REFERENCE = "https://developer.adobe.com/marketo-apis/api/mapi"
+_GUIDE = "https://github.com/AdobeDocs/marketo-developer.en/blob/main/help/rest-api"
+PROGRAMS_GUIDE = f"{_GUIDE}/programs.md"
+FOLDERS_GUIDE = f"{_GUIDE}/folders.md"
+CHANNELS_GUIDE = f"{_GUIDE}/channels.md"
+ASSETS_GUIDE = f"{_GUIDE}/assets.md"
+ERROR_CODES_GUIDE = f"{_GUIDE}/error-codes.md"
 RFC_6749_CLIENT_CREDENTIALS = "https://datatracker.ietf.org/doc/html/rfc6749#section-4.4"
 RFC_6749_CLIENT_PASSWORD = "https://datatracker.ietf.org/doc/html/rfc6749#section-2.3.1"
 
@@ -58,6 +72,7 @@ class Route:
     bearer: bool = True  # Authorization: Bearer <token>; never a token in the URL
     uncited: tuple[str, ...] = ()
     observed_live: tuple[str, ...] = ()  # seen on OBSERVED_LIVE; see the module docstring
+    observed_on: str | None = None  # the observation date, when it is not OBSERVED_LIVE
 
 
 @dataclass(frozen=True)
@@ -192,8 +207,159 @@ CHANNEL = Route(
     ),
 )
 
+# --- asset reads (checked on CHECKED_ASSETS) ----------------------------------------------- #
+
+GET_PROGRAM = Route(
+    name="get_program",
+    method="GET",
+    path="/rest/asset/v1/program/{program_id}.json",
+    sources=(ASSET_REFERENCE, SWAGGER_ASSET, PROGRAMS_GUIDE),
+    checked=CHECKED_ASSETS,
+    facts=(
+        "Get Program by Id (Read-Only Assets). ProgramResponse: id, name, type, channel, status, "
+        "workspace, url, folder, sfdcId, sfdcName, updatedAt; channel, folder, status, and type "
+        "required. sfdcId and sfdcName are 'if linked to an SFDC campaign'. The Swagger file "
+        "lists startDate and endDate for event, email, and webinar programs; the guide's "
+        "example has neither. Status is valid only for Email and Engagement programs (the "
+        "example sends \"\")."
+    ),
+    uncited=(
+        "the updatedAt form `2015-05-21T22:45:13Z+0000` from the examples; any other form "
+        "the client cannot read becomes None",
+    ),
+    observed_live=(
+        "the parent folder is folder {type, value, folderName}, as in the guide's examples (the "
+        "Swagger Folder definition says id; the client reads value, then id)",
+        "sfdcId and sfdcName are present when the program is linked to an SFDC campaign, and "
+        "absent on a program not linked yet",
+        "startDate and endDate are set on EventWithWebinar programs and null on Event programs",
+    ),
+    observed_on=OBSERVED_LIVE_ASSETS,
+)
+
+BROWSE_PROGRAMS = Route(
+    name="browse_programs",
+    method="GET",
+    path="/rest/asset/v1/programs.json",
+    sources=(ASSET_REFERENCE, SWAGGER_ASSET, PROGRAMS_GUIDE, ASSETS_GUIDE),
+    checked=CHECKED_ASSETS,
+    facts=(
+        "Get Programs (Read-Only Assets): maxReturn (default 20, max 200) and offset (record "
+        "offset, default 0). The guide documents a status filter and no folder filter; the "
+        "Swagger file lists filterType id|programId|folderId|workspace, which the client does "
+        "not send. Result entries have the Get Program fields without tags and costs."
+    ),
+    query_keys=frozenset({"offset", "maxReturn"}),
+    uncited=(
+        "an empty page has no result (a warning instead) or code 702; both read as the last page",
+    ),
+    observed_live=(
+        "entries carry channel, createdAt, description, folder {type, value, folderName}, id, "
+        "name, status, type, updatedAt, url, and workspace; no sfdcId, sfdcName, or dates",
+        "types Default, Email, Event, Engagement, and EventWithWebinar",
+    ),
+    observed_on=OBSERVED_LIVE_ASSETS,
+)
+
+BROWSE_PROGRAMS_IN_FOLDER = Route(
+    name="browse_programs_in_folder",
+    method="GET",
+    path="/rest/asset/v1/programs.json",
+    sources=(SWAGGER_ASSET,),
+    checked=CHECKED_ASSETS,
+    facts=(
+        "Not in Adobe's guide. The Swagger file lists folderId among filterType's values and "
+        "says it requires filterValues, which it does not define. Everything else as Browse."
+    ),
+    query_keys=frozenset({"offset", "maxReturn", "filterType", "filterValues"}),
+    observed_live=(
+        "filterType=folderId with filterValues=<folder id> returns only the programs directly "
+        "in that folder, not those in its subfolders",
+    ),
+    observed_on=OBSERVED_LIVE_ASSETS,
+)
+
+FOLDERS = Route(
+    name="list_folders",
+    method="GET",
+    path="/rest/asset/v1/folders.json",
+    sources=(ASSET_REFERENCE, SWAGGER_ASSET, FOLDERS_GUIDE),
+    checked=CHECKED_ASSETS,
+    facts=(
+        "Get Folders (Read-Only Assets): root as embedded JSON {id, type Folder|Program}, "
+        "maxDepth (0 is the root only; default 2), maxReturn (default 20, max 200), offset. "
+        "Each entry: folderId {id, type}, name, path, parent {id, type} (null at a root), "
+        "folderType; the root itself is in the result. name is 'not applicable for Programs'."
+    ),
+    query_keys=frozenset({"root", "maxDepth", "maxReturn", "offset"}),
+    uncited=(
+        "a program node's folderId.id is the program id, the id a program's folder.value names",
+        "folderId.type is case-insensitive (the guide's examples send Folder and FOLDER); when "
+        "it is neither, folderType decides",
+    ),
+    observed_live=(
+        "programs are nodes with folderType Marketing Program; folders are Zone or Marketing "
+        "Folder (Design Studio and Lead Database types also occur)",
+        "maxReturn 200 is a real cap: one root at maxDepth 3 filled a page, so offset paging is "
+        "needed",
+    ),
+    observed_on=OBSERVED_LIVE_ASSETS,
+)
+
+GET_CHANNEL = Route(
+    name="get_channel",
+    method="GET",
+    path="/rest/asset/v1/channel/byName.json",
+    sources=(ASSET_REFERENCE, SWAGGER_ASSET, CHANNELS_GUIDE),
+    checked=CHECKED_ASSETS,
+    facts=(
+        "Get Channel by Name (Read-Only Assets), query parameter Name in the Swagger file "
+        "(name in the guide's example). ChannelResponse: id, name, applicableProgramType, "
+        "progressionStatuses[] of {name, step, success, hidden, description, type}."
+    ),
+    query_keys=frozenset({"Name"}),
+    observed_live=(
+        "each status has hidden, step, success, and type; Name and name are both accepted",
+        "on 2026-10-27, several statuses of one channel shared a step, and a hidden status "
+        "was still listed",
+    ),
+)
+
+DESCRIBE = Route(
+    name="describe_lead_fields",
+    method="GET",
+    path="/rest/v1/leads/describe2.json",
+    sources=(MAPI_REFERENCE, SWAGGER_MAPI),
+    checked=CHECKED_ASSETS,
+    facts=(
+        "Describe Lead2 (Read-Only Lead): no parameters; result[0] is {name 'API Lead', "
+        "searchableFields, fields[]}, each field {name (REST API name), displayName, dataType, "
+        "length, updateable, crmManaged}; length optional."
+    ),
+    observed_live=(
+        "Conference_Notes__c text, updateable; listUploadOptIn string length 255, updateable",
+        "on 2026-10-27, one response held all 661 fields (the call takes no paging parameter; "
+        "the client ignores moreResult and nextPageToken); length was often absent",
+    ),
+)
+
 ROUTES: dict[str, Route] = {
-    r.name: r for r in (TOKEN, LOOKUP, UPSERT_BY_EMAIL, UPDATE_BY_ID, MEMBERSHIP, PROGRAM, CHANNEL)
+    r.name: r
+    for r in (
+        TOKEN,
+        LOOKUP,
+        UPSERT_BY_EMAIL,
+        UPDATE_BY_ID,
+        MEMBERSHIP,
+        PROGRAM,
+        CHANNEL,
+        GET_PROGRAM,
+        BROWSE_PROGRAMS,
+        BROWSE_PROGRAMS_IN_FOLDER,
+        FOLDERS,
+        GET_CHANNEL,
+        DESCRIBE,
+    )
 }
 
 # Documented limits and values (sources in the rows above).
@@ -205,6 +371,8 @@ LOOKUP_MAX_MATCHES = 1000
 LOOKUP_FIELDS = ("id", "email", "unsubscribed", "marketingSuspended")
 UPSERT_STATUSES = ("created", "updated", "skipped")
 MEMBERSHIP_STATUSES = ("updated", "created", "skipped")
+MAX_ASSET_PAGE = 200  # Get Programs and Get Folders
+DEFAULT_FOLDER_DEPTH = 2  # what Get Folders does without maxDepth
 # The access_token query parameter stopped working on this date; only the header remains.
 QUERY_TOKEN_REMOVED = Code(
     name="access_token query parameter removed 2026-08-31 (callers may get 603)",
@@ -238,6 +406,13 @@ CODES: dict[str, Code] = {
         _code("1006", "field not found", "record"),
         _code("1007", "more than one lead matches", "record"),
         _code("1037", "already in or past the requested status", "record"),
+        Code(
+            "702",
+            "no data found for the search (many searches return success with a warning instead)",
+            "envelope",
+            (ERROR_CODES_GUIDE,),
+            CHECKED_ASSETS,
+        ),
     )
 }
 
@@ -254,7 +429,8 @@ def validate(rows) -> None:
             or not _DATE.fullmatch(row.checked)
         ):
             raise ImportError(f"Marketo contract row {row.name!r} needs a source URL and a date")
-        if getattr(row, "observed_live", ()) and not _DATE.fullmatch(OBSERVED_LIVE):
+        observed = getattr(row, "observed_on", None) or OBSERVED_LIVE
+        if getattr(row, "observed_live", ()) and not _DATE.fullmatch(observed):
             raise ImportError(f"Marketo contract row {row.name!r} has observed_live and no date")
 
 
