@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import random
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -1331,11 +1332,13 @@ async def run_dry(db: AsyncSession, claim: Claim, connection: Connection) -> Dry
 
 # --- the sync worker (MKT-1, MKT-3, MKT-4) -------------------------------------------------- #
 
-# Each Marketo call is bounded by 30 s (MKT-1). The client's call budgets (app.core.
-# marketo_budget) are the ceiling: a run stops when the 20-second window is spent, and the next
-# run resumes. The cron's timeout, below the stale-claim age, cuts off a run that Marketo slows
-# down, and the cancelled run gives back what it did not send.
+# Each Marketo call is bounded by 30 s (MKT-1), and a run starts no call that could end after
+# its deadline: the deadline plus one call stays under the cron's timeout and the stale-claim
+# age, so a live run keeps its claims. A run also stops when the client's 20-second window
+# (app.core.marketo_budget) is spent. Either stop gives the unsent rows back, attempt refunded,
+# and the next run resumes.
 CALL_TIMEOUT_SECONDS = 30
+RUN_DEADLINE_SECONDS = 20 * 60
 # A row that waits on another worker's creation lease looks again this soon, or when the lease
 # runs out, whichever comes first (MKT-3).
 LEASE_RECHECK = timedelta(seconds=15)
@@ -1399,7 +1402,7 @@ class _Checked:
 
 class _Stop(Exception):
     """End the run: Marketo throttled it or the daily budget is spent (`error`), or the
-    20-second window is spent (None)."""
+    20-second window or the run's deadline is spent (None)."""
 
     def __init__(self, error: MarketoError | None = None):
         super().__init__()
@@ -1519,6 +1522,7 @@ class _Run:
     def __init__(self, client: MarketoClient, connection: Connection, sessions):
         self.client, self.connection, self.sessions = client, connection, sessions
         self.start = len(client.calls)
+        self.deadline = time.monotonic() + RUN_DEADLINE_SECONDS
         self.synced = 0
         self.open: dict[uuid.UUID, _Push] = {}
         self.moved: set[uuid.UUID] = set()  # persons whose email this run moved
@@ -1576,6 +1580,8 @@ class _Run:
             return pushes, None, error
 
     async def _call(self, operation: str, *args):
+        if time.monotonic() + CALL_TIMEOUT_SECONDS > self.deadline:
+            raise _Stop()
         error: MarketoError | None = None
         try:
             async with asyncio.timeout(CALL_TIMEOUT_SECONDS):

@@ -112,7 +112,6 @@ def test_every_client_the_app_builds_carries_the_configured_budgets(marketo_on, 
 
 async def test_the_clients_of_one_process_share_one_window(marketo_on, monkeypatch):
     """Each portal Check builds and closes its own client: they still count together."""
-    monkeypatch.setattr(marketo_budget, "PROCESS_WINDOW", marketo_budget.Window())
     monkeypatch.setattr(settings, "marketo_calls_per_20s", 10)
     clients = [get_marketo_client() for _ in range(11)]
     for client in clients[:10]:

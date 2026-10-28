@@ -93,6 +93,15 @@ def no_provider_keys(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def fresh_marketo_window(monkeypatch):
+    """Every client `get_marketo_client` builds shares the process's 20-second window, so no
+    test starts with calls another test made in it."""
+    from app.core import marketo_budget  # after the settings rebuild above
+
+    monkeypatch.setattr(marketo_budget, "PROCESS_WINDOW", marketo_budget.Window())
+
+
 async def _recreate_test_db() -> None:
     admin_test = os.environ["ADMIN_DATABASE_URL"].replace("+asyncpg", "")
     # Connect to the maintenance DB (as the superuser) to drop/recreate scanme_test.

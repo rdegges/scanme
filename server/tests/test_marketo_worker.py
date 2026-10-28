@@ -750,6 +750,29 @@ async def test_a_run_stops_when_its_20_second_window_is_spent(stub):
     assert leased == 0
 
 
+async def test_a_run_past_its_deadline_starts_no_call_and_gives_every_row_back(
+    stub, monkeypatch
+):
+    monkeypatch.setattr(marketo_sync, "RUN_DEADLINE_SECONDS", 0)
+    owner = await _owner()
+    leads = [
+        (await _queued(owner, stub.fingerprint, f"deadline{n}@example.com"))[1] for n in range(3)
+    ]
+    for lead_id in leads:
+        await _sql(
+            "UPDATE marketo_sync SET attempts = 2, next_attempt_at = "
+            "timestamptz '2026-01-02 03:04:05+00' WHERE lead_id = :id",
+            id=lead_id,
+        )
+    before = {lead_id: (await _row(lead_id)).next_attempt_at for lead_id in leads}
+    run = await _run(stub)
+    assert (run.claimed, run.synced, run.calls, stub.calls) == (3, 0, 0, [])
+    for lead_id in leads:
+        row = await _row(lead_id)
+        assert (row.state, row.claim_token, row.attempts) == ("queued", None, 2)
+        assert row.next_attempt_at == before[lead_id]
+
+
 async def test_a_finished_run_resets_the_attempts_and_clears_an_old_failure(stub):
     owner = await _owner()
     event_id, lead_id = await _queued(owner, stub.fingerprint, "x@skip-1006.example")
@@ -1215,9 +1238,10 @@ def test_the_cron_is_registered_every_minute_once_with_a_bounded_timeout():
     assert job.minute == set(range(60))
     assert job.max_tries == 1  # the durable budget is the row's attempts
     assert job.timeout_s == MARKETO_SYNC_TIMEOUT_SECONDS
-    # A run cut off by its timeout leaves claims that go stale only after it is dead.
+    # A run starts no call after its deadline, so a live run ends inside the timeout, and a
+    # run cut off by its timeout leaves claims that go stale only after it is dead.
     assert (
-        marketo_sync.CALL_TIMEOUT_SECONDS
+        marketo_sync.RUN_DEADLINE_SECONDS + marketo_sync.CALL_TIMEOUT_SECONDS
         < MARKETO_SYNC_TIMEOUT_SECONDS
         < marketo_sync.CLAIM_STALE_AFTER.total_seconds()
     )
