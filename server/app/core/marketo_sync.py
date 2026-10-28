@@ -326,13 +326,14 @@ def _apply(
     stamp: datetime,
     before: tuple[str, str | None] | None = None,
 ) -> None:
-    """Write a decision. `updated_at` (and a queued row's `next_attempt_at`) move only when
-    the state or the hold differs from `before`, the row's state as others last saw it."""
+    """Write a decision. `updated_at` (and a queued row's `next_attempt_at` and `queued_at`)
+    move only when the state or the hold differs from `before`, the row's state as others last
+    saw it."""
     if before is None:
         before = (row.state, row.hold_reason)
     if decision != before:
         if decision[0] == "queued":
-            row.next_attempt_at = stamp
+            row.next_attempt_at = row.queued_at = stamp
         row.updated_at = stamp
     row.state, row.hold_reason = decision
     row.reevaluate_at = None
@@ -881,6 +882,7 @@ _ADOPTION_RESET = {
     "last_attempt_at": None,
     "synced_at": None,
     "attempts": 0,
+    "retries": 0,
     "claim_token": None,
     "claim_at": None,
     "started_at": None,
@@ -1009,11 +1011,12 @@ async def retry_failed(
     lead_ids: Sequence[uuid.UUID] | None = None,
 ) -> int:
     """Admin Retry: the event's failed rows (all, or those of `lead_ids`) get their attempts
-    back and queue again; `event_id=None` retries the failed rows of every event, with one
-    activity row per event. A row that failed at `phase='upserted'` resumes at membership; the
-    upsert is never repeated. The failed claim no longer counts against the row (`claim_at`
-    is cleared), so a hold that comes and goes does not undo the Retry. The sweep re-checks
-    each row. Returns the number of rows; zero records nothing."""
+    back, start the errors in a row again, and queue again; `event_id=None` retries the failed
+    rows of every event, with one activity row per event. A row that failed at
+    `phase='upserted'` resumes at membership; the upsert is never repeated. The failed claim
+    no longer counts against the row (`claim_at` is cleared), so a hold that comes and goes
+    does not undo the Retry. The sweep re-checks each row. Returns the number of rows; zero
+    records nothing."""
     if (
         event_id is not None
         and (await db.execute(select(Event.id).where(Event.id == event_id))).first() is None
@@ -1038,9 +1041,11 @@ async def retry_failed(
         .values(
             state="queued",
             attempts=0,
+            retries=0,
             claim_at=None,
             last_error=None,
             next_attempt_at=func.now(),
+            queued_at=func.now(),
             updated_at=func.now(),
             reevaluate_at=func.clock_timestamp(),
         )
@@ -1075,6 +1080,7 @@ class Claim:
     event_id: uuid.UUID
     token: uuid.UUID
     attempts: int
+    retries: int  # Marketo-side transient errors in a row before this claim
     generation: int  # the event's marketo_config_generation when claimed
     lead_updated_at: datetime
     payload_digest: str
@@ -1126,7 +1132,11 @@ async def claim_rows(
             update(s)
             .where(s.lead_id == any_(_uuid_array(spent)))
             .values(
-                state="failed", claim_token=None, last_error=STALE_CLAIM_ERROR, updated_at=now()
+                state="failed",
+                claim_token=None,
+                retries=0,
+                last_error=STALE_CLAIM_ERROR,
+                updated_at=now(),
             )
         )
     # The candidates are locked as they are picked, skipping rows that another claimer holds,
@@ -1205,6 +1215,7 @@ async def claim_rows(
             s.event_id,
             s.claim_token,
             s.attempts,
+            s.retries,
             Event.marketo_config_generation,
             s.snapshot_lead_updated_at,
             s.snapshot_payload_digest,
@@ -1217,9 +1228,10 @@ async def claim_rows(
                 event_id=r[1],
                 token=r[2],
                 attempts=r[3],
-                generation=r[4],
-                lead_updated_at=r[5],
-                payload_digest=r[6],
+                retries=r[4],
+                generation=r[5],
+                lead_updated_at=r[6],
+                payload_digest=r[7],
             )
             for r in claimed.all()
         ),
@@ -1382,6 +1394,7 @@ async def run_dry(db: AsyncSession, claim: Claim, connection: Connection) -> Dry
             target_generation=claim.generation,
             claim_token=None,
             attempts=0,
+            retries=0,
             upsert_outcome=_unless_failed(s.upsert_outcome, s.upsert_outcome),
             upsert_code=_unless_failed(s.upsert_outcome, s.upsert_code),
             membership_outcome=_unless_failed(s.membership_outcome, s.membership_outcome),
@@ -1434,6 +1447,15 @@ def backoff(error: MarketoError, attempts: int) -> timedelta:
         error.code, (min(30 * 2 ** max(attempts - 1, 0), 900), 15)
     )
     return timedelta(seconds=base + random.uniform(0, spread))
+
+
+def transient_backoff(retries: int) -> timedelta:
+    """How long a row waits after a Marketo-side transient error that follows `retries` others
+    in a row: a random time from zero (full jitter) up to 30 s doubled for each of them, and
+    never more than MARKETO_MAX_BACKOFF_SECONDS. The wait is a `next_attempt_at`, so a 10 s
+    tick does not shorten it."""
+    ceiling = min(settings.marketo_max_backoff_seconds, 30 * 2 ** min(retries, 20))
+    return timedelta(seconds=random.uniform(0, ceiling))
 
 
 @dataclass(frozen=True)
@@ -1503,8 +1525,10 @@ async def _folded(db: AsyncSession, values) -> dict[str, str]:
 
 
 async def _finish(db: AsyncSession, claim: Claim, **values) -> bool:
-    """A fenced write that ends the claim; nothing is written when it was taken over."""
+    """A fenced write that ends the claim; nothing is written when it was taken over. Any end
+    but a transient error's (`_requeued_transient`) starts the errors in a row again."""
     values.setdefault("claim_token", None)
+    values.setdefault("retries", 0)
     values.setdefault("updated_at", func.now())
     done = await db.execute(
         update(MarketoSync).where(_fenced(claim)).values(**values).returning(MarketoSync.lead_id)
@@ -1518,6 +1542,24 @@ def _requeued(delay: timedelta, error: str | None) -> dict[str, Any]:
     return {
         "state": case((s.attempts >= settings.marketo_max_tries, "failed"), else_="queued"),
         "next_attempt_at": func.now() + delay,
+        "last_error": error,
+        "last_attempt_at": func.now(),
+    }
+
+
+def _requeued_transient(retries: int, error: str) -> dict[str, Any]:
+    """Queued again after a Marketo-side transient error (MKT-4 amendment) that follows
+    `retries` others in a row, however many. Marketo saw the request, so this is not
+    `release_claim`: `claim_at` and `last_attempt_at` date the try. The fault is Marketo's, not
+    the row's, so the attempt is refunded and the row never fails for it; `retries` counts the
+    errors in a row and sets the backoff. The health check's age rule shows an outage that
+    lasts."""
+    s = MarketoSync
+    return {
+        "state": "queued",
+        "attempts": func.greatest(s.attempts - 1, 0),
+        "retries": s.retries + 1,
+        "next_attempt_at": func.now() + transient_backoff(retries),
         "last_error": error,
         "last_attempt_at": func.now(),
     }
@@ -2064,7 +2106,8 @@ class _Run:
 
     async def _failed(self, pushes, error: MarketoError, *, stage: str) -> None:
         """A failed call. A throttle ends the run (every open row goes back with the backoff);
-        a transient failure spends the attempt and backs off; anything else fails the rows,
+        a Marketo-side transient error (5xx, timeout, connection, token) queues the rows again
+        with the attempt refunded and a growing backoff, forever; anything else fails the rows,
         with the code and its fixed message only."""
         if error.kind in _THROTTLES:
             raise _Stop(error)
@@ -2083,7 +2126,9 @@ class _Run:
                 else:
                     outcome = failed_upsert
                 if error.retryable:
-                    values = _requeued(backoff(error, push.claim.attempts), str(error))
+                    # This run's upsert checkpoint started the errors in a row again.
+                    retries = 0 if push.sent else push.claim.retries
+                    values = _requeued_transient(retries, str(error))
                 else:
                     values = {
                         "state": "failed",
@@ -2550,6 +2595,7 @@ async def _checkpoint_upsert(sync: _Run, db: AsyncSession, push: _Push, result) 
         "sent_lead_updated_at": s.snapshot_lead_updated_at,
         "sent_payload_digest": s.snapshot_payload_digest,
         "sent_mode": "live",
+        "retries": 0,
         "last_error": None,
         "last_attempt_at": func.now(),
     }
@@ -2999,9 +3045,10 @@ class EventHealth:
 @dataclass(frozen=True)
 class Health:
     """The Marketo sync's health, from Postgres only. A row's wait starts when its lead last
-    changed or when the row was made, whichever is later; never at `next_attempt_at`, which a
-    retry moves forward. A lead the sweep has not looked at since it changed (no row, or a row
-    older than the change) waits from the lead's `updated_at`, so a dead sweep shows too."""
+    changed, when the row was made, or when it last started to wait in `queued` (`queued_at`),
+    whichever is latest; never at `next_attempt_at`, which a retry moves forward. A lead the
+    sweep has not looked at since it changed (no row, or a row older than the change) waits
+    from the lead's `updated_at`, so a dead sweep shows too."""
 
     at: datetime
     max_age: timedelta
@@ -3062,7 +3109,7 @@ async def health(db: AsyncSession, *, at: datetime | None = None) -> Health:
     ).all():
         held.setdefault(event_id, {})[hold] = count
     unsynced = or_(s.state.in_(_UNSYNCED), and_(s.state == "held", s.hold_reason.in_(PAUSED_HOLDS)))
-    since = func.greatest(Lead.updated_at, s.created_at)
+    since = func.greatest(Lead.updated_at, s.created_at, s.queued_at)  # NULLs are ignored
     waiting = {
         row.event_id: row
         for row in (

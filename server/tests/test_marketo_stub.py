@@ -142,6 +142,7 @@ def test_results_are_frozen(value):
     [
         ("601", "token", True),
         ("602", "token", True),
+        ("token_status", "token", True),
         ("606", "rate_limit", True),
         ("607", "quota", True),
         ("615", "concurrency", True),

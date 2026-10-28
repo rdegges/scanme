@@ -1,6 +1,6 @@
 """The sync worker's error paths and scale bounds (spec MKT-1, MKT-3, MKT-4), against
 StubMarketoClient. These cover the failure branches the main worker suite does not reach:
-the retry budget running out, a transient membership failure, a person deleted in Marketo
+the retry budget, a transient membership failure, a person deleted in Marketo
 between the lookup and the update, malformed answers, an oversized record, a non-retryable
 lookup error, and the backoff windows.
 """
@@ -64,25 +64,28 @@ async def _leased() -> int:
 # --- the retry budget ------------------------------------------------------------------------ #
 
 
-async def test_transient_errors_until_the_tries_run_out_fail_the_row_and_end_the_claims(
+async def test_transient_errors_past_the_tries_never_fail_the_row_and_end_each_claim(
     stub, monkeypatch
 ):
+    """MKT-4 amendment: a Marketo-side transient error refunds the attempt, so the attempts
+    bound never ends it; each run still ends its claim."""
     monkeypatch.setattr(settings, "marketo_max_tries", 2)
     owner = await _owner()
     _, lead_id = await _queued(owner, stub.fingerprint)
-    for attempt in (1, 2):
+    for retry in (1, 2, 3, 4):
         stub.fail_next("upsert_by_email", MarketoError("http_5xx"))
         await _run(stub)
         row = await _row(lead_id)
-        assert (row.state, row.attempts, row.claim_token) == (
-            "queued" if attempt == 1 else "failed", attempt, None,
+        assert (row.state, row.attempts, row.retries, row.claim_token, row.phase) == (
+            "queued", 0, retry, None, None,
         )
         assert row.last_error == "Marketo http_5xx: Marketo server error"
         await _due(lead_id)
-    assert (row.state, row.phase) == ("failed", None)
-    # No email stays behind that Marketo never took, and the failed row is not claimed again.
+    # No email stays behind that Marketo never took.
     assert await _count(MarketoPerson) == 0
-    assert (await _run(stub)).claimed == 0
+    await _run(stub)
+    _assert_synced(await _row(lead_id))
+    assert (await _row(lead_id)).retries == 0
 
 
 async def test_a_transient_membership_error_keeps_the_upsert_and_resumes_membership_only(stub):
@@ -91,16 +94,28 @@ async def test_a_transient_membership_error_keeps_the_upsert_and_resumes_members
     stub.fail_next("set_program_status", MarketoError("connection"))
     await _run(stub)
     row = await _row(lead_id)
-    assert (row.state, row.phase, row.upsert_outcome, row.attempts) == (
-        "queued", "upserted", "created", 1,
+    # The upsert checkpoint started the errors in a row again; the membership error is one.
+    assert (row.state, row.phase, row.upsert_outcome, row.attempts, row.retries) == (
+        "queued", "upserted", "created", 0, 1,
     )
     assert row.membership_outcome is None
     assert row.last_error == "Marketo connection: could not reach Marketo"
+    for retry in (2, 3):
+        await _due(lead_id)
+        stub.calls.clear()
+        stub.fail_next("set_program_status", MarketoError("http_5xx"))
+        await _run(stub)
+        assert stub.calls == ["lookup", "set_program_status"]  # the upsert is never repeated
+        row = await _row(lead_id)
+        assert (row.state, row.phase, row.attempts, row.retries) == (
+            "queued", "upserted", 0, retry,
+        )
     await _due(lead_id)
     stub.calls.clear()
     await _run(stub)
-    assert stub.calls == ["lookup", "set_program_status"]  # the upsert is never repeated
+    assert stub.calls == ["lookup", "set_program_status"]
     _assert_synced(await _row(lead_id))
+    assert (await _row(lead_id)).retries == 0
     assert len(stub.people) == 1
 
 
@@ -614,7 +629,7 @@ async def test_a_comma_email_failure_survives_a_hold_and_a_correction_sends_it(s
     assert [p["email"] for p in stub.people.values()] == ["first.last@example.com"]
 
 
-async def test_a_transient_lookup_failure_that_spends_every_try_survives_a_hold(
+async def test_a_transient_lookup_failure_on_the_last_try_never_fails_the_row(
     stub, monkeypatch
 ):
     monkeypatch.setattr(settings, "marketo_max_tries", 1)
@@ -622,15 +637,15 @@ async def test_a_transient_lookup_failure_that_spends_every_try_survives_a_hold(
     event_id, lead_id = await _queued(owner, stub.fingerprint)
     stub.fail_next("lookup", MarketoError("http_5xx"))
     await _run(stub)
-    assert await _state(lead_id) == ("failed", None)
+    assert await _state(lead_id) == ("queued", None)
+    assert ((await _row(lead_id)).attempts, (await _row(lead_id)).retries) == (0, 1)
     await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
     await sweep_marketo_eligibility({})
     await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
     await sweep_marketo_eligibility({})
-    assert await _state(lead_id) == ("failed", None)
-    stub.calls.clear()
+    assert await _state(lead_id) == ("queued", None)
     await _run(stub)
-    assert stub.calls == []
+    _assert_synced(await _row(lead_id))
 
 
 async def test_an_unconfirmed_binding_hold_lifts_on_a_gate_hold_and_resumes_by_id(stub):
@@ -805,8 +820,10 @@ async def test_a_fault_on_a_membership_resume_spends_the_attempt_and_resumes_wit
     with pytest.raises(RuntimeError):
         await _run(stub)
     row = await _row(lead_id)
-    assert (row.state, row.phase, row.attempts, row.claim_token) == (
-        "queued", "upserted", 2, None,
+    # The connection error refunded its attempt; the fault spends one and ends the errors in a
+    # row.
+    assert (row.state, row.phase, row.attempts, row.retries, row.claim_token) == (
+        "queued", "upserted", 1, 0, None,
     )
     assert row.last_error == "unexpected_error"
     assert await _leased() == 0

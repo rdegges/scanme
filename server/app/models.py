@@ -510,7 +510,9 @@ class MarketoSync(Base):
     """One primary lead's push to Marketo (spec MKT-4). Eligibility (state/hold_reason), the
     payload version (digests), the target generation, the mode, and the phase are separate
     facts. `snapshot_lead_updated_at` is the lead version the row was last evaluated or
-    claimed from. `updated_at` moves only when the state or hold changes."""
+    claimed from. `updated_at` moves only when the state or hold changes. `retries` counts the
+    Marketo-side transient errors in a row; `queued_at` is when the row last started to wait
+    in `queued` again (NULL: it waits since `created_at`)."""
 
     __tablename__ = "marketo_sync"
 
@@ -527,10 +529,12 @@ class MarketoSync(Base):
     state: Mapped[str] = mapped_column(String(12), nullable=False)
     hold_reason: Mapped[str | None] = mapped_column(String(32))
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    retries: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     claim_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reevaluate_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     phase: Mapped[str | None] = mapped_column(String(12))  # None | upserted | complete
     snapshot_lead_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

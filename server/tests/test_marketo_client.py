@@ -483,7 +483,12 @@ async def test_concurrent_calls_share_one_token_request(client, ledger):
 @pytest.mark.parametrize(
     ("response", "code"),
     [
+        # A refusal of the credentials; any other status of the token endpoint is retried.
         (httpx.Response(401, json={"error": "unauthorized"}), "http_status"),
+        (httpx.Response(403), "http_status"),
+        (httpx.Response(404, text="nope"), "token_status"),
+        (httpx.Response(429), "token_status"),
+        (httpx.Response(302, headers={"location": "https://elsewhere.example/"}), "token_status"),
         (httpx.Response(503, text="busy"), "http_5xx"),
         (httpx.Response(200, json={}), "malformed"),
         (httpx.Response(200, json={"access_token": "t", "expires_in": "3599"}), "malformed"),
@@ -496,6 +501,7 @@ async def test_token_failures(client, ledger, response, code):
     with pytest.raises(MarketoError) as raised:
         await client.lookup(["a@one.example"])
     assert raised.value.code == code
+    assert raised.value.retryable is (code in ("token_status", "http_5xx"))
     assert client.calls == ["token"]
 
 
