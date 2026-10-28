@@ -29,8 +29,8 @@ async def _synced(lead_id, membership, status):
     await _sql(
         "UPDATE marketo_sync SET state = 'synced', phase = 'complete', upsert_outcome = "
         "'updated', membership_outcome = :m, sent_program_id = 1001, sent_member_status = :s, "
-        "last_attempt_at = now() WHERE lead_id = :id",
-        id=lead_id, m=membership, s=status,
+        "kept_member_status = :k, last_attempt_at = now() WHERE lead_id = :id",
+        id=lead_id, m=membership, s=status, k=status if membership == "kept" else None,
     )
 
 

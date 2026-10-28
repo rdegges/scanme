@@ -154,7 +154,7 @@ def _row(**values):
     base = dict(
         state="synced", attempts=0, phase=None, upsert_outcome=None, upsert_code=None,
         membership_outcome=None, membership_code=None, sent_mode="live",
-        sent_member_status=None,
+        kept_member_status=None,
     )
     return SimpleNamespace(**{**base, **values})
 
@@ -167,7 +167,7 @@ def test_every_outcome_reads_in_plain_words_and_shows_a_code_only_on_failure():
         row = _row(
             phase=phase, upsert_outcome=upsert, upsert_code=1006 if upsert else None,
             membership_outcome=member, membership_code=1013 if member else None,
-            sent_mode=mode, sent_member_status="Visited Booth - Hot Lead" if member else None,
+            sent_mode=mode, kept_member_status="Visited Booth - Hot Lead" if member else None,
         )
         text = _outcome(row)
         case = (phase, upsert, member, mode)
@@ -201,12 +201,17 @@ def test_every_outcome_reads_in_plain_words_and_shows_a_code_only_on_failure():
           "membership_outcome": "applied"},
          "Dry run, nothing sent. Before that: Added to Marketo and to the program"),
         ({"phase": "complete", "upsert_outcome": "updated", "membership_outcome": "kept",
-          "sent_member_status": "Visited Booth - Hot Lead"},
+          "kept_member_status": "Visited Booth - Hot Lead"},
          "Kept at Visited Booth - Hot Lead in Marketo"),
         ({"phase": "complete", "membership_outcome": "kept"},
          "Kept at its program status in Marketo"),
+        # A failed update after a kept status is said first: never the kept sentence alone.
+        ({"phase": "complete", "upsert_outcome": "failed", "upsert_code": 1003,
+          "membership_outcome": "kept", "kept_member_status": "Visited Booth - Hot Lead"},
+         "Marketo did not accept the person (Marketo 1003), kept at Visited Booth - Hot Lead "
+         "in Marketo"),
         ({"phase": "complete", "sent_mode": "dry_run", "membership_outcome": "kept",
-          "sent_member_status": "Visited Booth - Hot Lead"},
+          "kept_member_status": "Visited Booth - Hot Lead"},
          "Dry run, nothing sent. Before that: Kept at Visited Booth - Hot Lead in Marketo"),
     ],
 )

@@ -551,10 +551,11 @@ class MarketoSync(Base):
     membership_outcome: Mapped[str | None] = mapped_column(String(20))
     membership_code: Mapped[int | None] = mapped_column(Integer)
     # The program and member status of the last membership call on this connection (written
-    # only by a live send); NULL: unknown, so the next run makes the call. A status with no
-    # program: an upsert by email since then may have reached another Marketo person.
+    # only by a live send); NULL: no call on record, so the next run makes one.
     sent_program_id: Mapped[int | None] = mapped_column(Integer)
     sent_member_status: Mapped[str | None] = mapped_column(String(80))
+    # The hot status Marketo applied in `sent_program_id`: the row never goes below it.
+    kept_member_status: Mapped[str | None] = mapped_column(String(80))
     target_generation: Mapped[int | None] = mapped_column(Integer)
     sent_mode: Mapped[str | None] = mapped_column(String(8))
     last_error: Mapped[str | None] = mapped_column(String(200))

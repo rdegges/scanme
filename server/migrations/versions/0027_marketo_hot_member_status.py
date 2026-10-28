@@ -4,12 +4,14 @@ amendment).
 `event.marketo_hot_member_status` (NULL: hot leads get the event's member status, as before).
 `marketo_sync.sent_program_id` and `sent_member_status`: the program and status of the row's
 last live membership call, so a run sends a membership call only when the lead's status is not
-the one sent. A new membership outcome, `kept`: the lead is no longer hot, and Marketo keeps the
-hot status it already has (no downgrade).
+the one sent. `marketo_sync.kept_member_status`: the hot status that Marketo applied in that
+program, which the row never goes below. A new membership outcome, `kept`: the lead is no
+longer hot, and Marketo keeps the hot status it has (no downgrade).
 
 The backfill trusts only rows whose membership finished, live, at the event's current config
 generation: then the event's program and status are what was sent. Every other row stays NULL,
-and its next run makes the membership call.
+and its next run makes the membership call. No row has a hot status yet, so
+`kept_member_status` stays NULL.
 
 The downgrade turns `kept` into `applied`: the code before this revision knows no other outcome
 for a synced row whose status Marketo has.
@@ -40,7 +42,7 @@ def upgrade() -> None:
     op.execute("ALTER TABLE event ADD COLUMN marketo_hot_member_status VARCHAR(80)")
     op.execute(
         "ALTER TABLE marketo_sync ADD COLUMN sent_program_id INTEGER, "
-        "ADD COLUMN sent_member_status VARCHAR(80)"
+        "ADD COLUMN sent_member_status VARCHAR(80), ADD COLUMN kept_member_status VARCHAR(80)"
     )
     _outcomes(_OUTCOMES + ",'kept'")
     op.execute(
@@ -57,6 +59,7 @@ def downgrade() -> None:
     )
     _outcomes(_OUTCOMES)
     op.execute(
-        "ALTER TABLE marketo_sync DROP COLUMN sent_member_status, DROP COLUMN sent_program_id"
+        "ALTER TABLE marketo_sync DROP COLUMN kept_member_status, "
+        "DROP COLUMN sent_member_status, DROP COLUMN sent_program_id"
     )
     op.execute("ALTER TABLE event DROP COLUMN marketo_hot_member_status")

@@ -4,7 +4,8 @@ again.
 The scratch database (the suite database name + `_m0027`) is migrated by a real Alembic process
 and dropped afterwards. The upgrade adds the hot status, the status sent, and the `kept`
 outcome, and backfills the status sent only for rows whose membership finished live at the
-event's current config generation; the downgrade turns `kept` into `applied`.
+event's current config generation, with no status kept; the downgrade turns `kept` into
+`applied`.
 """
 
 import asyncio
@@ -66,7 +67,8 @@ async def _columns(conn) -> set[tuple[str, str]]:
     rows = await conn.fetch(
         "SELECT table_name, column_name FROM information_schema.columns "
         "WHERE table_schema = 'public' AND column_name IN "
-        "('marketo_hot_member_status', 'sent_program_id', 'sent_member_status')"
+        "('marketo_hot_member_status', 'sent_program_id', 'sent_member_status', "
+        "'kept_member_status')"
     )
     return {(r["table_name"], r["column_name"]) for r in rows}
 
@@ -135,6 +137,7 @@ def test_0027_backfills_only_current_live_rows_and_downgrades_cleanly(scratch_db
             ("event", "marketo_hot_member_status"),
             ("marketo_sync", "sent_program_id"),
             ("marketo_sync", "sent_member_status"),
+            ("marketo_sync", "kept_member_status"),
         }
         assert await conn.fetchval("SELECT marketo_hot_member_status FROM event") is None
         sent = {
@@ -147,6 +150,9 @@ def test_0027_backfills_only_current_live_rows_and_downgrades_cleanly(scratch_db
             lead_id: (PROGRAM, STATUS) if name == "current" else (None, None)
             for name, lead_id in leads.items()
         }
+        assert await conn.fetchval(
+            "SELECT count(*) FROM marketo_sync WHERE kept_member_status IS NOT NULL"
+        ) == 0
         await _outcome(conn, leads["current"], "kept")
         with pytest.raises(asyncpg.CheckViolationError):
             await _outcome(conn, leads["dry_run"], "lowered")
@@ -166,4 +172,4 @@ def test_0027_backfills_only_current_live_rows_and_downgrades_cleanly(scratch_db
     _sql(downgraded)
     up = _alembic("upgrade", "head")
     assert up.returncode == 0, up.stderr
-    assert len(_sql(_columns)) == 3
+    assert len(_sql(_columns)) == 4

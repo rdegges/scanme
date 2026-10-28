@@ -17,7 +17,8 @@ async def _kept(event_id, owner, email, status):
     await _sql(
         "UPDATE marketo_sync SET state = 'synced', phase = 'complete', upsert_outcome = "
         "'updated', membership_outcome = 'kept', sent_program_id = 1001, "
-        "sent_member_status = :s, last_attempt_at = now() WHERE lead_id = :id",
+        "sent_member_status = :s, kept_member_status = :s, last_attempt_at = now() "
+        "WHERE lead_id = :id",
         id=lead_id, s=status,
     )
     return lead_id

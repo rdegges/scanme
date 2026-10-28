@@ -1,10 +1,11 @@
 """Each lead syncs at its own member status, and hot leads get the event's hot status (spec
 MKT-4 amendment, BDFL M11).
 
-A run compares the status a lead should have with the one its last membership call sent, in
-the same program: a different one needs a membership call, the same one needs none, whatever
-the config generation says. A lead that is no longer hot keeps the hot status Marketo has
-(`kept`, no call): a status is never lowered. Membership calls are grouped by status. With no
+A membership-only run compares the status a lead should have with the one its last membership
+call sent, in the same program: a different one needs a call, the same one needs none, whatever
+the config generation says. A lead that is no longer hot keeps the hot status Marketo applied
+(`kept_member_status`): a status is never lowered. A run that upserts always sends membership,
+a kept row's with the status it keeps. Membership calls are grouped by status. With no
 hot status, everything is as before. The statuses are compared by name, never by step: the
 real Events channel has "Visited Booth" and "Visited Booth - Hot Lead" at the same step.
 Every run goes through the stub; nothing reaches Marketo.
@@ -193,7 +194,8 @@ class _Row:
         defaults = {
             "phase": "complete", "sent_mode": "live", "sent_payload_digest": "d",
             "person_id": object(), "target_generation": 1, "sent_program_id": PROGRAM,
-            "sent_member_status": STATUS, "membership_outcome": "applied",
+            "sent_member_status": STATUS, "kept_member_status": None,
+            "membership_outcome": "applied",
         }
         self.__dict__.update(defaults | kw)
 
@@ -204,32 +206,41 @@ class _Row:
         ({}, False, {}, None),
         ({}, True, {}, "membership"),
         ({"person_id": None}, True, {}, "full"),
-        ({"sent_member_status": HOT}, True, {}, None),
-        ({"sent_member_status": HOT}, False, {}, "record"),
-        ({"sent_member_status": HOT, "membership_outcome": "kept"}, False, {}, None),
-        ({"sent_member_status": HOT, "membership_outcome": "kept"}, False,
-         {"generation": 2}, "record"),
+        ({"sent_member_status": HOT, "kept_member_status": HOT}, True, {}, None),
+        ({"sent_member_status": HOT, "kept_member_status": HOT}, False, {}, "record"),
+        ({"sent_member_status": HOT, "kept_member_status": HOT, "membership_outcome": "kept"},
+         False, {}, None),
+        ({"sent_member_status": HOT, "kept_member_status": HOT, "membership_outcome": "kept"},
+         False, {"generation": 2}, "record"),
         ({}, False, {"generation": 2}, "record"),
         ({}, True, {"generation": 2}, "membership"),
-        ({"sent_member_status": HOT}, False, {"program": PROGRAM + 1, "generation": 2},
-         "membership"),
+        ({"sent_member_status": HOT, "kept_member_status": HOT}, False,
+         {"program": PROGRAM + 1, "generation": 2}, "membership"),
         ({}, True, {"hot": None}, None),
         ({"sent_member_status": None}, True, {}, None),
         ({"sent_member_status": None}, False, {"generation": 2}, "membership"),
-        ({"phase": "upserted", "sent_member_status": HOT}, False, {}, "record"),
+        ({"phase": "upserted", "sent_member_status": HOT, "kept_member_status": HOT}, False,
+         {}, "membership"),
         ({"phase": "upserted"}, True, {}, "membership"),
         ({"sent_payload_digest": "before"}, True, {}, "full"),
         ({"sent_mode": "dry_run"}, True, {}, "full"),
         ({}, True, {"dry": True}, None),
         ({"sent_member_status": HOT, "sent_program_id": None}, False, {}, None),
+        ({"sent_member_status": HOT}, False, {}, "membership"),
+        ({"sent_member_status": HOT, "kept_member_status": HOT}, False, {"hot": "Booked Demo"},
+         "record"),
+        ({"sent_member_status": HOT, "kept_member_status": HOT}, False, {"hot": None},
+         "record"),
     ],
     ids=[
         "same_status", "hot_after_sync", "hot_after_sync_unbound", "hot_stays_hot",
         "unhot_is_kept", "kept_stays_kept", "kept_at_a_new_generation", "new_generation_same",
         "new_generation_hot", "new_program_is_not_kept", "no_hot_status_is_as_before",
         "nothing_on_record_is_as_before", "nothing_on_record_new_generation",
-        "upserted_resume_kept", "upserted_resume_hot", "payload_changed", "dry_run_to_live",
-        "dry_mode_sends_nothing", "person_changed_is_as_before",
+        "upserted_resume_kept_sends", "upserted_resume_hot", "payload_changed", "dry_run_to_live",
+        "dry_mode_sends_nothing", "no_call_on_record_is_as_before",
+        "hot_answered_1037_is_not_kept", "kept_through_a_renamed_hot_status",
+        "kept_through_a_cleared_hot_status",
     ],
 )
 def test_lead_run_kind_table(row, hot_lead, event, expected):
@@ -240,7 +251,7 @@ def test_lead_run_kind_table(row, hot_lead, event, expected):
 def test_member_status_compares_names_not_steps():
     """Two statuses at one step are two statuses: a hot lead moves to the hot one, and a lead
     no longer hot keeps it; neither is "already at or past" the other here."""
-    kept = _Row(sent_member_status=HOT)
+    kept = _Row(sent_member_status=HOT, kept_member_status=HOT)
     assert marketo_sync.member_status(_Row(), _Lead(True), _Ev()) == HOT
     assert marketo_sync.member_status(kept, _Lead(False), _Ev()) is None
     assert marketo_sync.member_status(kept, _Lead(True), _Ev()) == HOT
@@ -248,9 +259,18 @@ def test_member_status_compares_names_not_steps():
     assert marketo_sync.member_status(kept, _Lead(False), _Ev(hot=STATUS)) == STATUS
     # Another program: what the old one has is not kept in the new one.
     assert marketo_sync.member_status(kept, _Lead(False), _Ev(program=PROGRAM + 1)) == STATUS
-    # The person may have changed since the hot call: the hot status goes again.
-    rebound = _Row(sent_member_status=HOT, sent_program_id=None)
-    assert marketo_sync.member_status(rebound, _Lead(False), _Ev()) == HOT
+    # A hot status Marketo answered with 1037 is not kept: it never applied it.
+    assert marketo_sync.member_status(_Row(sent_member_status=HOT), _Lead(False), _Ev()) == (
+        STATUS
+    )
+    # The status kept outlives a renamed or cleared hot status; a still-hot lead moves on.
+    for hot in ("Booked Demo", None):
+        assert marketo_sync.member_status(kept, _Lead(False), _Ev(hot=hot)) is None
+    assert marketo_sync.member_status(kept, _Lead(True), _Ev(hot="Booked Demo")) == (
+        "Booked Demo"
+    )
+    # A kept row's call carries the status it keeps.
+    assert marketo_sync.call_status(kept, _Lead(False), _Ev()) == HOT
 
 
 # --- through the worker ---------------------------------------------------------------------- #
@@ -297,7 +317,10 @@ async def test_hot_after_sync_upgrades_the_membership(stub, notes):
     )
 
 
-async def test_unhot_after_sync_makes_no_membership_call_and_is_kept(stub, notes):
+async def test_unhot_after_sync_keeps_the_hot_status(stub, notes):
+    """Without the notes field only the status could change, and it is kept: no call. With
+    it, the upsert drops "Hot lead: yes", and the full run sends membership as every full
+    run does, with the status kept: Marketo answers 1037, and nothing is lowered."""
     owner = await _owner()
     event_id = await _hot_event(owner, stub.fingerprint)
     lead_id = await _synced_lead(stub, event_id, owner, hot_flag=True)
@@ -305,14 +328,14 @@ async def test_unhot_after_sync_makes_no_membership_call_and_is_kept(stub, notes
     stub.sent.clear()
     await _edit(lead_id, hot_flag=False)
     await _tick(stub)
-    # With the notes field the upsert drops "Hot lead: yes"; the status stays.
-    assert stub.calls == (["lookup", "update_by_id"] if notes else [])
-    assert stub.sent == []
+    assert stub.calls == (["lookup", "update_by_id", "set_program_status"] if notes else [])
+    assert stub.sent == ([(HOT, [1])] if notes else [])
     assert await _marketo_status(stub, lead_id) == HOT
     row = await _row(lead_id)
     assert (row.state, row.phase, row.membership_outcome, row.sent_member_status) == (
         "synced", "complete", "kept", HOT,
     )
+    assert row.kept_member_status == HOT
     assert _outcome(row) == f"Kept at {HOT} in Marketo"
     # Nothing more to do: the backstop finds the row as it is, and no run sends anything.
     stub.calls.clear()
@@ -322,6 +345,7 @@ async def test_unhot_after_sync_makes_no_membership_call_and_is_kept(stub, notes
     assert (await _row(lead_id)).state == "synced"
     # Hot again: the status sent is the lead's, so no membership-only run. A full run (the
     # notes changed) still sends its membership, as it always has: Marketo answers 1037.
+    stub.sent.clear()
     await _edit(lead_id, hot_flag=True)
     await _tick(stub)
     assert stub.calls == (["lookup", "update_by_id", "set_program_status"] if notes else [])
@@ -337,8 +361,10 @@ async def test_an_ordinary_edit_of_a_kept_lead_keeps_the_hot_status(stub):
     stub.calls.clear()
     await _edit(lead_id, company="Renamed Co")
     await _tick(stub)
-    assert stub.calls == ["lookup", "update_by_id"]  # the payload; never the status
-    assert stub.sent == [(HOT, [1])]  # only the first sync's
+    # The full run sends membership with the status kept, never the event's status.
+    assert stub.calls == ["lookup", "update_by_id", "set_program_status"]
+    assert stub.sent == [(HOT, [1]), (HOT, [1])]
+    assert await _marketo_status(stub, lead_id) == HOT
     assert (await _row(lead_id)).membership_outcome == "kept"
 
 
@@ -449,8 +475,9 @@ async def test_a_same_step_move_marketo_skips_is_recorded_and_not_sent_again(stu
 
 async def test_a_person_found_by_email_again_gets_the_kept_status_sent(stub, monkeypatch):
     """Marketo no longer knows the bound id (1004): the row upserts by email again, and the
-    person that answers may not be the one the hot status went to. The status it kept is
-    sent again, never the lower one: a new person joins at it, the same one answers 1037."""
+    person that answers may not be the one the hot status went to. The full run sends the
+    status it keeps, never the lower one: a new person joins at it, the same one answers
+    1037."""
     monkeypatch.setattr(settings, "marketo_field_conference_notes", NOTES_FIELD)
     owner = await _owner()
     event_id = await _hot_event(owner, stub.fingerprint)
@@ -472,22 +499,22 @@ async def test_a_person_found_by_email_again_gets_the_kept_status_sent(stub, mon
     assert stub.calls[-2:] == ["upsert_by_email", "set_program_status"]
     assert stub.sent == [(HOT, [1])]
     row = await _row(lead_id)
-    assert (row.state, row.sent_program_id, row.sent_member_status) == (
-        "synced", PROGRAM, HOT,
+    assert (row.state, row.sent_program_id, row.sent_member_status, row.kept_member_status) == (
+        "synced", PROGRAM, HOT, HOT,
     )
-    assert row.membership_outcome == "already_at_or_past"
+    assert row.membership_outcome == "kept"
 
 
-async def test_a_resume_after_an_upsert_by_email_still_sends_the_kept_status(stub):
-    """The membership after that upsert failed: Retry resumes it, at the hot status."""
+async def test_a_resume_after_a_failed_membership_sends_the_kept_status(stub):
+    """A kept lead's full run upserted, and its membership failed: Retry resumes it with a
+    call (never a no-call record), at the status kept."""
     owner = await _owner()
     event_id = await _hot_event(owner, stub.fingerprint)
     lead_id = await _synced_lead(stub, event_id, owner, hot_flag=True)
     await _edit(lead_id, hot_flag=False)
     await _tick(stub)
-    # As an upsert by email leaves it, with the membership failed after it.
     await _sql(
-        "UPDATE marketo_sync SET sent_program_id = NULL, phase = 'upserted', state = 'failed', "
+        "UPDATE marketo_sync SET phase = 'upserted', state = 'failed', "
         "membership_outcome = 'failed', membership_code = 1004 WHERE lead_id = :id",
         id=lead_id,
     )
@@ -497,6 +524,7 @@ async def test_a_resume_after_an_upsert_by_email_still_sends_the_kept_status(stu
     assert stub.sent == [(HOT, [1])]
     row = await _row(lead_id)
     assert (row.state, row.phase, row.sent_program_id) == ("synced", "complete", PROGRAM)
+    assert row.membership_outcome == "kept"
 
 
 async def marketo_sync_retry(owner, event_id):
@@ -512,6 +540,7 @@ async def test_adoption_forgets_the_status_sent(stub):
     lead_id = await _synced_lead(stub, event_id, owner, hot_flag=True)
     reset = marketo_sync._ADOPTION_RESET
     assert reset["sent_program_id"] is None and reset["sent_member_status"] is None
+    assert reset["kept_member_status"] is None
     assert (await _row(lead_id)).sent_member_status == HOT
 
 

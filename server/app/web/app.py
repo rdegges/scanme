@@ -2490,8 +2490,10 @@ def _outcome(row) -> str:
         _MEMBERSHIP_TEXT, row.membership_outcome, row.membership_code
     )
     if row.membership_outcome == "kept":
-        # The lead is no longer hot, and Marketo keeps the hot status it has: never lowered.
-        text = f"Kept at {row.sent_member_status or 'its program status'} in Marketo"
+        # The lead is no longer hot, and Marketo keeps the hot status it applied: never
+        # lowered. A failed update after it is said first.
+        at = f"at {row.kept_member_status or 'its program status'} in Marketo"
+        text = f"{upsert}, kept {at}" if row.upsert_outcome == "failed" else f"Kept {at}"
     elif (row.upsert_outcome, row.membership_outcome) == ("created", "applied"):
         text = "Added to Marketo and to the program"
     elif upsert and member:
