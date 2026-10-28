@@ -146,7 +146,7 @@ def test_every_selectable_zone_gets_a_header_with_no_raw_iana_name():
 
 PHASES = (None, "upserted", "complete")
 UPSERTS = (None, "created", "updated", "failed")
-MEMBERSHIPS = (None, "applied", "already_at_or_past", "failed")
+MEMBERSHIPS = (None, "applied", "already_at_or_past", "failed", "kept")
 ENGINEER_WORDS = ("upsert", "membership", "complete", "already_at_or_past", "_", " · ")
 
 
@@ -154,6 +154,7 @@ def _row(**values):
     base = dict(
         state="synced", attempts=0, phase=None, upsert_outcome=None, upsert_code=None,
         membership_outcome=None, membership_code=None, sent_mode="live",
+        sent_member_status=None,
     )
     return SimpleNamespace(**{**base, **values})
 
@@ -166,7 +167,7 @@ def test_every_outcome_reads_in_plain_words_and_shows_a_code_only_on_failure():
         row = _row(
             phase=phase, upsert_outcome=upsert, upsert_code=1006 if upsert else None,
             membership_outcome=member, membership_code=1013 if member else None,
-            sent_mode=mode,
+            sent_mode=mode, sent_member_status="Visited Booth - Hot Lead" if member else None,
         )
         text = _outcome(row)
         case = (phase, upsert, member, mode)
@@ -199,6 +200,14 @@ def test_every_outcome_reads_in_plain_words_and_shows_a_code_only_on_failure():
         ({"phase": "complete", "sent_mode": "dry_run", "upsert_outcome": "created",
           "membership_outcome": "applied"},
          "Dry run, nothing sent. Before that: Added to Marketo and to the program"),
+        ({"phase": "complete", "upsert_outcome": "updated", "membership_outcome": "kept",
+          "sent_member_status": "Visited Booth - Hot Lead"},
+         "Kept at Visited Booth - Hot Lead in Marketo"),
+        ({"phase": "complete", "membership_outcome": "kept"},
+         "Kept at its program status in Marketo"),
+        ({"phase": "complete", "sent_mode": "dry_run", "membership_outcome": "kept",
+          "sent_member_status": "Visited Booth - Hot Lead"},
+         "Dry run, nothing sent. Before that: Kept at Visited Booth - Hot Lead in Marketo"),
     ],
 )
 def test_outcome_sentences(values, text):

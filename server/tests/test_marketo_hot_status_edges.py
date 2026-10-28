@@ -1,0 +1,343 @@
+"""Edges of the per-lead member status (spec MKT-4 amendment, BDFL M11) that
+test_marketo_hot_status.py does not reach: the operator's real flow (set the hot status, run
+Check, no new generation), chunking per status, a refused default status in a mixed run, a hot
+status renamed or cleared after leads were kept, dry run, unparsed channels, and what the
+portal says when a kept lead's next send fails. Every run goes through the stub; nothing
+reaches Marketo.
+"""
+
+import pytest
+
+from app.config import settings
+from app.core import marketo_sync
+from app.core.marketo import (
+    ChannelInfo,
+    ChannelStatus,
+    CheckedProgram,
+    MarketoError,
+    MembershipResult,
+    UpsertResult,
+)
+from app.database import SessionLocal
+from app.deps import CurrentUser
+from app.models import Event
+from app.web.app import _outcome
+from app.worker import sweep_marketo_backstop
+from tests.test_marketo_hot_status import (
+    HOT,
+    _hot_event,
+    _marketo_status,
+    _synced_lead,
+    _tick,
+)
+from tests.test_marketo_hot_status import stub as stub  # noqa: PLC0414 — reused fixture
+from tests.test_marketo_sync import PROGRAM, STATUS, _edit, _event, _lead, _owner, _row, _sql
+from tests.test_marketo_worker import _run
+
+OTHER_HOT = "Requested a Demo"  # a stub channel status at the same step (30) as STATUS
+
+
+def _actor(owner):
+    return CurrentUser(id=owner, role="owner")
+
+
+async def _set_hot_and_check(stub, owner, event_id, hot):
+    """The operator's flow while there is no settings UI: set the column, then run Check."""
+    await _sql(
+        "UPDATE event SET marketo_hot_member_status = :hot WHERE id = :id", id=event_id, hot=hot
+    )
+    await marketo_sync.check_event(stub, actor=_actor(owner), request_id="t", event_id=event_id)
+    async with SessionLocal() as db:
+        event = await db.get(Event, event_id)
+    assert marketo_sync.event_live(event, stub.fingerprint)
+
+
+async def _backstop_run(stub):
+    await sweep_marketo_backstop({})
+    return await _run(stub)
+
+
+# --- Check -------------------------------------------------------------------------------- #
+
+
+async def test_check_fails_closed_when_the_channel_did_not_parse(stub):
+    """The client proved the event's status, but its channel answer did not parse in full
+    (CheckedProgram.channel is None): the hot status is unproven, so the Check fails and
+    stores nothing."""
+    owner = await _owner()
+    event_id = await _event(owner, stub.fingerprint)
+    await _sql(
+        "UPDATE event SET marketo_hot_member_status = :hot, marketo_check_digest = NULL, "
+        "marketo_checked_at = NULL, marketo_enabled = false WHERE id = :id",
+        id=event_id, hot=HOT,
+    )
+    real = stub.check
+
+    async def no_channel(program_id, status_name):
+        return CheckedProgram((await real(program_id, status_name)).program, None)
+
+    stub.check = no_channel
+    with pytest.raises(MarketoError) as raised:
+        await marketo_sync.check_event(
+            stub, actor=_actor(owner), request_id="t", event_id=event_id
+        )
+    assert raised.value.code == "status_not_found"
+    async with SessionLocal() as db:
+        event = await db.get(Event, event_id)
+    assert (event.marketo_checked_at, event.marketo_check_digest) == (None, None)
+
+
+async def test_check_without_a_hot_status_ignores_an_unparsed_channel(stub):
+    """Regression guard: with no hot status, a channel that did not parse never failed a
+    Check (CheckedProgram's contract), and it still does not."""
+    owner = await _owner()
+    event_id = await _event(owner, stub.fingerprint)
+    real = stub.check
+
+    async def no_channel(program_id, status_name):
+        return CheckedProgram((await real(program_id, status_name)).program, None)
+
+    stub.check = no_channel
+    await marketo_sync.check_event(stub, actor=_actor(owner), request_id="t", event_id=event_id)
+    async with SessionLocal() as db:
+        event = await db.get(Event, event_id)
+    assert event.marketo_check_digest == marketo_sync.check_digest(
+        stub.fingerprint, PROGRAM, STATUS
+    )
+
+
+# --- the operator's flow ------------------------------------------------------------------ #
+
+
+async def test_a_hot_status_set_and_checked_upgrades_synced_hot_leads_at_the_backstop(stub):
+    """No settings UI: the operator sets the column and runs Check, which does not move the
+    config generation. The leads already synced at the event status are re-evaluated by the
+    hourly backstop: the hot one moves to the hot status, the cold one gets no call."""
+    owner = await _owner()
+    event_id = await _event(owner, stub.fingerprint)
+    cold = await _synced_lead(stub, event_id, owner, "cold@example.com")
+    hot = await _synced_lead(stub, event_id, owner, "hot@example.com", hot_flag=True)
+    assert await _marketo_status(stub, hot) == STATUS
+    await _set_hot_and_check(stub, owner, event_id, HOT)
+    stub.sent.clear()
+    await _backstop_run(stub)
+    assert stub.sent == [(HOT, [2])]
+    assert await _marketo_status(stub, hot) == HOT
+    assert await _marketo_status(stub, cold) == STATUS
+    assert (await _row(hot)).sent_member_status == HOT
+    # Idempotent: the next sweeps and runs send nothing.
+    stub.sent.clear()
+    await _tick(stub)
+    await _backstop_run(stub)
+    assert stub.sent == []
+
+
+# --- calls per status --------------------------------------------------------------------- #
+
+
+async def test_each_status_is_chunked_on_its_own_within_the_batch_limit(stub, monkeypatch):
+    """At most MAX_BATCH_RECORDS rows per membership call, one status per call, the event
+    status's calls first. The limit is lowered to 2 so the split shows with five leads."""
+    monkeypatch.setattr(marketo_sync, "MAX_BATCH_RECORDS", 2)
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    leads = {}
+    for n in range(3):
+        leads[f"hot{n}"] = await _lead(event_id, owner, email=f"hot{n}@example.com",
+                                       hot_flag=True)
+    for n in range(2):
+        leads[f"cold{n}"] = await _lead(event_id, owner, email=f"cold{n}@example.com")
+    await _tick(stub)
+    assert [(status, len(ids)) for status, ids in stub.sent] == [
+        (STATUS, 2), (HOT, 2), (HOT, 1),
+    ]
+    all_ids = [i for _, ids in stub.sent for i in ids]
+    assert len(all_ids) == len(set(all_ids)) == 5  # each person in exactly one call
+    for name, lead_id in leads.items():
+        row = await _row(lead_id)
+        want = HOT if name.startswith("hot") else STATUS
+        assert (row.state, row.sent_member_status) == ("synced", want), name
+        assert await _marketo_status(stub, lead_id) == want, name
+
+
+async def test_a_refused_event_status_stops_the_hot_call_of_the_same_run(stub):
+    """Spec: rows of later calls in that run wait through the event pause. The event
+    status's call goes first and Marketo refuses it (1025): the hot call is not sent."""
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    cold = await _lead(event_id, owner, email="cold@example.com")
+    hot = await _lead(event_id, owner, email="hot@example.com", hot_flag=True)
+    real = stub.set_program_status
+
+    async def refuse_default(program_id, status_name, lead_ids):
+        if status_name == STATUS:
+            stub.sent.append((status_name, list(lead_ids)))
+            stub.calls.append("set_program_status")
+            return [MembershipResult(lead_id=i, status="failed", code="1025") for i in lead_ids]
+        return await real(program_id, status_name, lead_ids)
+
+    stub.set_program_status = refuse_default
+    await _tick(stub)
+    assert [status for status, _ in stub.sent] == [STATUS]
+    assert (await _row(cold)).hold_reason == "marketo_config"
+    hot_row = await _row(hot)
+    assert hot_row.state != "synced"
+    assert hot_row.sent_member_status is None
+    async with SessionLocal() as db:
+        assert (await db.get(Event, event_id)).marketo_config_failed_at is not None
+
+
+# --- the hot status changes after a lead was kept ----------------------------------------- #
+
+
+async def _kept_lead(stub, owner, event_id, email="kept@example.com"):
+    lead_id = await _synced_lead(stub, event_id, owner, email, hot_flag=True)
+    await _edit(lead_id, hot_flag=False)
+    await _tick(stub)
+    row = await _row(lead_id)
+    assert (row.membership_outcome, row.sent_member_status) == ("kept", HOT)
+    return lead_id
+
+
+async def test_a_renamed_hot_status_never_lowers_a_kept_lead(stub):
+    """DEFECT PROOF. Rule: a lead that is no longer hot keeps the hot status Marketo has;
+    scanme never lowers a status. The operator renames the event's hot status (HOT to another
+    status at the same step) and runs Check. The kept lead is not hot, so the new hot status
+    is not its target; the status it has in Marketo (HOT) is above the event status. scanme
+    must not send the event status to it. Today `member_status` keeps only when the status
+    sent equals the *current* hot status, so the backstop sends STATUS and the stub (as a
+    same-step move in Marketo would) moves the lead down from HOT."""
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    lead_id = await _kept_lead(stub, owner, event_id)
+    await _set_hot_and_check(stub, owner, event_id, OTHER_HOT)
+    stub.sent.clear()
+    await _backstop_run(stub)
+    assert (STATUS, [1]) not in stub.sent
+    assert await _marketo_status(stub, lead_id) == HOT
+
+
+async def test_a_renamed_hot_status_moves_a_still_hot_lead_to_the_new_one(stub):
+    """The other half of the rename: a lead that is still hot gets the new hot status."""
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    lead_id = await _synced_lead(stub, event_id, owner, hot_flag=True)
+    await _set_hot_and_check(stub, owner, event_id, OTHER_HOT)
+    stub.sent.clear()
+    await _backstop_run(stub)
+    assert stub.sent == [(OTHER_HOT, [1])]
+    assert await _marketo_status(stub, lead_id) == OTHER_HOT
+
+
+@pytest.mark.xfail(
+    reason="PROPOSED CONTRACT: clearing the hot status should not move leads that Marketo has "
+    "at the old hot status down to the event status; the spec does not say which it wants",
+    strict=False,
+)
+async def test_PROPOSED_CONTRACT_clearing_the_hot_status_lowers_no_lead(stub):
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    still_hot = await _synced_lead(stub, event_id, owner, "still@example.com", hot_flag=True)
+    kept = await _kept_lead(stub, owner, event_id)
+    await _set_hot_and_check(stub, owner, event_id, None)
+    stub.sent.clear()
+    await _backstop_run(stub)
+    assert stub.sent == []
+    assert await _marketo_status(stub, still_hot) == HOT
+    assert await _marketo_status(stub, kept) == HOT
+
+
+# --- dry run ------------------------------------------------------------------------------- #
+
+
+async def test_a_dry_run_records_no_status_sent_and_live_sends_the_hot_status(stub):
+    """Only a live membership checkpoint writes the status sent. A hot lead previewed in dry
+    run has none, and the first live run sends it the hot status."""
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    await _sql("UPDATE event SET marketo_dry_run = true WHERE id = :id", id=event_id)
+    lead_id = await _lead(event_id, owner, hot_flag=True)
+    await _tick(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.sent_program_id, row.sent_member_status) == ("dry_run", None, None)
+    assert stub.sent == []
+    await _sql(
+        "UPDATE event SET marketo_dry_run = false, "
+        "marketo_config_generation = marketo_config_generation + 1 WHERE id = :id",
+        id=event_id,
+    )
+    await _tick(stub)
+    assert stub.sent == [(HOT, [1])]
+    row = await _row(lead_id)
+    assert (row.state, row.sent_member_status) == ("synced", HOT)
+
+
+async def test_a_dry_run_after_a_kept_lead_keeps_the_status_sent(stub):
+    """Dry run writes nothing Marketo-side, so it must not forget what the last live call
+    sent: back live, the lead is still kept and gets no lower status."""
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    lead_id = await _kept_lead(stub, owner, event_id)
+    for dry in (True, False):
+        await _sql(
+            "UPDATE event SET marketo_dry_run = :dry, "
+            "marketo_config_generation = marketo_config_generation + 1 WHERE id = :id",
+            id=event_id, dry=dry,
+        )
+        await _tick(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.sent_member_status) == ("synced", HOT)
+    assert (STATUS, [1]) not in stub.sent
+    assert await _marketo_status(stub, lead_id) == HOT
+
+
+# --- names ------------------------------------------------------------------------------- #
+
+
+async def test_a_long_unicode_hot_status_round_trips_to_the_portal_text(stub):
+    """A status name is free text up to the column's 80 characters: it reaches Marketo, the
+    row, and the portal sentence unchanged."""
+    name = ("Stand visité – Lead chaud 🔥 " * 4)[:80]
+    assert len(name) == 80
+    owner = await _owner()
+    program_channel = stub.programs[PROGRAM].channel
+    channel = stub.channels[program_channel]
+    stub.channels[program_channel] = ChannelInfo(
+        channel.name, (*channel.statuses, ChannelStatus(name, 30, True, False))
+    )
+    event_id = await _event(owner, stub.fingerprint)
+    await _set_hot_and_check(stub, owner, event_id, name)
+    lead_id = await _synced_lead(stub, event_id, owner, hot_flag=True)
+    assert await _marketo_status(stub, lead_id) == name
+    await _edit(lead_id, hot_flag=False)
+    await _tick(stub)
+    row = await _row(lead_id)
+    assert row.sent_member_status == name
+    assert _outcome(row) == f"Kept at {name} in Marketo"
+
+
+# --- what the portal says ---------------------------------------------------------------- #
+
+
+async def test_a_kept_lead_whose_next_update_fails_does_not_read_as_kept(stub, monkeypatch):
+    """DEFECT PROOF (truthful status, MKT-5). A kept lead is edited, and Marketo refuses the
+    update (1003). The upsert failure leaves `membership_outcome='kept'`, and `_outcome`
+    checks `kept` before anything else, so the failed row reads "Kept at ... in Marketo" with
+    no word of the failure. Before this change the same failure read "Marketo did not accept
+    the person (Marketo 1003), ..." for an `applied` row."""
+    monkeypatch.setattr(settings, "marketo_field_conference_notes", "Conference_Notes__c")
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    lead_id = await _kept_lead(stub, owner, event_id)
+
+    async def refuse(records):
+        stub.calls.append("update_by_id")
+        return [UpsertResult(status="failed", code="1003") for _ in records]
+
+    stub.update_by_id = refuse
+    await _edit(lead_id, company="Renamed Co")
+    await _tick(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.upsert_outcome, row.upsert_code) == ("failed", "failed", 1003)
+    text = _outcome(row)
+    assert "(Marketo 1003)" in text, text
