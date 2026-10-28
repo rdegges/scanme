@@ -134,7 +134,7 @@ class Settings(BaseSettings):
     # Marketo field and the CRM field it syncs to; the CSV keeps the notes whole.
     marketo_conference_notes_max_bytes: int = 30000
     marketo_max_tries: int = 5
-    # A Marketo-side transient error (5xx, timeout, connection, token) never fails a lead: it
+    # A Marketo-side transient error (5xx, timeout, connection, 601/602) never fails a lead: it
     # waits a random time up to 30 s doubled per error in a row, never longer than this.
     marketo_max_backoff_seconds: int = 3600
     # Bounds three 30-second calls plus slack (MKT-3 creation lease).

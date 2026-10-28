@@ -1566,14 +1566,19 @@ def _requeued_transient(retries: int, error: str) -> dict[str, Any]:
     `retries` others in a row, however many. Marketo saw the request, so this is not
     `release_claim`: `claim_at` and `last_attempt_at` date the try. The fault is Marketo's, not
     the row's, so the attempt is refunded and the row never fails for it; `retries` counts the
-    errors in a row and sets the backoff. The health check's age rule shows an outage that
-    lasts."""
+    errors in a row and sets the backoff. A failed outcome of an earlier try is retired, as a
+    dry run does, so a hold that comes and goes cannot bring that failure back (`_next`). The
+    health check's age rule shows an outage that lasts."""
     s = MarketoSync
     return {
         "state": "queued",
         "attempts": func.greatest(s.attempts - 1, 0),
         "retries": s.retries + 1,
         "next_attempt_at": func.now() + transient_backoff(retries),
+        "upsert_outcome": _unless_failed(s.upsert_outcome, s.upsert_outcome),
+        "upsert_code": _unless_failed(s.upsert_outcome, s.upsert_code),
+        "membership_outcome": _unless_failed(s.membership_outcome, s.membership_outcome),
+        "membership_code": _unless_failed(s.membership_outcome, s.membership_code),
         "last_error": error,
         "last_attempt_at": func.now(),
     }
@@ -2120,7 +2125,7 @@ class _Run:
 
     async def _failed(self, pushes, error: MarketoError, *, stage: str) -> None:
         """A failed call. A throttle ends the run (every open row goes back with the backoff);
-        a Marketo-side transient error (5xx, timeout, connection, token) queues the rows again
+        a Marketo-side transient error (5xx, timeout, connection, 601/602) queues the rows again
         with the attempt refunded and a growing backoff, forever; anything else fails the rows,
         with the code and its fixed message only."""
         if error.kind in _THROTTLES:
@@ -2833,6 +2838,7 @@ async def use_existing_person(db: AsyncSession, *, lead_id: uuid.UUID) -> bool:
                 "state": "queued",
                 "hold_reason": None,
                 "next_attempt_at": func.now(),
+                "queued_at": func.now(),
                 "updated_at": func.now(),
                 "reevaluate_at": func.clock_timestamp(),
             }

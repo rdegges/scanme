@@ -92,6 +92,10 @@ def test_0025_requeues_only_transient_failures_and_downgrades_cleanly(scratch_db
         "stale": ("failed", "stale_claim: the worker did not finish"),
         "queued_5xx": ("queued", str(MarketoError("http_5xx"))),
         "prefix": ("failed", str(MarketoError("http_5xx")) + "!"),
+        # Failed outcomes of an earlier try, retired with the requeue (or a hold that comes and
+        # goes fails them again).
+        "upsert_failed": ("failed", str(MarketoError("timeout"))),
+        "membership_failed": ("failed", str(MarketoError("connection"))),
     }
     leads = {name: uuid.uuid4() for name in rows}
 
@@ -121,6 +125,21 @@ def test_0025_requeues_only_transient_failures_and_downgrades_cleanly(scratch_db
                 "now() - interval '3 days')",
                 leads[name], event, connection, state, error,
             )
+        await conn.execute(
+            "UPDATE marketo_sync SET upsert_outcome = 'failed', upsert_code = 1003 "
+            "WHERE lead_id = $1",
+            leads["upsert_failed"],
+        )
+        await conn.execute(
+            "UPDATE marketo_sync SET phase = 'upserted', upsert_outcome = 'created', "
+            "membership_outcome = 'failed', membership_code = 1025 WHERE lead_id = $1",
+            leads["membership_failed"],
+        )
+        await conn.execute(
+            "UPDATE marketo_sync SET upsert_outcome = 'failed', upsert_code = 1003 "
+            "WHERE lead_id = $1",
+            leads["1003"],
+        )
 
     _sql_scratch(seed)
     up = _alembic("upgrade", "0025")
@@ -131,7 +150,8 @@ def test_0025_requeues_only_transient_failures_and_downgrades_cleanly(scratch_db
         for name, lead_id in leads.items():
             found[name] = dict(
                 await conn.fetchrow(
-                    "SELECT state, attempts, retries, queued_at, last_error, "
+                    "SELECT state, attempts, retries, queued_at, last_error, upsert_outcome, "
+                    "upsert_code, membership_outcome, membership_code, "
                     "next_attempt_at > now() - interval '1 minute' AS due_now, "
                     "updated_at > now() - interval '1 minute' AS moved "
                     "FROM marketo_sync WHERE lead_id = $1",
@@ -141,11 +161,20 @@ def test_0025_requeues_only_transient_failures_and_downgrades_cleanly(scratch_db
         return found
 
     found = _sql_scratch(after)
-    for code in TRANSIENT:
+    for code in (*TRANSIENT, "upsert_failed", "membership_failed"):
         row = found[code]
         assert (row["state"], row["attempts"], row["retries"]) == ("queued", 0, 0), code
         assert row["due_now"] and row["moved"] and row["queued_at"] is not None, code
-        assert row["last_error"] == str(MarketoError(code))  # shown as retrying
+    for code in TRANSIENT:
+        assert found[code]["last_error"] == str(MarketoError(code))  # shown as retrying
+    row = found["upsert_failed"]
+    assert (row["upsert_outcome"], row["upsert_code"]) == (None, None)
+    row = found["membership_failed"]
+    assert (row["upsert_outcome"], row["membership_outcome"], row["membership_code"]) == (
+        "created", None, None,
+    )
+    row = found["1003"]  # not requeued: its failure stays recorded
+    assert (row["upsert_outcome"], row["upsert_code"]) == ("failed", 1003)
     for name in ("603", "1003", "unexpected", "stale", "prefix"):
         row = found[name]
         assert (row["state"], row["attempts"], row["retries"]) == ("failed", 5, 0), name

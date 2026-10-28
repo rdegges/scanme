@@ -1,6 +1,6 @@
 """Marketo-side transient errors are retried forever (spec MKT-4 amendment, BDFL M5).
 
-A 5xx, a timeout, a lost connection, or a token error refunds the attempt, queues the row again,
+A 5xx, a timeout, a lost connection, or a 601/602 refunds the attempt, queues the row again,
 and counts one more error in a row (`retries`); the full-jitter backoff grows with the count up
 to MARKETO_MAX_BACKOFF_SECONDS. Everything else behaves as before. Every run goes through the
 stub; the clock is the rows' `next_attempt_at`, moved by SQL, because the database's now() is
@@ -20,9 +20,9 @@ from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.worker import sweep_marketo_eligibility
 from tests.test_marketo_sync import _event, _lead, _owner, _row, _sql, _synced
-from tests.test_marketo_worker import _assert_synced, _due, _queued, _run
+from tests.test_marketo_worker import _assert_synced, _correct, _due, _queued, _run
 
-TRANSIENT = ("http_5xx", "timeout", "connection", "601", "602", "token_status")
+TRANSIENT = ("http_5xx", "timeout", "connection", "601", "602")
 
 
 @pytest.fixture
@@ -267,4 +267,69 @@ async def test_a_row_queued_again_waits_from_then_and_not_from_its_creation(stub
     assert row.state == "queued" and row.queued_at >= stamp
     assert (await _health(stamp + timedelta(minutes=14))).healthy
     late = await _health(stamp + timedelta(minutes=16))
+    assert not late.healthy and late.late == 1
+
+
+async def test_an_old_failure_retired_by_a_transient_error_never_comes_back_through_a_hold(stub):
+    """A 1003 fails the row and records `upsert_outcome='failed'`; Retry sends it again, and a
+    5xx answers. A hold that comes and goes must leave the row queued: the transient error
+    retired the old failed outcome, so `_next` has no failure to restore."""
+    owner = await _owner()
+    event_id, lead_id = await _queued(owner, stub.fingerprint)
+    stub.fail_next("lookup", MarketoError("1003"))
+    await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.upsert_outcome) == ("failed", "failed")
+    async with SessionLocal() as db, db.begin():
+        await marketo_sync.retry_failed(
+            db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id
+        )
+    await sweep_marketo_eligibility({})
+    stub.fail_next("lookup", MarketoError("http_5xx"))
+    await _run(stub)
+    row = await _row(lead_id)
+    assert (row.state, row.retries) == ("queued", 1)
+    assert (row.upsert_outcome, row.upsert_code) == (None, None)
+    await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    assert ((await _row(lead_id)).state, (await _row(lead_id)).hold_reason) == (
+        "held", "disabled",
+    )
+    await _sql("UPDATE event SET marketo_enabled = true WHERE id = :id", id=event_id)
+    await sweep_marketo_eligibility({})
+    assert (await _row(lead_id)).state == "queued"  # not failed
+
+
+async def test_a_collision_resolved_with_use_existing_person_waits_from_then(stub):
+    """`use_existing_person` queues the row again; the health check ages it from that moment,
+    not from an old lead or an old row."""
+    owner = await _owner()
+    _, owner_lead = await _queued(owner, stub.fingerprint, "taken@example.com")
+    _, mover = await _queued(owner, stub.fingerprint, "mover@example.com")
+    await _run(stub)
+    await _correct(owner, mover, "taken@example.com")
+    await sweep_marketo_eligibility({})
+    await _run(stub)
+    assert ((await _row(mover)).state, (await _row(mover)).hold_reason) == (
+        "held", "marketo_person_collision",
+    )
+    old = "now() - make_interval(mins => :m)"
+    minutes = settings.marketo_health_max_age_minutes + 45
+    await _sql(
+        f"UPDATE lead SET created_at = {old}, updated_at = {old} WHERE id = :id",
+        m=minutes, id=mover,
+    )
+    await _sql(
+        f"UPDATE marketo_sync s SET created_at = {old}, "
+        "snapshot_lead_updated_at = l.updated_at FROM lead l "
+        "WHERE l.id = s.lead_id AND s.lead_id = :id",
+        m=minutes, id=mover,
+    )
+    stamp = await _db_now()
+    async with SessionLocal() as db, db.begin():
+        assert await marketo_sync.use_existing_person(db, lead_id=mover) is True
+    row = await _row(mover)
+    assert row.state == "queued" and row.queued_at >= stamp
+    assert (await _health(await _db_now())).healthy
+    late = await _health(stamp + timedelta(minutes=settings.marketo_health_max_age_minutes + 1))
     assert not late.healthy and late.late == 1

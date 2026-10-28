@@ -61,8 +61,6 @@ _CODES: dict[str, tuple[str, bool, str]] = {
     "702": ("not_found", False, "no data found for the search"),
     "http_5xx": ("transient", True, "Marketo server error"),
     "http_status": ("protocol", False, "unexpected HTTP status from Marketo"),
-    # The token endpoint's other statuses: 401 and 403 refuse the credentials (http_status).
-    "token_status": ("token", True, "unexpected HTTP status from the Marketo token endpoint"),
     "connection": ("transient", True, "could not reach Marketo"),
     "timeout": ("transient", True, "Marketo did not answer in time"),
     "malformed": ("protocol", False, "response not understood"),
@@ -1092,8 +1090,6 @@ class LiveMarketoClient:
         if response.status_code >= 500:
             raise MarketoError("http_5xx")
         if not 200 <= response.status_code < 300:
-            if operation == "token" and response.status_code not in (401, 403):
-                raise MarketoError("token_status")
             raise MarketoError("http_status")
         try:
             body = response.json()
