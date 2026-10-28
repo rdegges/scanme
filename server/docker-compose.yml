@@ -105,6 +105,9 @@ services:
       MARKETO_DAILY_CALL_BUDGET: ${MARKETO_DAILY_CALL_BUDGET:-}
       MARKETO_PROGRAM_FOLDER_IDS: ${MARKETO_PROGRAM_FOLDER_IDS:-}
       MARKETO_SYNC_INTERVAL_SECONDS: ${MARKETO_SYNC_INTERVAL_SECONDS:-10}
+      # Marketo health alert (docs/operations.md). The worker posts it; the api only reads
+      # whether it is set.
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       # Email enrichment (docs/self-hosting.md). Off unless server/.env sets ENRICHMENT_PROVIDER.
       # The api only queues lookups, but its boot check refuses a provider without its keys.
       ENRICHMENT_PROVIDER: ${ENRICHMENT_PROVIDER:-disabled}
@@ -160,6 +163,8 @@ services:
       ENRICHMENT_CONCURRENCY: ${ENRICHMENT_CONCURRENCY:-2}
       SUMBLE_API_KEY: ${SUMBLE_API_KEY:-}
       SUMBLE_BASE_URL: ${SUMBLE_BASE_URL:-https://api.sumble.com/v9}
+      # The Marketo health alert's Slack-compatible webhook (docs/operations.md); empty = off.
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
     volumes:
       - .:/app
     depends_on:

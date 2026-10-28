@@ -11,8 +11,9 @@ settings, so the API's checks would refuse every hosted worker.
 What green proves: the values below are set to non-default, non-development values, no
 hosted process runs the Marketo stub or any enrichment provider, a live Marketo client has its
 credentials and a base URL that parses as https with a host and no credentials, query, or
-fragment, and an enrichment provider has a daily attempt cap of zero or more. It does not prove
-that S3, Anthropic, Marketo, Sumble, or the identity provider work.
+fragment, an enrichment provider has a daily attempt cap of zero or more, and a set
+ALERT_WEBHOOK_URL parses as https with a host. It does not prove that S3, Anthropic, Marketo,
+Sumble, the identity provider, or the alert webhook work.
 """
 
 from __future__ import annotations
@@ -108,6 +109,14 @@ def integration_violations(s: Settings) -> list[str]:
     elif s.marketo_provider == "stub" and is_hosted(s):
         problems.append("MARKETO_PROVIDER=stub is for tests and local development; use disabled")
     problems += enrichment_key_problems(s)
+    if s.alert_webhook_url.strip():
+        # The URL is a credential: the message never repeats it.
+        try:
+            hook = httpx.URL(s.alert_webhook_url.strip())
+        except (httpx.InvalidURL, ValueError):
+            hook = None
+        if hook is None or hook.scheme != "https" or not hook.host:
+            problems.append("ALERT_WEBHOOK_URL must be an https:// URL with a host")
     # Enrichment sends attendee names to Sumble and Anthropic; hosted use waits on the data
     # processing review (spec ENR-1 U4), so every hosted process refuses it.
     if s.enrichment_provider != "disabled" and is_hosted(s):

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Marketo sync{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<h1>Marketo sync</h1>
+<p class="intro">Every event that sends leads to Marketo, and the leads that still wait. scanme reads this from its own database, not from Marketo.</p>
+{% include "_marketo_simulated.html" %}
+{% if provider == "disabled" %}<p class="notice" role="note">Marketo is off in this deployment (<code>MARKETO_PROVIDER=disabled</code>). Nothing is sent, and the counts below do not change.</p>{% endif %}
+
+<section class="card" aria-labelledby="summary-title">
+  <h2 id="summary-title" class="card-title">Health</h2>
+  {% if retry_notice %}<p class="status" role="status">{{ retry_notice }}</p>{% endif %}
+  {% if health.healthy %}
+  <p>Healthy. No lead failed, and no lead has waited more than {{ limit }} for Marketo.</p>
+  {% else %}
+  <p><strong>Needs attention.</strong></p>
+  <ul>
+    {% if health.failed %}<li>{{ health.failed }} lead{{ "" if health.failed == 1 else "s" }} failed. They wait for Retry or for a change to the lead.</li>{% endif %}
+    {% if health.late %}<li>{{ health.late }} lead{{ "" if health.late == 1 else "s" }} waited more than {{ limit }} for Marketo.</li>{% endif %}
+    {% if health.unswept %}<li>{{ health.unswept }} lead{{ "" if health.unswept == 1 else "s" }} waited more than {{ limit }} for the Marketo worker to pick {{ "it" if health.unswept == 1 else "them" }} up. Make sure the Marketo worker runs.</li>{% endif %}
+  </ul>
+  {% endif %}
+  {% if oldest %}<p class="field-help">The lead that has waited longest for Marketo has waited {{ oldest }}.</p>{% endif %}
+  {% if health.failed %}
+  <form action="/admin/marketo/retry" method="post" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary" type="submit">Retry all failed ({{ health.failed }})</button>
+  </form>
+  <p class="field-help">Retry sends every failed lead of every event again. If Marketo already has the person but not the program status, Retry only sets the status.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="events-title">
+  <h2 id="events-title" class="card-title">Events</h2>
+  {% if events %}
+  <div class="table-scroll">
+  <table class="data-table">
+    <thead><tr><th scope="col">Event</th><th scope="col">Failed</th><th scope="col">Retrying</th><th scope="col">Paused</th><th scope="col">Held</th><th scope="col">Oldest unsynced</th></tr></thead>
+    <tbody>
+    {% for row in events %}{% set e = row.health %}
+      <tr>
+        <td data-label="Event"><a href="/admin/events/{{ e.event_id }}/marketo">{{ e.name }}</a>{% if not e.enabled %}<span class="row-note muted">Push off</span>{% endif %}{% if row.attention %}<span class="row-note"><span class="chip review">Needs attention</span></span>{% endif %}</td>
+        <td data-label="Failed">{{ e.failed }}</td>
+        <td data-label="Retrying">{{ e.retrying }}</td>
+        <td data-label="Paused">{{ e.paused }}</td>
+        <td data-label="Held">{% if row.held %}{% for label, count in row.held %}<span class="row-note">{{ label }}: {{ count }}</span>{% endfor %}{% else %}0{% endif %}</td>
+        <td data-label="Oldest unsynced" class="nowrap">{{ row.oldest or "—" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="field-help">No event sends leads to Marketo yet. An admin turns the push on from an event’s Marketo page.</p>{% endif %}
+  <p class="field-help">Retrying leads are queued again after an error. Paused leads wait because the push itself is stopped, not because of the lead. Held leads wait for a reason on the lead, for example a review. Oldest unsynced is how long the event’s longest-waiting lead has waited: from its last change, or from when it was queued.</p>
+</section>
+{% endblock %}

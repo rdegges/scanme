@@ -6,8 +6,8 @@ from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.core import company
-from app.core.web_sessions import configuration_problems
+from app.core import company, marketo_sync
+from app.core.web_sessions import SESSION_COOKIE, configuration_problems, signed_in_manager
 from app.database import SessionLocal
 from app.web.views import error_page
 
@@ -55,6 +55,26 @@ async def _attach_company(request: Request) -> None:
         logging.getLogger(__name__).warning("company settings unavailable for a portal page")
 
 
+async def _attach_marketo_health(request: Request) -> None:
+    """The Marketo health for the banner on every portal page (spec MKT-5 amendment). Read only
+    with Marketo on and for a live owner or admin session, so a made-up cookie costs one indexed
+    lookup, not the health queries. A failed read is flagged, so the banner says the health is
+    unknown instead of showing nothing."""
+    secret = request.cookies.get(SESSION_COOKIE, "")
+    if settings.marketo_provider == "disabled" or not secret:
+        return
+    try:
+        async with SessionLocal() as db:
+            if await signed_in_manager(db, secret) is None:
+                return
+            request.state.marketo_health = await marketo_sync.health(db)
+    except Exception as exc:  # noqa: BLE001 — the page still renders, and says health is unknown
+        logging.getLogger(__name__).warning(
+            "marketo health unavailable for a portal page (%s)", type(exc).__name__
+        )
+        request.state.marketo_health_unreadable = True
+
+
 async def browser_boundary(request: Request, call_next):
     path = request.url.path
     if not (path == "/admin" or path.startswith("/admin/")):
@@ -68,6 +88,8 @@ async def browser_boundary(request: Request, call_next):
     elif len(request.scope.get("query_string", b"")) > 8192:
         response = error_page(request, 400)
     else:
+        if not path.startswith("/admin/static/"):
+            await _attach_marketo_health(request)
         try:
             response = await call_next(request)
         # Defense in depth: the mounted portal app's own handler normally answers first, so

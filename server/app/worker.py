@@ -532,6 +532,17 @@ async def sweep_admin_activity(ctx: dict) -> int:
     return total
 
 
+async def alert_marketo_health(ctx: dict) -> str:
+    """Every 5 minutes, post the Marketo sync's health to ALERT_WEBHOOK_URL (spec MKT-5
+    amendment). It runs here, not on the Marketo worker it watches. Without a URL this is a
+    no-op: no session, no statement."""
+    if not settings.alert_webhook_url.strip():
+        return "off"
+    from app.core import marketo_alert
+
+    return await marketo_alert.run(ctx["redis"])
+
+
 # The Marketo sweep of each tick converges, so 25 batches of 200 per run is enough. The hourly
 # backstop re-reads every synced and held row, so it walks the whole table, however long, under
 # its own job timeout; a cap would leave the rows past it unexamined forever.
@@ -802,6 +813,7 @@ class WorkerSettings:
         cron(sweep_browser_credentials, minute=set(range(0, 60, 5)), second=45),
         cron(sweep_storage_measurements, minute=set(range(2, 60, 10)), second=15),
         cron(sweep_admin_activity, minute={12}, second=30),
+        cron(alert_marketo_health, minute=set(range(1, 60, 5)), second=5, timeout=60, max_tries=1),
         # Like the Marketo push: each job's `attempts` is the retry budget, never ARQ's.
         cron(
             enrich_leads,

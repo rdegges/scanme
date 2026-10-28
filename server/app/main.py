@@ -22,6 +22,7 @@ from app.api import (
 from app.config import settings
 from app.core.guardrails import check_production_runtime
 from app.core.marketo import install_log_redaction
+from app.core.marketo_alert import no_alert_target
 from app.core.request_id import HEADER as REQUEST_ID_HEADER
 from app.core.request_id import get_request_id, request_id_middleware
 from app.web.app import web
@@ -44,6 +45,11 @@ async def lifespan(app: FastAPI):
     tolerant of an unreachable Redis (the job row persists and the worker sweep enqueues it) so the
     API still boots for self-host/dev without the worker stack."""
     check_production_runtime(settings)
+    if no_alert_target(settings):
+        logging.getLogger(__name__).warning(
+            "MARKETO_PROVIDER=live and ALERT_WEBHOOK_URL is not set: nothing alerts when the "
+            "Marketo sync stalls or fails"
+        )
     app.state.arq_pool = None
     if settings.environment.lower() != "test":
         try:
