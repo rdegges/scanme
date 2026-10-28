@@ -500,3 +500,16 @@ def test_arqs_job_lines_are_the_ones_the_filter_drops():
     assert "ref = function_name" in source
     assert "logger.info('%6.2fs → %s(%s)%s', (start_ms - enqueue_time_ms) / 1000, ref," in source
     assert "logger.info('%6.2fs ← %s ● %s', (finished_ms - start_ms) / 1000, ref," in source
+
+
+@pytest.mark.parametrize(
+    "msg", ["%6.2fs ↻ %s cancelled, will be run again", "%6.2fs ⊘ %s aborted"]
+)
+def test_the_filter_keeps_the_ticks_cancel_and_abort_lines(msg):
+    """Only the start and finish lines are dropped: a cancelled or aborted tick still logs."""
+    source = inspect.getsource(arq.worker.Worker.run_job)
+    assert f"logger.info('{msg}', t, ref)" in source  # arq's own string, verbatim
+    record = logging.LogRecord(
+        "arq.worker", logging.INFO, __file__, 0, msg, (0.5, "cron:marketo_tick"), None
+    )
+    assert worker._QuietTicks().filter(record)

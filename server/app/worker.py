@@ -652,13 +652,20 @@ async def marketo_tick(ctx: dict) -> int:
 
 
 class _QuietTicks(logging.Filter):
-    """Drops arq's INFO start and finish lines of the tick, two every few seconds. Its
-    failures, and the tick's own line when it sweeps or claims rows, still log."""
+    """Drops arq's INFO start and finish lines of the tick, two every few seconds. Every other
+    arq line of the tick (a failure, a cancel, an abort), and the tick's own line when it sweeps
+    or claims rows, still log."""
+
+    # arq.worker.Worker.run_job's start and finish lines (arq 0.28.0), verbatim.
+    _DROPPED = frozenset({"%6.2fs → %s(%s)%s", "%6.2fs ← %s ● %s"})
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args if isinstance(record.args, tuple) else ()
         return not (
-            record.levelno == logging.INFO and len(args) > 1 and args[1] == "cron:marketo_tick"
+            record.levelno == logging.INFO
+            and record.msg in self._DROPPED
+            and len(args) > 1
+            and args[1] == "cron:marketo_tick"
         )
 
 
