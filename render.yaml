@@ -82,6 +82,8 @@ services:
         sync: false       # API name of the Conference Notes field; empty = not sent
       - key: MARKETO_FIELD_LIST_UPLOAD_OPT_IN
         sync: false       # API name of the List Upload Opt-In field; empty = not sent
+      - key: MARKETO_CONFERENCE_NOTES_MAX_BYTES
+        value: "30000"    # 1..30000; lower it to the CRM field's length if that is shorter
       - key: MARKETO_MAX_TRIES
         value: "5"
       - key: MARKETO_LEASE_SECONDS
@@ -152,6 +154,8 @@ services:
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_FIELD_CONFERENCE_NOTES }
       - key: MARKETO_FIELD_LIST_UPLOAD_OPT_IN
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_FIELD_LIST_UPLOAD_OPT_IN }
+      - key: MARKETO_CONFERENCE_NOTES_MAX_BYTES
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_CONFERENCE_NOTES_MAX_BYTES }
       - key: MARKETO_MAX_TRIES
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_MAX_TRIES }
       - key: MARKETO_LEASE_SECONDS

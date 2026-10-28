@@ -66,12 +66,17 @@ def _render_value(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def conference_notes(lead: Lead, custom: dict[str, Any]) -> str:
-    """Fold booth notes, LinkedIn, custom fields, and the hot flag into one keyed cell:
-    `Notes: ...; LinkedIn: ...; <field>: <value>; Hot lead: yes`."""
+_NOTES_LABEL = "Notes: "
+_HOT_SEGMENT = "Hot lead: yes"
+NOTES_TRUNCATED = "… (truncated, full notes in scanme)"
+
+
+def conference_note_segments(lead: Lead, custom: dict[str, Any]) -> list[str]:
+    """The keyed parts of the Conference Notes cell, in order: notes, LinkedIn, custom fields,
+    the hot flag."""
     segments: list[str] = []
     if lead.notes and lead.notes.strip():
-        segments.append(f"Notes: {lead.notes.strip()}")
+        segments.append(f"{_NOTES_LABEL}{lead.notes.strip()}")
     if lead.linkedin_url and lead.linkedin_url.strip():
         segments.append(f"LinkedIn: {lead.linkedin_url.strip()}")
     for key in sorted(custom):  # deterministic order
@@ -79,8 +84,44 @@ def conference_notes(lead: Lead, custom: dict[str, Any]) -> str:
         if rendered:
             segments.append(f"{key}: {rendered}")
     if lead.hot_flag:
-        segments.append("Hot lead: yes")
-    return "; ".join(segments)
+        segments.append(_HOT_SEGMENT)
+    return segments
+
+
+def conference_notes(lead: Lead, custom: dict[str, Any]) -> str:
+    """Fold booth notes, LinkedIn, custom fields, and the hot flag into one keyed cell:
+    `Notes: ...; LinkedIn: ...; <field>: <value>; Hot lead: yes`."""
+    return "; ".join(conference_note_segments(lead, custom))
+
+
+def _utf8_prefix(text: str, max_bytes: int) -> str:
+    # Cutting the encoded bytes can split only the last character; dropping that partial
+    # sequence leaves the longest prefix that ends on a codepoint boundary.
+    return text.encode()[: max(max_bytes, 0)].decode(errors="ignore")
+
+
+def cap_conference_notes(segments: list[str], max_bytes: int) -> str:
+    """The joined segments in at most `max_bytes` of UTF-8, for a Marketo field that holds only
+    so much. Text that fits is returned unchanged. Otherwise the free-text Notes segment is
+    shortened first, so the short answers and `Hot lead: yes` after it stay whole, and the
+    marker says where the rest is. Only when cutting Notes cannot make room is the joined text
+    cut instead, still keeping `Hot lead: yes`; a limit too small even for the marker cuts the
+    text bare."""
+    text = "; ".join(segments)
+    if len(text.encode()) <= max_bytes:
+        return text
+    hot = segments[-1:] == [_HOT_SEGMENT]
+    body = segments[:-1] if hot else segments
+    tail = f"; {_HOT_SEGMENT}" if hot else ""
+    if body and body[0].startswith(_NOTES_LABEL):
+        rest = "".join(f"; {segment}" for segment in body[1:]) + tail
+        room = max_bytes - len(f"{NOTES_TRUNCATED}{rest}".encode())
+        if room >= len(_NOTES_LABEL):
+            return _utf8_prefix(body[0], room) + NOTES_TRUNCATED + rest
+    room = max_bytes - len(f"{NOTES_TRUNCATED}{tail}".encode())
+    if body and room > 0:
+        return _utf8_prefix("; ".join(body), room) + NOTES_TRUNCATED + tail
+    return _utf8_prefix(text, max_bytes)
 
 
 def marketo_values(lead: Lead, custom: dict[str, Any], opt_in: str) -> dict[str, str]:

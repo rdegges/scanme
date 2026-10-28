@@ -2494,6 +2494,7 @@ async def _marketo_page(
 ):
     counts = await marketo_sync.event_counts(db, event.id)
     rows, total = await marketo_sync.event_rows(db, event.id, state=state)
+    notes_cut = await marketo_sync.leads_with_notes_cut(db, [lead for _, lead in rows])
     fp = marketo.connection_fingerprint(settings)
     check_current = marketo_sync.check_current(event)
     shown = values if values is not None else _marketo_values(event)
@@ -2527,6 +2528,7 @@ async def _marketo_page(
                 "help": _HOLD_HELP.get(row.hold_reason),
                 "attempts": _attempts(row),
                 "last_attempt": _local(row.last_attempt_at, event.timezone),
+                "notes_cut": lead.id in notes_cut,
             }
             for row, lead in rows
         ],
@@ -2802,6 +2804,7 @@ async def event_marketo_preview(
         state_labels=_MARKETO_STATES,
         hold_labels=_HOLD_LABELS,
         simulated=settings.marketo_provider == "stub",
+        notes_max_bytes=settings.marketo_conference_notes_max_bytes,
     )
 
 

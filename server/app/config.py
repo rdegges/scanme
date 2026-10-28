@@ -128,6 +128,9 @@ class Settings(BaseSettings):
     marketo_client_secret: str = ""
     marketo_field_conference_notes: str = ""
     marketo_field_list_upload_opt_in: str = ""
+    # The push cuts Conference Notes to this many UTF-8 bytes so a long note still fits the
+    # Marketo field and the CRM field it syncs to; the CSV keeps the notes whole.
+    marketo_conference_notes_max_bytes: int = 30000
     marketo_max_tries: int = 5
     # Bounds three 30-second calls plus slack (MKT-3 creation lease).
     marketo_lease_seconds: int = 120
@@ -264,6 +267,15 @@ class Settings(BaseSettings):
     def _positive_enrichment_bound(cls, v: int, info) -> int:
         if v < 1:
             raise ValueError(f"{info.field_name.upper()} must be at least 1")
+        return v
+
+    @field_validator("marketo_conference_notes_max_bytes")
+    @classmethod
+    def _bounded_notes_bytes(cls, v: int) -> int:
+        if not 1 <= v <= 30000:
+            raise ValueError(
+                "MARKETO_CONFERENCE_NOTES_MAX_BYTES must be at least 1 and at most 30000"
+            )
         return v
 
     @field_validator("marketo_max_tries", "marketo_lease_seconds")
