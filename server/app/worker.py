@@ -7,9 +7,8 @@ hasn't already edited, routing low-confidence/incomplete results to needs_review
 retaining the original for human review. `ping` remains for broker liveness checks.
 
 Two arq workers run from this module. `WorkerSettings` runs extraction, enrichment and the
-storage sweeps. `MarketoWorkerSettings` runs only the Marketo jobs (the crons and the program
-cache refresh), on its own queue and its own service, so a burst of extraction work cannot hold
-them up.
+storage sweeps. `MarketoWorkerSettings` runs only the Marketo crons, on its own queue and its
+own service, so a burst of extraction work cannot hold them up.
 
 Single-tenant: the worker reads/writes with a plain session (one deployment = one company,
 no RLS), so a future GC sweep can scan all queued jobs / orphaned images freely.
@@ -781,10 +780,10 @@ class WorkerSettings:
 
 
 class MarketoWorkerSettings:
-    """The Marketo sweep, backstop (with the purge) and sync crons, the program cache refresh,
-    and the Marketo client. Run one instance. The `marketo_sync` rows in Postgres are the
-    queue; arq only schedules the runs, so a lost Redis job loses no work. With Marketo disabled
-    the worker stays up and the crons find nothing to do."""
+    """The Marketo sweep, backstop (with the purge) and sync crons, and the Marketo client. Run
+    one instance. The `marketo_sync` rows in Postgres are the queue; arq only schedules the
+    runs, so a lost Redis job loses no work. With Marketo disabled the worker stays up and the
+    crons find nothing to do."""
 
     queue_name = "arq:marketo"
     on_startup = marketo_startup
