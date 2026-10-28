@@ -58,6 +58,8 @@ _CODES: dict[str, tuple[str, bool, str]] = {
     "1006": ("record", False, "field not found"),
     "1007": ("record", False, "more than one person matches"),
     "1037": ("record", False, "already at or past this program status"),
+    # The member status is not one of the program channel's: the event's settings, not the lead.
+    "1025": ("config", False, "program status not found"),
     "702": ("not_found", False, "no data found for the search"),
     "http_5xx": ("transient", True, "Marketo server error"),
     "http_status": ("protocol", False, "unexpected HTTP status from Marketo"),
@@ -84,21 +86,25 @@ class MarketoError(Exception):
     `unknown`, so no free text reaches the message. Only the implicit context is suppressed:
     `raise MarketoError(...) from exc` still prints the cause, so code that raises one inside
     an `except` block must use `from None`. The live client's __cause__/__context__ walk test
-    (A1b) enforces that."""
+    (A1b) enforces that.
 
-    def __init__(self, code: str | int):
+    `operation` names the request that failed when the client knows it: "token" for the token
+    endpoint, so a caller tells refused credentials from a REST call's `http_status`."""
+
+    def __init__(self, code: str | int, operation: str | None = None):
         code = str(code)
         if code not in _CODES and not _NUMERIC_CODE.fullmatch(code):
             code = "unknown"
         self.kind, self.retryable, message = _CODES.get(code, _UNKNOWN)
         self.code = code
+        self.operation = operation
         super().__init__(f"Marketo {code}: {message}")
         self.__suppress_context__ = True
 
     def __reduce__(self):
         # Rebuild from the code, not the formatted message, so a pickled copy (arq stores a
         # failed job's exception) keeps the same code, kind, and message.
-        return (type(self), (self.code,))
+        return (type(self), (self.code, self.operation))
 
 
 @dataclass(frozen=True)
@@ -1086,11 +1092,11 @@ class LiveMarketoClient:
         except httpx.HTTPError:
             failure = "connection"
         if failure:
-            raise MarketoError(failure)
+            raise MarketoError(failure, operation)
         if response.status_code >= 500:
-            raise MarketoError("http_5xx")
+            raise MarketoError("http_5xx", operation)
         if not 200 <= response.status_code < 300:
-            raise MarketoError("http_status")
+            raise MarketoError("http_status", operation)
         try:
             body = response.json()
         except _PARSE_ERRORS:

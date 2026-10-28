@@ -249,6 +249,9 @@ class Event(Base):
     marketo_program_url: Mapped[str | None] = mapped_column(Text)
     marketo_sfdc_campaign_id: Mapped[str | None] = mapped_column(Text)
     marketo_sfdc_campaign_name: Mapped[str | None] = mapped_column(Text)
+    # When Marketo refused the program or the member status in a push (a config error): the
+    # event's rows hold `marketo_config` until a passing Check clears it.
+    marketo_config_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Look up a missing work email for this event's new leads (spec ENR-2). Off by default:
     # each lookup sends the attendee's name and company to the enrichment providers.
     auto_enrich: Mapped[bool] = mapped_column(

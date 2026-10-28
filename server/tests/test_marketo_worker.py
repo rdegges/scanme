@@ -303,14 +303,14 @@ async def test_a_failed_lookup_on_a_membership_resume_is_a_membership_failure(st
             db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id
         )
     await sweep_marketo_eligibility({})
-    stub.fail_next("lookup", MarketoError("603"))
+    stub.fail_next("lookup", MarketoError("1003"))
     stub.calls.clear()
     await _run(stub)
     assert stub.calls == ["lookup"]
     row = await _row(lead_id)
     assert (row.state, row.phase) == ("failed", "upserted")
     assert (row.upsert_outcome, row.upsert_code) == ("created", None)  # the upsert stands
-    assert (row.membership_outcome, row.membership_code) == ("failed", 603)
+    assert (row.membership_outcome, row.membership_code) == ("failed", 1003)
 
 
 async def test_mixed_1037_and_error_membership_results_in_one_batch(stub):
@@ -605,11 +605,11 @@ async def test_an_email_the_lookup_cannot_carry_fails_its_row_only(stub):
 async def test_a_failed_lookup_survives_a_hold_until_retry(stub):
     owner = await _owner()
     event_id, lead_id = await _queued(owner, stub.fingerprint)
-    stub.fail_next("lookup", MarketoError("603"))
+    stub.fail_next("lookup", MarketoError("1003"))
     await _run(stub)
     row = await _row(lead_id)
-    assert (row.state, row.upsert_outcome, row.upsert_code) == ("failed", "failed", 603)
-    assert row.last_error == str(MarketoError("603"))
+    assert (row.state, row.upsert_outcome, row.upsert_code) == ("failed", "failed", 1003)
+    assert row.last_error == str(MarketoError("1003"))
     # A hold that comes and goes (the event off, then on) does not send it again.
     await _sql("UPDATE event SET marketo_enabled = false WHERE id = :id", id=event_id)
     await sweep_marketo_eligibility({})

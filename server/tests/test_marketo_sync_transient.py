@@ -160,7 +160,7 @@ async def test_each_transient_error_refunds_the_attempt_and_counts_one_more(
     assert _wait(row) == timedelta(seconds=240)  # 30 s doubled for the 3 before it
 
 
-@pytest.mark.parametrize("code", ["603", "http_status", "malformed", "program_not_found", "1003"])
+@pytest.mark.parametrize("code", ["http_status", "malformed", "1003"])
 async def test_any_other_error_still_fails_the_row_and_ends_the_errors_in_a_row(stub, code):
     owner = await _owner()
     _, lead_id = await _queued(owner, stub.fingerprint)

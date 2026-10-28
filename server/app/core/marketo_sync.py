@@ -15,9 +15,11 @@ Locks: the sweep and the claim never wait on a lock. They take events (key share
 simply left for the next run. Everyone else follows the total order lead -> capture_image ->
 marketo_sync -> marketo_person, and several sync rows are always locked in lead id order.
 
-Holds the sweep derives: disabled, connection_changed, duplicate, no_email, the consent holds,
-review, extraction_pending. Holds only the worker can decide (it needs a Marketo lookup or the
-person bindings it maintains) stay until the lead or its group changes: `WORKER_HOLDS`.
+Holds the sweep derives: disabled, connection_changed, marketo_config, duplicate, no_email, the
+consent holds, review, extraction_pending. Holds only the worker can decide (it needs a Marketo
+lookup or the person bindings it maintains) stay until the lead or its group changes:
+`WORKER_HOLDS`. The worker also pauses an event on a config error (`marketo_config`), which the
+sweep then derives until a passing Check.
 """
 
 from __future__ import annotations
@@ -99,6 +101,7 @@ HOLD_REASONS = (
     "marketo_person_collision",
     "marketo_email_conflict",
     "connection_changed",
+    "marketo_config",
     "disabled",
 )
 WORKER_HOLDS = frozenset(
@@ -109,7 +112,7 @@ WORKER_HOLDS = frozenset(
         "marketo_email_conflict",
     }
 )
-_GATE_HOLDS = ("disabled", "connection_changed")
+_GATE_HOLDS = ("disabled", "connection_changed", "marketo_config")
 # Template column -> standard Marketo REST field (MKT-1). Campaign Member Status is not a lead
 # field: it is the membership call. The two custom fields come from settings.
 _REST_FIELDS = {
@@ -216,6 +219,8 @@ def _gate(event: Event, connection_id: uuid.UUID, connection: Connection) -> str
         return "connection_changed"  # until a Check adopts the event's rows
     if not event_live(event, connection.fp):
         return "disabled"  # unchecked, or checked for another connection/program/status
+    if event.marketo_config_failed_at is not None:
+        return "marketo_config"  # Marketo refused the program or status: until a Check passes
     return None
 
 
@@ -483,6 +488,7 @@ async def sweep_marketo_eligibility(
         (Event.marketo_enabled.is_(False), "disabled"),
         (s.connection_id != connection.id, "connection_changed"),
         (not_(Lead.event_id == any_(_uuid_array(live))), "disabled"),
+        (Event.marketo_config_failed_at.is_not(None), "marketo_config"),
         else_=None,
     )
     gate_held = and_(s.state == "held", s.hold_reason.in_(_GATE_HOLDS))
@@ -807,7 +813,9 @@ async def check_event(
     connection are still the ones that were checked. So call this outside a request
     transaction. A failed Check raises the client's MarketoError and stores nothing; a passing
     one also stores the program it read on the event (name, type, channel, URL, SFDC campaign),
-    and the program and channel in the program cache. With
+    and the program and channel in the program cache. It also ends a config pause: the rows
+    held `marketo_config` queue again at the next sweep, and rows that a config error failed
+    queue again now. With
     `expected_revision`, it checks only the revision the caller showed: the revision is read
     with the program and the status, before any call, and before the registry update, which
     disables the event (and so moves its revision) when the connection has just changed.
@@ -846,6 +854,7 @@ async def check_event(
         stamp = now()
         event.marketo_checked_at = stamp
         event.marketo_check_digest = check_digest(connection.fp, program_id, member_status)
+        event.marketo_config_failed_at = None  # Marketo takes this program and status now
         # The program's name is the event's campaign (events.campaign_for), so a Check that
         # changes what an event response shows moves the revision, and a form opened before it
         # gets the conflict panel. A re-Check that reads the same program moves nothing.
@@ -863,6 +872,7 @@ async def check_event(
             event_ops.bump(event)
         await db.flush()
         adopted = await adopt_connection(db, event, connection)
+        await _release_config_failures(db, event.id)
         from app.core import marketo_assets  # it imports this module
 
         await marketo_assets.store_checked(db, connection.id, checked)
@@ -951,6 +961,52 @@ async def adopt_connection(db: AsyncSession, event: Event, connection: Connectio
         _apply(row, _decide(row, lead, event, connection, facts), lead, stamp, before)
     await db.flush()
     return len(rows)
+
+
+async def _release_config_failures(db: AsyncSession, event_id: uuid.UUID) -> int:
+    """After a passing Check: the event's rows that a config error failed (before such an
+    error paused the event instead) queue again, as at an admin Retry, and a failed outcome
+    goes back to NULL with its code, so a hold that comes and goes cannot restore the failure.
+    Such a row that a hold took meanwhile (a gate or a lead hold keeps the failed outcome)
+    keeps its hold, loses the failure, and is marked for the sweep. The caller holds the event
+    lock. Returns the number of rows."""
+    s = MarketoSync
+    failed = or_(s.upsert_outcome == "failed", s.membership_outcome == "failed")
+    ids = list(
+        (
+            await db.execute(
+                select(s.lead_id)
+                .where(
+                    s.event_id == event_id,
+                    or_(s.state == "failed", and_(s.state == "held", failed)),
+                    or_(s.last_error.in_(CONFIG_ERRORS), s.membership_code == 1025),
+                )
+                .order_by(s.lead_id)
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    if ids:
+        await db.execute(
+            update(s)
+            .where(s.lead_id == any_(_uuid_array(ids)))
+            .values(
+                state=case((s.state == "held", s.state), else_="queued"),
+                attempts=0,
+                retries=0,
+                claim_at=None,
+                last_error=None,
+                upsert_outcome=_unless_failed(s.upsert_outcome, s.upsert_outcome),
+                upsert_code=_unless_failed(s.upsert_outcome, s.upsert_code),
+                membership_outcome=_unless_failed(s.membership_outcome, s.membership_outcome),
+                membership_code=_unless_failed(s.membership_outcome, s.membership_code),
+                next_attempt_at=case((s.state == "held", s.next_attempt_at), else_=func.now()),
+                queued_at=case((s.state == "held", s.queued_at), else_=func.now()),
+                updated_at=case((s.state == "held", s.updated_at), else_=func.now()),
+                reevaluate_at=func.clock_timestamp(),
+            )
+        )
+    return len(ids)
 
 
 # --- the retired-connection purge (MKT-3) --------------------------------------------------- #
@@ -1261,6 +1317,7 @@ async def release_claim(
     not_before: Any = None,
     error: str | None = None,
     looked_up: bool = False,
+    retried: bool = False,
 ) -> bool:
     """Give a claimed row back before anything was disclosed: held with the reason a
     re-validation found, or queued again. The claim does not count as an attempt, because
@@ -1269,8 +1326,9 @@ async def release_claim(
     time it had before the claim (the claim never writes it), unless `not_before` sets a
     throttle's backoff or a lease's wait. `error` is a fixed
     message for `last_error`; `looked_up` dates a hold that a Marketo lookup decided
-    (`last_attempt_at` is a suppression's as-of). False when the claim was taken over: then
-    nothing is written."""
+    (`last_attempt_at` is a suppression's as-of); `retried` counts one more error in a row
+    (`retries`), for a run that a connection-wide error stopped. False when the claim was
+    taken over: then nothing is written."""
     if hold_reason is not None and hold_reason not in HOLD_REASONS:
         raise ValueError(f"unknown hold reason {hold_reason!r}")
     s = MarketoSync
@@ -1288,6 +1346,8 @@ async def release_claim(
         values["last_error"] = error
     if looked_up:
         values["last_attempt_at"] = func.now()
+    if retried:
+        values["retries"] = s.retries + 1
     released = await db.execute(
         update(s).where(_fenced(claim)).values(**values).returning(s.lead_id)
     )
@@ -1446,6 +1506,22 @@ EMAIL_NOT_LOOKUP_SAFE = "email_not_lookup_safe: an email with a comma cannot be 
 UNEXPECTED_ERROR = "unexpected_error"
 # Marketo's own limits: they say nothing about the row, so they cost it no attempt.
 _THROTTLES = frozenset({"rate_limit", "concurrency", "quota"})
+# Errors that every request on this connection would get (BDFL M6): Marketo denies the API user
+# (603), or the token endpoint refuses scanme's credentials. Its `http_status` is told from a
+# REST call's by the operation that raised it. Rows that wait after one have this `last_error`.
+TOKEN_REFUSED = (
+    "token_refused: Marketo issued no access token; check the client id, secret, and base URL"
+)
+CONNECTION_ERRORS = (str(MarketoError("603")), TOKEN_REFUSED)
+# Errors about the event's program or member status, not the lead: they pause the event.
+CONFIG_CODES = (
+    "program_not_found",
+    "status_not_found",
+    "channel_not_found",
+    "unsupported_channel_name",
+    "1025",
+)
+CONFIG_ERRORS = tuple(str(MarketoError(code)) for code in CONFIG_CODES)
 
 
 def backoff(error: MarketoError, attempts: int) -> timedelta:
@@ -1506,12 +1582,57 @@ class _Checked:
 
 
 class _Stop(Exception):
-    """End the run: Marketo throttled it or the daily budget is spent (`error`), or the
-    20-second window or the run's deadline is spent (None)."""
+    """End the run: Marketo throttled it or the daily budget is spent (`error`); the 20-second
+    window or the run's deadline is spent, or a Marketo-side transient error ended a call
+    (neither); or a connection-wide error ended a call (`pause`: the wait and the message)."""
 
-    def __init__(self, error: MarketoError | None = None):
+    def __init__(
+        self, error: MarketoError | None = None, *, pause: tuple[timedelta, str] | None = None
+    ):
         super().__init__()
         self.error = error
+        self.pause = pause
+
+    def given_back(self) -> dict[str, Any]:
+        """`release_claim`'s arguments for each row the stopped run gives back. After a
+        connection-wide error every row waits the one pause, so the connection is tried again
+        once, not row by row, and counts one more error in a row."""
+        if self.pause is not None:
+            delay, message = self.pause
+            return {"not_before": func.now() + delay, "error": message, "retried": True}
+        if self.error is None:
+            return {}
+        # A throttle's backoff does not grow with the attempts.
+        return {"not_before": func.now() + backoff(self.error, 0), "error": str(self.error)}
+
+
+def _connection_error(error: MarketoError) -> str | None:
+    """The `last_error` of a connection-wide error (CONNECTION_ERRORS), or None."""
+    if error.code == "603":
+        return str(error)
+    if error.code == "http_status" and error.operation == "token":
+        return TOKEN_REFUSED
+    return None
+
+
+async def _connection_paused(db: AsyncSession, connection: Connection) -> bool:
+    """A connection-wide error stopped an earlier run and its wait is not over: a row of this
+    connection waits after one. Read-only."""
+    s = MarketoSync
+    return bool(
+        (
+            await db.execute(
+                select(
+                    exists().where(
+                        s.connection_id == connection.id,
+                        s.state == "queued",
+                        s.last_error.in_(CONNECTION_ERRORS),
+                        s.next_attempt_at > func.now(),
+                    )
+                )
+            )
+        ).scalar()
+    )
 
 
 def _code(code: str | None) -> int | None:
@@ -1556,6 +1677,24 @@ def _requeued(delay: timedelta, error: str | None) -> dict[str, Any]:
     return {
         "state": case((s.attempts >= settings.marketo_max_tries, "failed"), else_="queued"),
         "next_attempt_at": func.now() + delay,
+        "last_error": error,
+        "last_attempt_at": func.now(),
+    }
+
+
+def _config_held(error: str) -> dict[str, Any]:
+    """Held `marketo_config` after a config error: the event's settings are at fault, not the
+    row, so the attempt is refunded, and a failed outcome of an earlier try is retired, as at
+    a transient error, so the row never fails for it."""
+    s = MarketoSync
+    return {
+        "state": "held",
+        "hold_reason": "marketo_config",
+        "attempts": func.greatest(s.attempts - 1, 0),
+        "upsert_outcome": _unless_failed(s.upsert_outcome, s.upsert_outcome),
+        "upsert_code": _unless_failed(s.upsert_outcome, s.upsert_code),
+        "membership_outcome": _unless_failed(s.membership_outcome, s.membership_outcome),
+        "membership_code": _unless_failed(s.membership_outcome, s.membership_code),
         "last_error": error,
         "last_attempt_at": func.now(),
     }
@@ -1654,6 +1793,7 @@ class _Run:
         self.start = len(client.calls)
         self.deadline = time.monotonic() + RUN_DEADLINE_SECONDS
         self.synced = 0
+        self.retries = 0  # the most errors in a row of a claimed row: a pause's backoff
         self.open: dict[uuid.UUID, _Push] = {}
         self.moved: set[uuid.UUID] = set()  # persons whose email this run moved
         # The rows of the last request sent, until the next one: Marketo may have them.
@@ -1729,17 +1869,13 @@ class _Run:
         for push in pushes:
             self.open.pop(push.claim.lead_id, None)
 
-    async def give_back(self, claims, error: MarketoError | None) -> None:
+    async def give_back(self, claims, stop: _Stop | None) -> None:
         """Rows this run will not reach, untouched by Marketo: queued again with the attempt
-        refunded, after a throttle's backoff when there was one."""
+        refunded, after the stop's backoff when it has one (`_Stop.given_back`)."""
+        values = {} if stop is None else stop.given_back()
         async with self.sessions() as db, db.begin():
             for claim in sorted(claims, key=lambda c: c.lead_id):
-                await release_claim(
-                    db,
-                    claim,
-                    not_before=None if error is None else func.now() + backoff(error, 0),
-                    error=None if error is None else str(error),
-                )
+                await release_claim(db, claim, **values)
 
     async def cancelled(self, claims) -> None:
         """Shutdown, or the cron's timeout, cancelled the run. Every claimed row it has not
@@ -1768,14 +1904,7 @@ class _Run:
             try:
                 async with self.sessions() as db, db.begin():
                     for push in sorted(pending, key=lambda p: p.claim.lead_id):
-                        await release_claim(
-                            db,
-                            push.claim,
-                            not_before=None
-                            if stop.error is None
-                            else func.now() + backoff(stop.error, push.claim.attempts),
-                            error=None if stop.error is None else str(stop.error),
-                        )
+                        await release_claim(db, push.claim, **stop.given_back())
                     await _release_leases(db, pending)
             except Exception as exc:  # noqa: BLE001 — logged; the stale reclaim takes them
                 logger.error(
@@ -2124,12 +2253,29 @@ class _Run:
         return [x for x in pushes if x not in lost]
 
     async def _failed(self, pushes, error: MarketoError, *, stage: str) -> None:
-        """A failed call. A throttle ends the run (every open row goes back with the backoff);
-        a Marketo-side transient error (5xx, timeout, connection, 601/602) queues the rows again
-        with the attempt refunded and a growing backoff, forever; anything else fails the rows,
-        with the code and its fixed message only."""
+        """A failed call. A throttle ends the run (every open row goes back with the backoff).
+        A connection-wide error (CONNECTION_ERRORS) ends it too: every row the run holds goes
+        back with the attempt refunded, one more error in a row, and one capped wait, and no
+        run claims a row of the connection until that wait is over (BDFL M6). A Marketo-side
+        transient error (5xx, timeout, connection, 601/602) queues the call's rows again with
+        the attempt refunded and a growing backoff, forever, and ends the run: Marketo is
+        likely down for every request, so the rows not sent go back as they were, for the
+        next tick. A config error pauses the event (`_pause_event`) and the run goes on with
+        the other events. Anything else fails the rows, with the code and its fixed message
+        only."""
         if error.kind in _THROTTLES:
             raise _Stop(error)
+        refused = _connection_error(error)
+        if refused is not None:
+            delay = transient_backoff(self.retries)
+            logger.warning(
+                "marketo sync: %s; the run stops and its rows wait %d s",
+                refused, delay.total_seconds(),
+            )
+            raise _Stop(pause=(delay, refused))
+        if error.kind == "config":
+            await self._pause_event(pushes, error)
+            return
         failed_upsert = {"upsert_outcome": "failed", "upsert_code": _code(error.code)}
         failed_membership = {
             "membership_outcome": "failed",
@@ -2156,6 +2302,35 @@ class _Run:
                         **outcome,
                     }
                 await _finish(db, push.claim, **values)
+            await _release_leases(db, pushes)
+        self._drop(pushes)
+        if error.retryable:
+            raise _Stop()
+
+    async def _pause_event(self, pushes, error: MarketoError) -> None:
+        """Marketo refused the event's program or member status (BDFL M6): the event records
+        it, unless its settings changed since the claim or a Check passed after the claim
+        (the error is about Marketo as it was before that Check), and the call's rows hold
+        `marketo_config` until a passing Check. The re-validation before each later call
+        (`_gate`) holds the event's other rows with no call, and the sweep holds the rest."""
+        claim = pushes[0].claim
+        async with self.sessions() as db, db.begin():
+            # The event, then its sync rows: the order of a settings save.
+            await db.execute(
+                update(Event)
+                .where(
+                    Event.id == claim.event_id,
+                    Event.marketo_config_generation == claim.generation,
+                    or_(
+                        Event.marketo_checked_at.is_(None),
+                        Event.marketo_checked_at
+                        < select(MarketoSync.claim_at).where(_fenced(claim)).scalar_subquery(),
+                    ),
+                )
+                .values(marketo_config_failed_at=func.now())
+            )
+            for push in sorted(pushes, key=lambda x: x.claim.lead_id):
+                await _finish(db, push.claim, **_config_held(str(error)))
             await _release_leases(db, pushes)
         self._drop(pushes)
 
@@ -2274,8 +2449,20 @@ class _Run:
                 _membership_request,
                 same_payload=False,
             )
+            refused = next(
+                (
+                    r.code
+                    for r in results or []
+                    if r.status == "failed" and r.code and MarketoError(r.code).kind == "config"
+                ),
+                None,
+            )
             if error is not None:
                 await self._failed(rows, error, stage="membership")
+            elif refused is not None:
+                # A record refused for the program's status is the event's settings at fault:
+                # it pauses the event like the same code for the whole call.
+                await self._failed(rows, MarketoError(refused), stage="membership")
             elif rows:
                 await self._checkpoint_membership(rows, results)
 
@@ -2698,12 +2885,18 @@ async def sync_marketo_leads(
     """One run of the sync worker (MKT-4): claim due rows, then push them event by event:
     (1) re-validate, (2) resolve persons (bindings, holds, creation leases, the lookup),
     (3) re-validate, renew the leases, upsert both partitions, checkpoint, (4) re-validate,
-    membership, checkpoint. Rows the run does not reach (the call budget, or a throttle) go
-    back queued with their attempt refunded, and so do the unsent rows of a cancelled run
-    (`_Run.cancelled`)."""
+    membership, checkpoint. Rows the run does not reach (the call budget, a throttle, a
+    Marketo-side transient error, or a connection-wide error) go back queued with their attempt
+    refunded, and so do the unsent rows of a cancelled run (`_Run.cancelled`). While rows wait
+    after a connection-wide error, a run claims nothing and makes no call."""
     run = _Run(client, connection, sessions)
     async with sessions() as db, db.begin():
         await remove_abandoned_persons(db)
+    async with sessions() as db:
+        if await _connection_paused(db, connection):
+            # Every request would get the same error until the wait is over, and the
+            # instance's daily quota is shared: no claim, so no call.
+            return SyncRun(claimed=0, synced=0, calls=0)
     claims: list[Claim] = []
     pending: list[list[Claim]] = []
     stop: _Stop | None = None
@@ -2711,6 +2904,7 @@ async def sync_marketo_leads(
     try:
         async with sessions() as db, db.begin():
             claims = await claim_rows(db, limit=limit)
+            run.retries = max((c.retries for c in claims), default=0)
             # The claim never writes `next_attempt_at` (claim_rows' invariant), and a refund keeps
             # it, so it is the due time from before the claim: the only key of the event order.
             due = dict(
@@ -2738,7 +2932,7 @@ async def sync_marketo_leads(
                 # A failed give-back is logged by class only (a database error's text can
                 # carry a lead's values), and the next batches are still given back.
                 try:
-                    await run.give_back(batch, stop.error)
+                    await run.give_back(batch, stop)
                 except Exception as exc:  # noqa: BLE001 — logged; the stale reclaim takes them
                     logger.error(
                         "marketo sync: rows not given back (%s); they go stale",
@@ -3043,8 +3237,9 @@ async def event_rows(
 # --- health (MKT-5 amendment) ------------------------------------------------------------- #
 
 # Holds that mean the push itself is stuck, not that the lead waits for a person: a row held
-# for one of them is unsynced, and the Marketo page counts it as paused.
-PAUSED_HOLDS: tuple[str, ...] = ()
+# for one of them is unsynced, and the Marketo page counts it as paused. Both wait for a Check:
+# under the current connection, or with a program and status that Marketo takes.
+PAUSED_HOLDS: tuple[str, ...] = ("connection_changed", "marketo_config")
 _UNSYNCED = ("queued", "running", "failed")
 
 
