@@ -10,6 +10,7 @@
 {% if saved %}<p class="status" role="status">Event saved.</p>{% endif %}
 <p class="intro">{{ dates }} · {{ zone }}{% if event.location %} · {{ event.location }}{% endif %} · <span class="badge">{{ event.status | capitalize }}</span></p>
 {% if event.description %}<p>{{ event.description }}</p>{% endif %}
+{% if marketo_target %}<p>Marketo: <a href="/admin/events/{{ event.id }}/marketo">{{ marketo_target }}</a></p>{% endif %}
 <section class="card" aria-labelledby="totals-title">
   <h2 id="totals-title" class="card-title">Totals</h2>
   <dl class="stat-grid">

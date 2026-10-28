@@ -63,6 +63,7 @@ from app.core.marketo import (
     MAX_BATCH_RECORDS,
     MarketoClient,
     MarketoError,
+    ProgramInfo,
     chunk_records,
     connection_fingerprint,
 )
@@ -393,6 +394,7 @@ async def _disable_for_new_connection(db: AsyncSession) -> None:
                     Event.marketo_enabled.is_(True),
                     Event.marketo_checked_at.is_not(None),
                     Event.marketo_check_digest.is_not(None),
+                    Event.marketo_program_name.is_not(None),
                 )
             )
             .order_by(Event.id)
@@ -407,11 +409,14 @@ async def _disable_for_new_connection(db: AsyncSession) -> None:
                 ("marketo_enabled", event.marketo_enabled),
                 ("marketo_checked_at", event.marketo_checked_at is not None),
                 ("marketo_check_digest", event.marketo_check_digest is not None),
+                # What the old instance's Check read is not this instance's program.
+                ("marketo_program_snapshot", event.marketo_program_name is not None),
             )
             if was_set
         ]
         event.marketo_enabled = False
         event.marketo_checked_at = event.marketo_check_digest = None
+        _set_snapshot(event, None)
         event.marketo_config_generation += 1
         event_ops.bump(event)
         await db.flush()
@@ -645,6 +650,9 @@ class MarketoUnavailable(Exception):
 
 
 _MAX_PROGRAM_ID = 2**31 - 1  # INTEGER
+# pg_advisory_xact_lock(space, program id): two saves that pick one program take turns, so the
+# second sees the first's link. Two-key locks never meet the one-key locks used elsewhere.
+_PROGRAM_LOCK_SPACE = int.from_bytes(b"mkpg", "big")
 
 
 def _clean(program_id: int | None, member_status: str | None) -> tuple[int | None, str | None]:
@@ -659,6 +667,16 @@ def _clean(program_id: int | None, member_status: str | None) -> tuple[int | Non
     if member_status is not None and len(member_status) > 80:
         raise MarketoSettingsInvalid("Enter a member status of 80 characters or fewer.")
     return program_id, member_status
+
+
+def _set_snapshot(event: Event, program: ProgramInfo | None) -> None:
+    """The program as a passing Check saw it, or nothing (None)."""
+    event.marketo_program_name = program and program.name
+    event.marketo_program_type = program and program.type
+    event.marketo_program_channel = program and program.channel
+    event.marketo_program_url = program and program.url
+    event.marketo_sfdc_campaign_id = program and program.sfdc_id
+    event.marketo_sfdc_campaign_name = program and program.sfdc_name
 
 
 async def _mark_event(db: AsyncSession, event_id: uuid.UUID) -> None:
@@ -682,7 +700,8 @@ async def set_marketo_settings(
 
     A new program or status clears the stored Check and disables the event, whatever the form
     asked: the Check proved the old target only. `enabled` can become true only with a stored
-    Check for this connection, program, and status. Every change bumps
+    Check for this connection, program, and status. A new program id clears what the last
+    Check saw of the old one, and is refused while another event has it. Every change bumps
     `marketo_config_generation` and marks the event's sync rows for the sweep.
 
     Raises MarketoSettingsInvalid, MarketoCheckRequired, events.EventNotFound / EventChanged."""
@@ -693,6 +712,25 @@ async def set_marketo_settings(
     changed = []
     if program_id != event.marketo_program_id:
         changed.append("marketo_program_id")
+        linked = None
+        if program_id is not None:
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(:space, :program)"),
+                {"space": _PROGRAM_LOCK_SPACE, "program": program_id},
+            )
+            linked = (
+                await db.execute(
+                    select(Event.name)
+                    .where(Event.marketo_program_id == program_id, Event.id != event.id)
+                    .order_by(Event.created_at)
+                    .limit(1)
+                )
+            ).scalar()
+        if linked is not None:
+            raise MarketoSettingsInvalid(
+                f"Program {program_id} is already linked to the event “{linked}”. One Marketo "
+                "program belongs to one event."
+            )
     if member_status != event.marketo_member_status:
         changed.append("marketo_member_status")
     if bool(dry_run) != event.marketo_dry_run:
@@ -722,6 +760,8 @@ async def set_marketo_settings(
         return event
     if retarget:
         event.marketo_checked_at = event.marketo_check_digest = None
+    if "marketo_program_id" in changed:
+        _set_snapshot(event, None)
     event.marketo_program_id, event.marketo_member_status = program_id, member_status
     event.marketo_dry_run, event.marketo_enabled = bool(dry_run), bool(enabled)
     event.marketo_config_generation += 1
@@ -765,7 +805,8 @@ async def check_event(
     first, and the result is stored in a second transaction only if the settings and the
     connection are still the ones that were checked. So call this outside a request
     transaction. A failed Check raises the client's MarketoError and stores nothing; a passing
-    one also stores the program and channel it read in the program cache. With
+    one also stores the program it read on the event (name, type, channel, URL, SFDC campaign),
+    and the program and channel in the program cache. With
     `expected_revision`, it checks only the revision the caller showed: the revision is read
     with the program and the status, before any call, and before the registry update, which
     disables the event (and so moves its revision) when the connection has just changed.
@@ -804,6 +845,7 @@ async def check_event(
         stamp = now()
         event.marketo_checked_at = stamp
         event.marketo_check_digest = check_digest(connection.fp, program_id, member_status)
+        _set_snapshot(event, checked and checked.program)
         await db.flush()
         adopted = await adopt_connection(db, event, connection)
         from app.core import marketo_assets  # it imports this module

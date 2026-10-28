@@ -58,7 +58,13 @@ from app.core.marketo import (
 )
 from app.core.security import now
 from app.database import SessionLocal
-from app.models import MarketoChannel, MarketoConnection, MarketoProgram, MarketoProgramRefresh
+from app.models import (
+    Event,
+    MarketoChannel,
+    MarketoConnection,
+    MarketoProgram,
+    MarketoProgramRefresh,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -545,6 +551,89 @@ async def summary(db: AsyncSession) -> Summary | None:
         failures=state.failures,
         folders_changed=state.folders != _folders_key(settings.marketo_program_folders),
         setting_stop=state.stop in _SETTING_STOPS,
+    )
+
+
+# --- the event Marketo page's program picker ----------------------------------------------- #
+
+# Matches the picker lists at most; a search narrows the rest.
+PICKER_LIMIT = 50
+_MAX_PROGRAM_ID = 2**31 - 1  # INTEGER
+
+
+@dataclass(frozen=True)
+class PickerProgram:
+    program_id: int
+    name: str
+    type: str
+    channel: str
+    linked_to: str | None  # the name of another event that has this program
+
+
+@dataclass(frozen=True)
+class Picker:
+    programs: list[PickerProgram]  # newest first, at most PICKER_LIMIT
+    more: bool  # more programs match than are listed
+    channels: list[str]  # every channel in the list, for the filter
+    cached: int  # programs in the list at all
+    refreshed_at: datetime | None  # when the last complete refresh started
+
+
+def _like(text: str) -> str:
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+async def picker(
+    db: AsyncSession, event_id: uuid.UUID, *, q: str = "", channel: str = ""
+) -> Picker | None:
+    """Read-only, for the event Marketo page; None with Marketo disabled. The cached programs
+    whose name contains `q` (any case), or whose id is `q`, in `channel` when one is given,
+    highest id first: Marketo numbers programs in the order they are created, so that is
+    newest first. A program another event already has comes with that event's name."""
+    fp = connection_fingerprint(settings)
+    if fp is None:
+        return None
+    connection_id = (
+        await db.execute(select(MarketoConnection.id).where(MarketoConnection.connection_fp == fp))
+    ).scalar_one_or_none()
+    if connection_id is None:
+        return Picker([], False, [], 0, None)
+    p = MarketoProgram
+    linked = (
+        select(Event.name)
+        .where(Event.marketo_program_id == p.program_id, Event.id != event_id)
+        .order_by(Event.created_at)
+        .limit(1)
+        .scalar_subquery()
+    )
+    stmt = select(p.program_id, p.name, p.type, p.channel, linked).where(
+        p.connection_id == connection_id
+    )
+    if q:
+        match = p.name.ilike(_like(q), escape="\\")
+        if q.isascii() and q.isdigit() and int(q) <= _MAX_PROGRAM_ID:
+            match = or_(match, p.program_id == int(q))
+        stmt = stmt.where(match)
+    if channel:
+        stmt = stmt.where(p.channel == channel)
+    rows = (
+        await db.execute(stmt.order_by(p.program_id.desc()).limit(PICKER_LIMIT + 1))
+    ).all()
+    channels = (
+        await db.execute(
+            select(distinct(p.channel)).where(p.connection_id == connection_id).order_by(p.channel)
+        )
+    ).scalars()
+    cached = (
+        await db.execute(select(func.count()).where(p.connection_id == connection_id))
+    ).scalar_one()
+    state = await db.get(MarketoProgramRefresh, connection_id)
+    return Picker(
+        programs=[PickerProgram(*row) for row in rows[:PICKER_LIMIT]],
+        more=len(rows) > PICKER_LIMIT,
+        channels=list(channels),
+        cached=cached,
+        refreshed_at=state and state.refreshed_at,
     )
 
 
