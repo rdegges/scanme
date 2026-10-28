@@ -11,7 +11,6 @@ import uuid
 from datetime import timedelta
 
 import httpx
-import pytest
 
 from app.config import settings
 from app.core import marketo_sync
@@ -219,15 +218,7 @@ async def test_a_config_pause_on_one_event_does_not_stop_the_run_for_the_next(st
     assert run.synced == 1
 
 
-@pytest.mark.xfail(
-    reason="PROPOSED CONTRACT (not agreed): a config error from a request sent before a later "
-    "passing Check re-pauses the event; the guard is only marketo_config_generation, which a "
-    "Check of the same program and status does not move",
-    strict=False,
-)
-async def test_PROPOSED_CONTRACT_a_stale_config_error_does_not_undo_a_check_that_passed_during_the_call(  # noqa: E501
-    stub,
-):
+async def test_a_stale_config_error_does_not_undo_a_check_that_passed_during_the_call(stub):
     owner = await _owner()
     event_id, lead_id = await _queued(owner, stub.fingerprint)
     real = stub.set_program_status

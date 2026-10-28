@@ -2309,7 +2309,8 @@ class _Run:
 
     async def _pause_event(self, pushes, error: MarketoError) -> None:
         """Marketo refused the event's program or member status (BDFL M6): the event records
-        it, unless its settings changed since the claim, and the call's rows hold
+        it, unless its settings changed since the claim or a Check passed after the claim
+        (the error is about Marketo as it was before that Check), and the call's rows hold
         `marketo_config` until a passing Check. The re-validation before each later call
         (`_gate`) holds the event's other rows with no call, and the sweep holds the rest."""
         claim = pushes[0].claim
@@ -2320,6 +2321,11 @@ class _Run:
                 .where(
                     Event.id == claim.event_id,
                     Event.marketo_config_generation == claim.generation,
+                    or_(
+                        Event.marketo_checked_at.is_(None),
+                        Event.marketo_checked_at
+                        < select(MarketoSync.claim_at).where(_fenced(claim)).scalar_subquery(),
+                    ),
                 )
                 .values(marketo_config_failed_at=func.now())
             )

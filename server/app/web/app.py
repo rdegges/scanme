@@ -2402,7 +2402,8 @@ _HOLD_HELP = {
     "marketo_config": (
         "Marketo did not find this event’s program, or the member status in the program’s "
         "channel. Correct it in Marketo or in the settings, then run Check: a passing Check "
-        "sends this lead again."
+        "sends this lead again. If you change the settings, turn the push on again after the "
+        "Check."
     ),
     "marketo_suppressed": "scanme does not add this person to the program.",
     "marketo_ambiguous": (

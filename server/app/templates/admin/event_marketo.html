@@ -8,6 +8,7 @@
 {% include "_marketo_simulated.html" %}
 {% if provider == "disabled" %}<p class="notice" role="note">Marketo is off in this deployment (<code>MARKETO_PROVIDER=disabled</code>). An operator turns it on in the server settings. You can still save the program and the status.</p>{% endif %}
 {% if connection_changed %}<p class="notice" role="note">Marketo connection changed — run Check, then turn the push on. Until a Check under the current connection passes, this event’s leads wait and nothing is sent.</p>{% endif %}
+{% if event.marketo_config_failed_at %}<p class="notice" role="note">Marketo refused this event’s program or member status. Correct it in Marketo or below, then run Check. Until a Check passes, this event’s leads wait and nothing is sent.</p>{% endif %}
 {% if notice %}<p class="status" role="status">{{ notice }}</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 {% if conflict %}
