@@ -34,6 +34,7 @@ from tests.test_marketo_live_readonly_guard import (
     Sink,
     probe_client,
     probe_folder,
+    probe_program,
     run_probe,
     script,
 )
@@ -57,9 +58,10 @@ async def client(ledger):
 
 
 async def test_get_program_never_returns_a_program_with_another_id(client, ledger):
-    """DEFECT PROOF. Marketo answering Get Program 1001 with program 999 is an answer the client
-    does not understand (update_by_id treats the same mismatch as `malformed`). Whatever the fix
-    (malformed, program_not_found), the caller must never receive program 999 keyed as 1001."""
+    """REGRESSION (fixed in 97a6cc4). Marketo answering Get Program 1001 with program 999 is
+    an answer the client does not understand (update_by_id treats the same mismatch as
+    `malformed`). Whatever the fix (malformed, program_not_found), the caller must never
+    receive program 999 keyed as 1001."""
     ledger.expect(TOKEN, token())
     ledger.expect(GET_PROGRAM, ok([program_entry(999)]), program_id=1001)
     try:
@@ -137,9 +139,9 @@ async def test_updated_at_never_guesses_an_offset(client, ledger, value, expecte
     ids=["upper-hex", "lower-hex", "second-param"],
 )
 async def test_the_probe_hook_refuses_a_percent_encoded_method_override(query):
-    """DEFECT PROOF. The hook refuses `_method` and `_METHOD` (the PR's own cases) because a
-    GET with a method override is not a plain read. A server decodes `%5Fmethod` to the same
-    parameter name, so the encoded form must be refused too."""
+    """REGRESSION (fixed in 97a6cc4). The hook refuses `_method` and `_METHOD` (the PR's own
+    cases) because a GET with a method override is not a plain read. A server decodes
+    `%5Fmethod` to the same parameter name, so the encoded form must be refused too."""
     fake = Sink()
     request = httpx.Request("GET", f"{BASE}/rest/asset/v1/programs.json?{query}")
     async with probe_client(fake) as http:
@@ -213,11 +215,10 @@ async def test_a_base_url_the_guardrails_refuse_fails_the_probe_before_any_reque
 
 
 async def test_a_tree_of_exactly_the_cap_is_read_not_refused(client, ledger, monkeypatch):
-    """DEFECT PROOF. marketo.py says "5000 folders and programs under one root; a tree past that
-    is refused". A tree of exactly 5000 fills page 25, and list_folders raises `malformed`
-    without asking for the empty page 26 that would end it. lookup() allows "a fifth [page] for
-    an empty last page"; list_folders has no such page. Scaled to a cap of 2 pages: a tree of
-    exactly 2 full pages, then an empty page, must come back whole."""
+    """REGRESSION (fixed in 97a6cc4). marketo.py says "5000 folders and programs under one
+    root; a tree past that is refused". A tree of exactly 5000 fills page 25; list_folders
+    used to raise `malformed` without asking for the empty page 26 that ends it. Scaled to a
+    cap of 2 pages: a tree of exactly 2 full pages, then an empty page, must come back whole."""
     monkeypatch.setattr(client_module, "_MAX_FOLDER_PAGES", 2)
     ledger.expect(TOKEN, token())
     for first in (1, 1 + MAX_ASSET_PAGE):
@@ -296,19 +297,93 @@ async def test_the_stub_refuses_bad_folder_arguments_like_the_live_client(stub, 
     assert stub.calls == []
 
 
-@pytest.mark.parametrize("program_id", [0, -1, True, "1001"])
-async def test_PROPOSED_CONTRACT_the_stub_refuses_a_bad_program_id_like_live(stub, program_id):
-    """Live raises ValueError before sending; the stub answers program_not_found. A caller
-    built against the stub sees a different exception class in production."""
+@pytest.mark.parametrize("program_id", [0, -1, True, "1001", 1.5])
+async def test_the_stub_refuses_a_bad_program_id_like_live(stub, program_id):
+    """Adopted in 97a6cc4: live raises ValueError before sending, and so does the stub, so a
+    caller built against the stub sees the same exception class in production. 1.5 is in the
+    live client's own list of refused ids."""
     with pytest.raises(ValueError):
         await stub.get_program(program_id)
+    assert stub.calls == []
 
 
 @pytest.mark.parametrize("name", ["", "  ", None, "events@booth"])
-async def test_PROPOSED_CONTRACT_the_stub_refuses_a_bad_channel_name_like_live(stub, name):
-    """Live: ValueError for a blank name, `unsupported_channel_name` for one the URL guard
-    refuses. The stub answers `channel_not_found` for all four."""
+async def test_the_stub_refuses_a_bad_channel_name_like_live(stub, name):
+    """Adopted in 97a6cc4. Live: ValueError for a blank name, `unsupported_channel_name` for
+    one the URL guard refuses; the stub now does the same, and sends nothing."""
     with pytest.raises((ValueError, MarketoError)) as raised:
         await stub.get_channel(name)
     if isinstance(raised.value, MarketoError):
         assert raised.value.code == "unsupported_channel_name"
+    assert stub.calls == []
+
+
+# --- re-gate (P9 rework): the probe's own Get Program and the hoisted override check -------- #
+
+
+async def test_the_probe_sample_fails_on_an_answer_about_another_program(capsys):
+    """The probe reads Get Program raw, past the client's new id check, so it carries its own.
+    Browse lists 1001 and Get Program answers with 999: the sample is not understood, so the
+    probe must not print 999's fields as 1001's, and must not PASS."""
+    other = httpx.Response(
+        200, json={"requestId": "r#1", "success": True, "result": [probe_program(999)]}
+    )
+    code, out, fake = await run_probe(capsys, fake=FakeAssets(answers={"program": [other]}))
+    assert code == 1, out
+    assert "FAIL: Marketo malformed" in out and "PASS" not in out
+    assert "program 999" not in out and "program 1001 (Event)" not in out
+    assert fake.names()[-1] == "program"  # it stopped at the first bad sample
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        httpx.Request("POST", f"{BASE}/identity/oauth/token?_method=GET"),
+        httpx.Request("POST", f"{BASE}/identity/oauth/token?%5Fmethod=DELETE"),
+        httpx.Request("GET", f"{BASE}/rest/asset/v1/folders.json?%5F%6D%45%54%48%4F%44=POST"),
+        httpx.Request("GET", f"{BASE}/rest/asset/v1/folders.json?_method%5B%5D=POST"),
+        httpx.Request("GET", f"{BASE}/rest/asset/v1/folders.json?_method[]=POST"),
+        httpx.Request("GET", f"{BASE}/rest/asset/v1/program/1.json?a=1&_Method=DELETE"),
+    ],
+    ids=["token-plain", "token-encoded", "all-hex", "encoded-brackets", "brackets", "mixed-case"],
+)
+async def test_the_probe_hook_refuses_any_spelling_of_a_method_override(request_):
+    """97a6cc4 moved the override check above the token branch, so the token POST is covered
+    too, and the name is read decoded. Every spelling a server could decode to `_method` is
+    refused before the transport sees it."""
+    fake = Sink()
+    async with probe_client(fake) as http:
+        with pytest.raises(script.ReadOnlyRefusal):
+            await http.send(request_)
+    assert fake.requests == []
+
+
+async def test_the_token_post_still_passes_the_probe_hook():
+    """The hoisted check must not refuse the one POST the probe needs."""
+    fake = Sink()
+    async with probe_client(fake) as http:
+        await http.send(httpx.Request("POST", f"{BASE}/identity/oauth/token", data={"a": "b"}))
+    assert len(fake.requests) == 1
+
+
+def _page(rows):
+    return httpx.Response(200, json={"requestId": "r#1", "success": True, "result": rows})
+
+
+async def test_a_program_listed_twice_by_browse_is_sampled_once(capsys):
+    """DEFECT PROOF. Offset paging can list a program twice (one created between two pages
+    shifts the next page by one). The sample then asks Get Program for the same id twice and
+    prints "sfdcName on 2 of 3" for two distinct programs. A sample of N programs must be N
+    distinct programs, whatever the fix (dedupe by id, or fail the run)."""
+    newest = probe_program(1, day=28, sfdcName="Campaign")
+    fillers = [probe_program(i, "Default", "Content", day=1) for i in range(2, MAX_ASSET_PAGE + 1)]
+    older = probe_program(300, day=27)
+    fake = FakeAssets(
+        programs=[newest, *fillers, older],
+        filtered=[],
+        answers={"programs": [_page([newest, *fillers]), _page([newest, older])]},
+    )
+    code, out, _ = await run_probe(capsys, fake=fake)
+    assert code == 0, out  # the run passes; only the sample is wrong
+    sampled = [r.url.path.rsplit("/", 1)[1] for r in fake.requests if fake.name(r) == "program"]
+    assert len(sampled) == len(set(sampled)), f"sampled {sampled}; output:\n{out}"
