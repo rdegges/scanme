@@ -92,6 +92,8 @@ services:
         value: "80"
       - key: MARKETO_DAILY_CALL_BUDGET
         sync: false       # scanme's own daily call cap (docs/operations.md); empty = no cap
+      - key: MARKETO_SYNC_INTERVAL_SECONDS
+        value: "10"       # 5, 10, 15, 20, 30 or 60: how often the Marketo worker sweeps and pushes
 
   - type: worker
     name: scanme-worker
@@ -164,6 +166,8 @@ services:
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_CALLS_PER_20S }
       - key: MARKETO_DAILY_CALL_BUDGET
         fromService: { type: web, name: scanme-api, envVarKey: MARKETO_DAILY_CALL_BUDGET }
+      - key: MARKETO_SYNC_INTERVAL_SECONDS
+        fromService: { type: web, name: scanme-api, envVarKey: MARKETO_SYNC_INTERVAL_SECONDS }
 
   - type: keyvalue
     name: scanme-redis

@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 EMAIL_PROVIDERS = frozenset({"console", "smtp", "memory", "disabled"})
 ENVIRONMENTS = frozenset({"development", "test", "staging", "production"})
 MARKETO_PROVIDERS = frozenset({"disabled", "stub", "live"})
+MARKETO_SYNC_INTERVALS = (5, 10, 15, 20, 30, 60)
 ENRICHMENT_PROVIDERS = frozenset({"disabled", "stub", "waterfall", "sumble"})
 
 
@@ -139,6 +140,8 @@ class Settings(BaseSettings):
     # instance's shared daily quota: unset means no cap, and Marketo's 607 is the only stop.
     marketo_calls_per_20s: int = 80
     marketo_daily_call_budget: int | None = None
+    # The Marketo worker's tick (spec MKT-4): the eligibility sweep, then a sync run.
+    marketo_sync_interval_seconds: int = 10
 
     # Email enrichment for leads captured without one (lead pipeline spec ENR-1). "disabled"
     # sends nothing. "stub" is deterministic and offline. "waterfall" sends the first name, last
@@ -312,6 +315,17 @@ class Settings(BaseSettings):
     def _marketo_daily_budget(cls, v: int | None) -> int | None:
         if v is not None and v < 0:
             raise ValueError("MARKETO_DAILY_CALL_BUDGET must be 0 or more (empty = no budget)")
+        return v
+
+    @field_validator("marketo_sync_interval_seconds")
+    @classmethod
+    def _marketo_interval(cls, v: int) -> int:
+        # A divisor of 60, so the ticks fall on the same seconds of every minute (an arq cron
+        # second set), evenly spaced.
+        if v not in MARKETO_SYNC_INTERVALS:
+            raise ValueError(
+                f"MARKETO_SYNC_INTERVAL_SECONDS must be one of {list(MARKETO_SYNC_INTERVALS)}"
+            )
         return v
 
     @property
