@@ -15,7 +15,7 @@
   <tbody>
   {% for e in rows %}
   <tr>
-    <td data-label="Event"><a class="person-name" href="/admin/events/{{ e.id }}">{{ e.name }}</a>{% if e.campaign_name %}<span class="person-email">{{ e.campaign_name }}</span>{% endif %}{% if marketo_target(e) %}<span class="person-email">Marketo: {{ marketo_target(e) }}</span>{% endif %}</td>
+    <td data-label="Event"><a class="person-name" href="/admin/events/{{ e.id }}">{{ e.name }}</a>{% set campaign = campaign_for(e) %}{% if campaign %}<span class="person-email">{{ campaign }}{% if sfdc_campaign(e) %} · SFDC: {{ sfdc_campaign(e) }}{% endif %}</span>{% endif %}{% if marketo_target(e) %}<span class="person-email">Marketo: {{ marketo_target(e) }}</span>{% endif %}</td>
     <td data-label="Dates" class="nowrap">{{ event_dates(e) }}<span class="person-email">{{ zone_name(e.timezone, e.starts_at) }}</span></td>
     <td data-label="Location">{{ e.location or "—" }}</td>
     <td data-label="To review">{% if reviews[e.id] %}<a href="/admin/events/{{ e.id }}">{{ reviews[e.id] }} lead{{ "s" if reviews[e.id] != 1 }}</a>{% else %}0{% endif %}</td>

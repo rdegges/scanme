@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core import activity
 from app.core.security import now
 from app.deps import CurrentUser
@@ -77,6 +78,34 @@ LABELS = {
     "timezone": "The time zone",
 }
 DATE_ORDER = "The end date cannot be before the start date."
+CAMPAIGN_FROM_PROGRAM = "The campaign comes from the Marketo program."
+
+
+def program_campaign(event: Event) -> str | None:
+    """The program's name when it is the event's campaign: Marketo is on, a program is set, and
+    a passing Check read its name (a new program id clears the name until the next pass)."""
+    if settings.marketo_provider == "disabled" or event.marketo_program_id is None:
+        return None
+    return event.marketo_program_name or None
+
+
+def campaign_for(event: Event) -> str | None:
+    """The event's campaign, for every output that names it (the API, the portal, the export).
+
+    Each Marketo program is one campaign, so with a program set and Checked the campaign is the
+    program's name. Until a Check passes for that program there is no name, and the stored text
+    stays the campaign. With Marketo disabled the stored text is the campaign, as before."""
+    return program_campaign(event) or event.campaign_name
+
+
+def sfdc_campaign_name(event: Event) -> str | None:
+    """The SFDC campaign linked to the program, to show next to the campaign only where its
+    name differs. None when no campaign is linked: Marketo often links one only later."""
+    program = program_campaign(event)
+    if program is None or event.marketo_sfdc_campaign_id is None:
+        return None
+    name = event.marketo_sfdc_campaign_name
+    return name if name and name != program else None
 
 
 def _check_lengths(values: dict) -> None:
@@ -221,6 +250,12 @@ async def update(
     or EventInvalid. An empty change set changes nothing and records nothing."""
     event = await lock_event(db, event_id, expected_revision=expected_revision)
     data = {k: v for k, v in changes.items() if k in METADATA_FIELDS}
+    if "campaign_name" in data and (program := program_campaign(event)) is not None:
+        # Sending back the campaign the event shows is not an edit (the portal form sends every
+        # field). The stored text is kept for when the program goes.
+        if (data["campaign_name"] or "").strip() != program.strip():
+            raise EventInvalid(CAMPAIGN_FROM_PROGRAM)
+        del data["campaign_name"]
     _check_lengths(data)
     if "timezone" in data:
         check_timezone(data["timezone"])

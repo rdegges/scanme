@@ -705,9 +705,11 @@ def _event_differs(values: dict, current: Event) -> set[str]:
         current.timezone,
     ):
         differs.add("dates")
-    for field in ("location", "description", "campaign_name"):
+    for field in ("location", "description"):
         if text(values.get(field)) != getattr(current, field):
             differs.add(field)
+    if text(values.get("campaign_name")) != configuration.campaign_for(current):
+        differs.add("campaign_name")
     if bool(values.get("leaderboard_enabled")) != current.leaderboard_enabled:
         differs.add("leaderboard_enabled")
     if bool(values.get("auto_enrich")) != current.auto_enrich:
@@ -744,6 +746,10 @@ def _event_form(
         error=error,
         conflict=conflict,
         differs=_event_differs(values, conflict) if conflict is not None else set(),
+        conflict_campaign=conflict and configuration.campaign_for(conflict),
+        # With a program set and Checked, the campaign is its name and the field is read-only.
+        program_campaign=event and configuration.program_campaign(event),
+        sfdc_campaign=event and configuration.sfdc_campaign_name(event),
         saved=saved,
         # A re-rendered form (conflict or error) holds unsaved entries: arm the warning. A
         # refused Archive or Restore shows the current values, so it holds none (`armed`).
@@ -805,7 +811,7 @@ def _event_values(event: Event) -> dict:
         "timezone": event.timezone,
         "location": event.location or "",
         "description": event.description or "",
-        "campaign_name": event.campaign_name or "",
+        "campaign_name": configuration.campaign_for(event) or "",
         "leaderboard_enabled": event.leaderboard_enabled,
         "auto_enrich": event.auto_enrich,
     }
@@ -829,6 +835,8 @@ async def events_page(request: Request, db: AsyncSession = Depends(get_db, scope
         event_dates=_event_dates,
         zone_name=_zone_name,
         marketo_target=_marketo_target,
+        campaign_for=configuration.campaign_for,
+        sfdc_campaign=configuration.sfdc_campaign_name,
         saved={"archived": "Event archived.", "restored": "Event restored."}.get(
             request.query_params.get("saved", "")
         ),
