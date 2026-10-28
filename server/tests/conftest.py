@@ -24,6 +24,7 @@ for _name in (
     "MARKETO_CLIENT_SECRET",
     "MARKETO_FIELD_CONFERENCE_NOTES",
     "MARKETO_FIELD_LIST_UPLOAD_OPT_IN",
+    "MARKETO_PROGRAM_FOLDER_IDS",
 ):
     os.environ[_name] = ""
 for _name in (

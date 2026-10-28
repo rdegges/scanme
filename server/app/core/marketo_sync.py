@@ -764,7 +764,8 @@ async def check_event(
     No transaction is open while Marketo answers (MKT-1): the settings are read and committed
     first, and the result is stored in a second transaction only if the settings and the
     connection are still the ones that were checked. So call this outside a request
-    transaction. A failed Check raises the client's MarketoError and stores nothing. With
+    transaction. A failed Check raises the client's MarketoError and stores nothing; a passing
+    one also stores the program and channel it read in the program cache. With
     `expected_revision`, it checks only the revision the caller showed: the revision is read
     with the program and the status, before any call, and before the registry update, which
     disables the event (and so moves its revision) when the connection has just changed.
@@ -791,7 +792,7 @@ async def check_event(
         program_id, member_status = shown.marketo_program_id, shown.marketo_member_status
         if program_id is None or member_status is None:
             raise MarketoSettingsInvalid("Set the program and the member status first.")
-    await client.check(program_id, member_status)
+    checked = await client.check(program_id, member_status)
     async with sessions() as db, db.begin():
         current = await register_connection(db)
         event = await event_ops.lock_event(db, event_id)
@@ -805,6 +806,9 @@ async def check_event(
         event.marketo_check_digest = check_digest(connection.fp, program_id, member_status)
         await db.flush()
         adopted = await adopt_connection(db, event, connection)
+        from app.core import marketo_assets  # it imports this module
+
+        await marketo_assets.store_checked(db, connection.id, checked)
         await activity.record(
             db,
             actor_id=actor.id,

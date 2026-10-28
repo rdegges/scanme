@@ -176,6 +176,15 @@ class ChannelInfo:
 
 
 @dataclass(frozen=True)
+class CheckedProgram:
+    """What a passing Check read, for the program cache: the program and its channel. Each is
+    None when its answer does not parse in full; that never fails a Check."""
+
+    program: ProgramInfo | None
+    channel: ChannelInfo | None
+
+
+@dataclass(frozen=True)
 class FieldInfo:
     """A lead field from Describe Lead (describe2). `updateable` is True only when Marketo
     answered the JSON boolean true."""
@@ -209,8 +218,9 @@ class MarketoClient(Protocol):
         self, program_id: int, status_name: str, lead_ids: Sequence[int]
     ) -> list[MembershipResult]: ...
 
-    async def check(self, program_id: int, status_name: str) -> None:
-        """Raise MarketoError unless these credentials can read the program and its status."""
+    async def check(self, program_id: int, status_name: str) -> CheckedProgram:
+        """Raise MarketoError unless these credentials can read the program and its status;
+        return what was read."""
         ...
 
     async def get_program(self, program_id: int) -> ProgramInfo:
@@ -613,14 +623,26 @@ class StubMarketoClient:
                 results.append(MembershipResult(lead_id=lead_id, status="applied"))
         return results
 
-    async def check(self, program_id: int, status_name: str) -> None:
+    async def check(self, program_id: int, status_name: str) -> CheckedProgram:
         await self._call("check", 0)
+        program = self.programs.get(program_id)
+        return CheckedProgram(program, program and self.channels.get(program.channel))
+
+    async def _read(self, operation: str) -> bool:
+        """One asset read. A queued 702 ("no data found") answers as the live client's `_read`
+        does, with no data: False."""
+        try:
+            await self._call(operation, 0)
+        except MarketoError as exc:
+            if exc.code != "702":
+                raise
+            return False
+        return True
 
     async def get_program(self, program_id: int) -> ProgramInfo:
         if not _is_id(program_id):
             raise ValueError("program_id must be a positive integer")
-        await self._call("get_program", 0)
-        if program_id not in self.programs:
+        if not await self._read("get_program") or program_id not in self.programs:
             raise MarketoError("program_not_found")
         return self.programs[program_id]
 
@@ -628,7 +650,8 @@ class StubMarketoClient:
         self, offset: int = 0, max_return: int = MAX_ASSET_PAGE, *, folder_id: int | None = None
     ) -> list[ProgramInfo]:
         _check_page(offset, max_return, folder_id)
-        await self._call("browse_programs", 0)
+        if not await self._read("browse_programs"):
+            return []
         programs = [
             replace(p, sfdc_id=None, sfdc_name=None)  # as live: Browse sends no sfdc fields
             for _, p in sorted(self.programs.items())
@@ -637,23 +660,30 @@ class StubMarketoClient:
         return programs[offset : offset + max_return]
 
     async def list_folders(self, root_id: int, max_depth: int) -> list[FolderInfo]:
+        """Paged as live: one call per MAX_ASSET_PAGE nodes until a page is short, and a tree
+        past _MAX_FOLDER_PAGES full pages is `malformed`."""
         _check_folder_args(root_id, max_depth)
-        await self._call("list_folders", 0)
         found = [n for n in self.folders if n.type == "Folder" and n.id == root_id]
         level = found
         for _ in range(max_depth):
             parents = {n.id for n in level if n.type == "Folder"}
             level = [n for n in self.folders if n.parent_id in parents]
             found += level
-        return found
+        for page in range(_MAX_FOLDER_PAGES + 1):
+            if not await self._read("list_folders"):
+                return found[: page * MAX_ASSET_PAGE]
+            if page == _MAX_FOLDER_PAGES and len(found) > page * MAX_ASSET_PAGE:
+                break  # the page that had to be empty is not
+            if len(found) < (page + 1) * MAX_ASSET_PAGE:
+                return found
+        raise _malformed()
 
     async def get_channel(self, name: str) -> ChannelInfo:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("a channel name is required")
         if _UNSAFE_URL.search(name):
             raise MarketoError("unsupported_channel_name")
-        await self._call("get_channel", 0)
-        if name not in self.channels:
+        if not await self._read("get_channel") or name not in self.channels:
             raise MarketoError("channel_not_found")
         return self.channels[name]
 
@@ -935,6 +965,14 @@ def _channel(entry: object) -> ChannelInfo:
     return ChannelInfo(name=name, statuses=tuple(parsed))
 
 
+def _parsed[T](parse: Callable[[object], T], entry: object) -> T | None:
+    """What a Check read, for the cache only: an answer the strict parser refuses is None."""
+    try:
+        return parse(entry)
+    except MarketoError:
+        return None
+
+
 def _lead_fields(payload: Mapping[str, object]) -> dict[str, FieldInfo]:
     """A field row with no name is skipped: there is nothing to key it by."""
     result = payload.get("result")
@@ -1201,7 +1239,7 @@ class LiveMarketoClient:
                 raise _malformed()
         return results
 
-    async def check(self, program_id: int, status_name: str) -> None:
+    async def check(self, program_id: int, status_name: str) -> CheckedProgram:
         """Read the program, then its channel by name, and confirm that the status is one of the
         channel's. CHECK_TIMEOUT bounds the whole Check, a token request included."""
         if not _is_id(program_id):
@@ -1209,13 +1247,13 @@ class LiveMarketoClient:
         timed_out = False
         try:
             async with asyncio.timeout(self.check_timeout):
-                await self._check(program_id, status_name)
+                return await self._check(program_id, status_name)
         except TimeoutError:
             timed_out = True
         if timed_out:
             raise MarketoError("timeout")
 
-    async def _check(self, program_id: int, status_name: str) -> None:
+    async def _check(self, program_id: int, status_name: str) -> CheckedProgram:
         payload = await self._call("check", "GET", _PROGRAM_PATH.format(program_id))
         programs = payload.get("result")
         if not programs:
@@ -1244,6 +1282,10 @@ class LiveMarketoClient:
         }
         if status_name not in names:
             raise MarketoError("status_not_found")
+        program, channel = _parsed(_program, programs[0]), _parsed(_channel, channels[0])
+        if program is not None and program.id != program_id:
+            program = None
+        return CheckedProgram(program, channel)
 
     async def _read(
         self, operation: str, path: str, params: Mapping[str, str] | None = None

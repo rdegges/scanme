@@ -18,7 +18,12 @@ from app.config import settings
 from app.core.marketo import StubMarketoClient
 from app.database import SessionLocal, engine
 
-MARKETO_CRONS = {"marketo_tick", "sweep_marketo_backstop"}
+MARKETO_CRONS = {
+    "marketo_tick",
+    "sweep_marketo_backstop",
+    "refresh_marketo_programs",
+    "resume_marketo_programs",
+}
 
 _SCRIPT = ScriptDirectory(str(worker._MIGRATIONS))
 HEAD = _SCRIPT.get_current_head()
@@ -86,7 +91,10 @@ def test_each_worker_has_exactly_its_own_crons():
         "enrich_leads",
     }
     assert not _crons(worker.WorkerSettings) & MARKETO_CRONS
-    assert not getattr(worker.MarketoWorkerSettings, "functions", [])
+    # The only job queued from outside: the Company page's "Refresh list".
+    assert [f.name for f in worker.MarketoWorkerSettings.functions] == [
+        "refresh_marketo_programs"
+    ]
     # The tick's sweep keeps the limit the per-minute sweep cron had.
     assert worker.MARKETO_SWEEP_TIMEOUT_SECONDS == 120
 
