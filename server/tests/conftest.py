@@ -33,6 +33,7 @@ for _name in (
     "MARKETO_CONFERENCE_NOTES_MAX_BYTES",
     "MARKETO_CALLS_PER_20S",
     "MARKETO_DAILY_CALL_BUDGET",
+    "MARKETO_SYNC_INTERVAL_SECONDS",
 ):
     os.environ.pop(_name, None)
 # Nor Sumble or Anthropic for enrichment: tests that want a provider build it with fakes (or

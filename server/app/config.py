@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 EMAIL_PROVIDERS = frozenset({"console", "smtp", "memory", "disabled"})
 ENVIRONMENTS = frozenset({"development", "test", "staging", "production"})
 MARKETO_PROVIDERS = frozenset({"disabled", "stub", "live"})
+MARKETO_SYNC_INTERVALS = (5, 10, 15, 20, 30, 60)
 ENRICHMENT_PROVIDERS = frozenset({"disabled", "stub", "waterfall", "sumble"})
 
 
@@ -143,6 +144,8 @@ class Settings(BaseSettings):
     # The program cache (app.core.marketo_assets) keeps only the programs in these folders and
     # up to 10 levels below them. Comma-separated Marketo folder ids; empty = every program.
     marketo_program_folder_ids: str = ""
+    # The Marketo worker's tick (spec MKT-4): the eligibility sweep, then a sync run.
+    marketo_sync_interval_seconds: int = 10
 
     # Email enrichment for leads captured without one (lead pipeline spec ENR-1). "disabled"
     # sends nothing. "stub" is deterministic and offline. "waterfall" sends the first name, last
@@ -332,6 +335,17 @@ class Settings(BaseSettings):
     def marketo_program_folders(self) -> tuple[int, ...]:
         """The configured folder ids, each once, in order; () means every program."""
         return tuple(dict.fromkeys(int(p) for p in _parts(self.marketo_program_folder_ids)))
+
+    @field_validator("marketo_sync_interval_seconds")
+    @classmethod
+    def _marketo_interval(cls, v: int) -> int:
+        # A divisor of 60, so the ticks fall on the same seconds of every minute (an arq cron
+        # second set), evenly spaced.
+        if v not in MARKETO_SYNC_INTERVALS:
+            raise ValueError(
+                f"MARKETO_SYNC_INTERVAL_SECONDS must be one of {list(MARKETO_SYNC_INTERVALS)}"
+            )
+        return v
 
     @property
     def s3_internal_endpoint(self) -> str | None:
