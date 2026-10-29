@@ -233,6 +233,8 @@ class Event(Base):
     )
     marketo_program_id: Mapped[int | None] = mapped_column(Integer)
     marketo_member_status: Mapped[str | None] = mapped_column(String(80))
+    # A hot lead's member status; NULL: hot leads get `marketo_member_status` too.
+    marketo_hot_member_status: Mapped[str | None] = mapped_column(String(80))
     marketo_dry_run: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
@@ -548,6 +550,12 @@ class MarketoSync(Base):
     upsert_code: Mapped[int | None] = mapped_column(Integer)
     membership_outcome: Mapped[str | None] = mapped_column(String(20))
     membership_code: Mapped[int | None] = mapped_column(Integer)
+    # The program and member status of the last membership call on this connection (written
+    # only by a live send); NULL: no call on record, so the next run makes one.
+    sent_program_id: Mapped[int | None] = mapped_column(Integer)
+    sent_member_status: Mapped[str | None] = mapped_column(String(80))
+    # The hot status Marketo applied in `sent_program_id`: the row never goes below it.
+    kept_member_status: Mapped[str | None] = mapped_column(String(80))
     target_generation: Mapped[int | None] = mapped_column(Integer)
     sent_mode: Mapped[str | None] = mapped_column(String(8))
     last_error: Mapped[str | None] = mapped_column(String(200))

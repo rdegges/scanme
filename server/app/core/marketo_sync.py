@@ -136,21 +136,35 @@ def _uuid_array(ids):
 # --- digests and the payload (MKT-2, MKT-5) ------------------------------------------------- #
 
 
-def check_digest(connection_fp: str, program_id: int, member_status: str) -> str:
+def check_digest(
+    connection_fp: str, program_id: int, member_status: str, hot_status: str | None = None
+) -> str:
     """What a passing Check stores (MKT-5): it binds the connection, the program, and the
-    status, so a change to any of them makes the stored Check stale."""
-    return hashlib.sha256(f"{connection_fp}\n{program_id}\n{member_status}".encode()).hexdigest()
+    statuses, so a change to any of them makes the stored Check stale. With no hot status the
+    text is the one stored before hot statuses existed, so those Checks stay valid."""
+    text = f"{connection_fp}\n{program_id}\n{member_status}"
+    if hot_status is not None:
+        text += f"\n{hot_status}"
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _event_digest(event: Event, connection_fp: str) -> str:
+    return check_digest(
+        connection_fp,
+        event.marketo_program_id,
+        event.marketo_member_status,
+        event.marketo_hot_member_status,
+    )
 
 
 def event_live(event: Event, connection_fp: str) -> bool:
-    """Enabled, and the stored Check is for this connection, program, and status."""
+    """Enabled, and the stored Check is for this connection, program, and statuses."""
     return bool(
         event.marketo_enabled
         and event.marketo_checked_at is not None
         and event.marketo_program_id is not None
         and event.marketo_member_status is not None
-        and event.marketo_check_digest
-        == check_digest(connection_fp, event.marketo_program_id, event.marketo_member_status)
+        and event.marketo_check_digest == _event_digest(event, connection_fp)
     )
 
 
@@ -188,6 +202,34 @@ def payload_digest(payload: dict[str, str]) -> str:
 # --- what an eligible row still needs (MKT-4 rules a-d) ------------------------------------- #
 
 
+def target_status(lead: Lead, event: Event) -> str | None:
+    """The member status the lead should have: the hot status for a hot lead when the event
+    has one, else the event's member status."""
+    hot = event.marketo_hot_member_status
+    return hot if lead.hot_flag and hot else event.marketo_member_status
+
+
+def member_status(row: MarketoSync, lead: Lead, event: Event) -> str | None:
+    """The lead's target status, or None when the row is kept: the target is not the event's
+    hot status, and Marketo applied a hot status (`kept_member_status`) in the event's program,
+    so the row never goes below it, whatever the hot status is now. Status names are compared,
+    never steps: two statuses may share a step."""
+    target = target_status(lead, event)
+    if (
+        target != event.marketo_hot_member_status
+        and row.kept_member_status is not None
+        and row.sent_program_id == event.marketo_program_id
+    ):
+        return None
+    return target
+
+
+def call_status(row: MarketoSync, lead: Lead, event: Event) -> str | None:
+    """The status a membership call carries for the row: its target, or for a kept row the
+    status it keeps (Marketo answers 1037 when it has it)."""
+    return member_status(row, lead, event) or row.kept_member_status
+
+
 def run_kind(row: MarketoSync, event: Event, digest: str) -> Literal["full", "membership"] | None:
     """The run an eligible row needs, from its own facts: "full" (upsert, then membership),
     "membership" (the upsert for this payload already happened), or None (nothing to send).
@@ -210,6 +252,34 @@ def run_kind(row: MarketoSync, event: Event, digest: str) -> Literal["full", "me
         # (c) the program or status changed: the person exists, only membership is stale
         return "membership" if row.person_id is not None else "full"
     return None
+
+
+def lead_run_kind(
+    row: MarketoSync, lead: Lead, event: Event, digest: str
+) -> Literal["full", "membership", "record"] | None:
+    """`run_kind`, then the lead's own status for a live row whose membership finished in the
+    event's program: the status sent decides, not the config generation. A status other than
+    the one sent needs a membership call; the one sent, or a kept row, needs none, and
+    "record" writes that at the event's generation (with the outcome `kept`) with no call. A
+    run that upserts, or resumes after an upsert, keeps `run_kind`'s answer, and so always
+    sends membership; so does a row with no call on record."""
+    kind = run_kind(row, event, digest)
+    if (
+        kind == "full"
+        or event.marketo_dry_run
+        or row.phase != "complete"
+        or row.sent_mode != "live"
+        or row.sent_member_status is None
+        or row.sent_program_id != event.marketo_program_id
+    ):
+        return kind
+    status = member_status(row, lead, event)
+    if status is not None and status != row.sent_member_status:
+        return "membership" if row.person_id is not None else "full"
+    current = row.target_generation == event.marketo_config_generation
+    if current and (status is not None or row.membership_outcome == "kept"):
+        return None
+    return "record"
 
 
 def _gate(event: Event, connection_id: uuid.UUID, connection: Connection) -> str | None:
@@ -310,7 +380,7 @@ def _decide(
     kind = None
     if hold is None:
         digest = payload_digest(marketo_payload(lead, facts.custom.get(lead.id, {})))
-        kind = run_kind(row, event, digest)
+        kind = lead_run_kind(row, lead, event, digest)
     changed = row.snapshot_lead_updated_at is None or lead.updated_at > (
         row.snapshot_lead_updated_at
     )
@@ -758,7 +828,8 @@ async def set_marketo_settings(
         if (
             fp is None
             or event.marketo_checked_at is None
-            or event.marketo_check_digest != check_digest(fp, program_id, member_status)
+            or event.marketo_check_digest
+            != check_digest(fp, program_id, member_status, event.marketo_hot_member_status)
         ):
             raise MarketoCheckRequired()
     if bool(enabled) != event.marketo_enabled:
@@ -811,7 +882,9 @@ async def check_event(
     No transaction is open while Marketo answers (MKT-1): the settings are read and committed
     first, and the result is stored in a second transaction only if the settings and the
     connection are still the ones that were checked. So call this outside a request
-    transaction. A failed Check raises the client's MarketoError and stores nothing; a passing
+    transaction. A hot status, and every status the event's rows keep in the program, must be
+    one of the statuses of the channel the client read. A
+    failed Check raises the client's MarketoError and stores nothing; a passing
     one also stores the program it read on the event (name, type, channel, URL, SFDC campaign),
     and the program and channel in the program cache. It also ends a config pause: the rows
     held `marketo_config` queue again at the next sweep, and rows that a config error failed
@@ -831,6 +904,7 @@ async def check_event(
                     Event.configuration_revision,
                     Event.marketo_program_id,
                     Event.marketo_member_status,
+                    Event.marketo_hot_member_status,
                 ).where(Event.id == event_id)
             )
         ).first()
@@ -840,20 +914,48 @@ async def check_event(
             raise event_ops.EventChanged(shown.configuration_revision)
         connection = await register_connection(db)
         program_id, member_status = shown.marketo_program_id, shown.marketo_member_status
+        hot_status = shown.marketo_hot_member_status
         if program_id is None or member_status is None:
             raise MarketoSettingsInvalid("Set the program and the member status first.")
+        # The statuses the event's rows keep in this program, on this connection (an earlier
+        # connection's rows forget theirs when this Check adopts them).
+        kept = set(
+            (
+                await db.execute(
+                    select(MarketoSync.kept_member_status)
+                    .where(
+                        MarketoSync.event_id == event_id,
+                        MarketoSync.connection_id == connection.id,
+                        MarketoSync.sent_program_id == program_id,
+                        MarketoSync.kept_member_status.is_not(None),
+                    )
+                    .distinct()
+                )
+            ).scalars()
+        )
     checked = await client.check(program_id, member_status)
+    needed = kept | ({hot_status} if hot_status is not None else set())
+    if needed:
+        # The client checks the event's status; the hot one and the ones kept are checked
+        # against the channel it read, with no other call. A channel that did not parse proves
+        # nothing: it fails.
+        channel = checked and checked.channel
+        if not channel or not needed <= {x.name for x in channel.statuses}:
+            raise MarketoError("status_not_found")
     async with sessions() as db, db.begin():
         current = await register_connection(db)
         event = await event_ops.lock_event(db, event_id)
-        if current != connection or (event.marketo_program_id, event.marketo_member_status) != (
-            program_id,
-            member_status,
-        ):
+        if current != connection or (
+            event.marketo_program_id,
+            event.marketo_member_status,
+            event.marketo_hot_member_status,
+        ) != (program_id, member_status, hot_status):
             raise MarketoCheckStale()
         stamp = now()
         event.marketo_checked_at = stamp
-        event.marketo_check_digest = check_digest(connection.fp, program_id, member_status)
+        event.marketo_check_digest = check_digest(
+            connection.fp, program_id, member_status, hot_status
+        )
         event.marketo_config_failed_at = None  # Marketo takes this program and status now
         # The program's name is the event's campaign (events.campaign_for), so a Check that
         # changes what an event response shows moves the revision, and a form opened before it
@@ -902,6 +1004,9 @@ _ADOPTION_RESET = {
     "upsert_code": None,
     "membership_outcome": None,
     "membership_code": None,
+    "sent_program_id": None,
+    "sent_member_status": None,
+    "kept_member_status": None,
     "last_error": None,
     "last_attempt_at": None,
     "synced_at": None,
@@ -1571,6 +1676,14 @@ class _Push:
     moves: bool = False  # the push moves the person to the lead's new email
     agreed: bool = True  # every other lead bound to the person carries this email
     sent: bool = False  # this run's upsert checkpoint for it committed
+    # The membership the run sends, at the claimed generation: the program, the event's
+    # member and hot statuses, the status for this lead, and whether it is the one the row
+    # keeps (`kept_member_status`).
+    program_id: int | None = None
+    default_status: str | None = None
+    hot_status: str | None = None
+    status: str | None = None
+    kept: bool = False
 
 
 @dataclass(frozen=True)
@@ -1775,9 +1888,10 @@ def _upsert_request(pushes, event):
 
 
 def _membership_request(pushes, event):
+    # One status per call: `_membership` groups the rows by it.
     return (
-        event.marketo_program_id,
-        event.marketo_member_status,
+        pushes[0].program_id,
+        pushes[0].status,
         [x.marketo_lead_id for x in pushes],
     )
 
@@ -1802,7 +1916,9 @@ class _Run:
     def spent(self) -> int:
         return len(self.client.calls) - self.start
 
-    async def _send(self, operation: str, pushes, request, *, same_payload: bool):
+    async def _send(
+        self, operation: str, pushes, request, *, same_payload: bool, same_status: bool = False
+    ):
         """The only way a run reaches Marketo. MKT-4 re-validates before every call, so this
         renews the leases of the rows the call carries (never waiting), then re-validates
         them last, and then builds the request (`request(rows, event)`) from the rows still
@@ -1813,7 +1929,9 @@ class _Run:
         if not pushes:
             return [], None, None
         async with self.sessions() as db, db.begin():
-            checked = await self._check(db, pushes, same_payload=same_payload)
+            checked = await self._check(
+                db, pushes, same_payload=same_payload, same_status=same_status
+            )
             # The check can wait on a lock past a lease. A plain read (it cannot wait) makes
             # sure each lease is still this run's; a row whose lease is gone goes back.
             leased = [x for x in pushes if x.claim.lead_id in checked and x.lease]
@@ -1935,13 +2053,14 @@ class _Run:
             )
 
     async def _check(
-        self, db: AsyncSession, pushes, *, same_payload: bool
+        self, db: AsyncSession, pushes, *, same_payload: bool, same_status: bool = False
     ) -> dict[uuid.UUID, _Checked]:
         """Re-validate (MKT-4) under the leads' share locks and the claimed rows' locks: the
         claim is still this run's, the event is live, in live mode, at the claimed generation,
         and the lead is eligible, group holds included. Before a send the payload must also
-        be the one claimed, so what is sent is what the snapshot says. A row that fails is
-        given back with its reason, and leaves the run with its lease."""
+        be the one claimed, so what is sent is what the snapshot says, and before a membership
+        call the lead's status must be the one its call carries. A row that fails is given
+        back with its reason, and leaves the run with its lease."""
         claims = [p.claim for p in pushes]
         ids = [c.lead_id for c in claims]
         leads = {
@@ -2004,6 +2123,8 @@ class _Run:
                 await release_claim(db, claim)  # the settings changed since the claim
             elif same_payload and payload_digest(payload) != claim.payload_digest:
                 await release_claim(db, claim)  # edited since the claim: claim it afresh
+            elif same_status and call_status(row, lead, event) != by_lead[claim.lead_id].status:
+                await release_claim(db, claim)  # the hot flag moved since: claim it afresh
             else:
                 ok[claim.lead_id] = _Checked(row, lead, event, payload)
         gone = [p for p in pushes if p.claim.lead_id not in ok]
@@ -2035,13 +2156,28 @@ class _Run:
                 c = checked.get(push.claim.lead_id)
                 if c is None:
                     continue
-                kind = run_kind(c.row, c.event, push.claim.payload_digest)
+                kind = lead_run_kind(c.row, c.lead, c.event, push.claim.payload_digest)
                 if kind is None:  # its facts already cover this payload, generation, and mode
                     await _finish(
                         db,
                         push.claim,
                         state="dry_run" if c.row.sent_mode == "dry_run" else "synced",
                         attempts=0,
+                    )
+                    self._drop([push])
+                    continue
+                if kind == "record":
+                    # Marketo has the lead's status, or keeps the hot one: no call.
+                    kept = member_status(c.row, c.lead, c.event) is None
+                    await _finish(
+                        db,
+                        push.claim,
+                        state="synced",
+                        phase="complete",
+                        attempts=0,
+                        last_error=None,
+                        target_generation=push.claim.generation,
+                        **({"membership_outcome": "kept", "membership_code": None} if kept else {}),
                     )
                     self._drop([push])
                     continue
@@ -2060,6 +2196,11 @@ class _Run:
                     continue
                 push.kind, push.email, push.key = kind, c.lead.email, keys[c.lead.email]
                 push.payload, push.person_id = c.payload, c.row.person_id
+                push.program_id = c.event.marketo_program_id
+                push.default_status = c.event.marketo_member_status
+                push.hot_status = c.event.marketo_hot_member_status
+                push.status = call_status(c.row, c.lead, c.event)
+                push.kept = member_status(c.row, c.lead, c.event) is None
                 pushes.append(push)
         return pushes
 
@@ -2442,36 +2583,64 @@ class _Run:
     # (4) re-validate, membership, checkpoint ------------------------------------------------ #
 
     async def _membership(self, pushes: list[_Push]) -> None:
-        for start in range(0, len(pushes), MAX_BATCH_RECORDS):
-            rows, results, error = await self._send(
-                "set_program_status",
-                pushes[start : start + MAX_BATCH_RECORDS],
-                _membership_request,
-                same_payload=False,
+        """One call per status and up to 300 rows, the event's member status first. A kept row's
+        call carries the status it keeps."""
+        groups: dict[str, list[_Push]] = {}
+        for push in pushes:
+            groups.setdefault(push.status, []).append(push)
+        for status in sorted(groups, key=lambda st: st != groups[st][0].default_status):
+            group = groups[status]
+            for start in range(0, len(group), MAX_BATCH_RECORDS):
+                await self._membership_call(group[start : start + MAX_BATCH_RECORDS])
+
+    async def _membership_call(self, pushes: list[_Push]) -> None:
+        rows, results, error = await self._send(
+            "set_program_status",
+            pushes,
+            _membership_request,
+            same_payload=False,
+            same_status=True,
+        )
+        if error is not None:
+            await self._failed(rows, error, stage="membership")
+            return
+        if not rows:
+            return
+        by_id = {}
+        for result in results:
+            by_id.setdefault(result.lead_id, result)
+        refused = {
+            x.claim.lead_id: result.code
+            for x in rows
+            if (result := by_id.get(x.marketo_lead_id)) is not None
+            and result.status == "failed"
+            and result.code
+            and MarketoError(result.code).kind == "config"
+        }
+        # The records Marketo took are checkpointed first, so the pause below holds only the
+        # records it refused for this call's status: that status is the event's setting at
+        # fault, and it pauses the event like the same code for the whole call.
+        await self._checkpoint_membership(
+            [x for x in rows if x.claim.lead_id not in refused], results
+        )
+        if refused:
+            code = next(iter(refused.values()))
+            await self._failed(
+                [x for x in rows if x.claim.lead_id in refused],
+                MarketoError(code),
+                stage="membership",
             )
-            refused = next(
-                (
-                    r.code
-                    for r in results or []
-                    if r.status == "failed" and r.code and MarketoError(r.code).kind == "config"
-                ),
-                None,
-            )
-            if error is not None:
-                await self._failed(rows, error, stage="membership")
-            elif refused is not None:
-                # A record refused for the program's status is the event's settings at fault:
-                # it pauses the event like the same code for the whole call.
-                await self._failed(rows, MarketoError(refused), stage="membership")
-            elif rows:
-                await self._checkpoint_membership(rows, results)
 
     async def _checkpoint_membership(self, pushes: list[_Push], results) -> None:
         """`phase='complete'` and `synced` only for applied or already at or past (1037); any
         other result keeps `phase='upserted'` and fails the row, so Retry resumes membership
-        only. A finished run gives the attempts back, and marks made before the claim are
-        done; a mark made during the run asks the sweep for another look. One transaction
-        per row, each locking one lead and its own sync row."""
+        only. The row records the program and status it sent, whether Marketo applied it or
+        already had it or more, so the same status is not sent again. Only an applied hot
+        status becomes the status the row keeps; a call to another program forgets the one
+        kept in the old program. A kept row's 1037 is `kept`. A finished run gives the
+        attempts back, and marks made before the claim are done; a mark made during the run
+        asks the sweep for another look. One transaction per row, each locking one lead and
+        its own sync row."""
         by_id = {}
         for result in results:
             by_id.setdefault(result.lead_id, result)
@@ -2502,14 +2671,28 @@ class _Run:
                 hold = _lead_hold(row, lead, event, self.connection, facts) or (
                     "marketo_email_conflict" if moved is not None else None
                 )
+                at = result.status == "already_at_or_past"
+                outcome: dict[str, Any] = {
+                    "membership_outcome": "kept" if push.kept and at else result.status,
+                    "membership_code": _code(result.code),
+                    "sent_program_id": push.program_id,
+                    "sent_member_status": push.status,
+                }
+                if (
+                    result.status == "applied"
+                    and push.status == push.hot_status
+                    and push.hot_status != push.default_status
+                ):
+                    outcome["kept_member_status"] = push.status
+                elif row.sent_program_id != push.program_id:
+                    outcome["kept_member_status"] = None
                 await _finish(
                     db,
                     push.claim,
                     state="held" if hold else "synced",
                     hold_reason=hold,
                     phase="complete",
-                    membership_outcome=result.status,
-                    membership_code=_code(result.code),
+                    **outcome,
                     target_generation=push.claim.generation,
                     attempts=0,
                     last_error=CHANGED_DURING_SEND if hold else None,
@@ -3128,7 +3311,7 @@ async def connection_summary(db: AsyncSession) -> ConnectionSummary:
 
 
 def check_current(event: Event) -> bool:
-    """A stored Check exists for the current connection, program, and status: the only
+    """A stored Check exists for the current connection, program, and statuses: the only
     state in which `marketo_enabled` may become true."""
     fp = connection_fingerprint(settings)
     return bool(
@@ -3136,8 +3319,7 @@ def check_current(event: Event) -> bool:
         and event.marketo_checked_at is not None
         and event.marketo_program_id is not None
         and event.marketo_member_status is not None
-        and event.marketo_check_digest
-        == check_digest(fp, event.marketo_program_id, event.marketo_member_status)
+        and event.marketo_check_digest == _event_digest(event, fp)
     )
 
 

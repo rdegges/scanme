@@ -1095,6 +1095,17 @@ async def test_a_decline_during_one_partition_stops_the_next_partitions_send(stu
     _assert_synced(await _row(newcomer))
 
 
+async def _change_status(stub, lead_id):
+    """The lead's event moves to another member status, checked: only the membership is
+    stale (a new generation alone is not, when the status sent is still the event's)."""
+    await _sql(
+        "UPDATE event SET marketo_config_generation = marketo_config_generation + 1, "
+        "marketo_member_status = 'Attended', marketo_check_digest = :d "
+        "WHERE id = (SELECT event_id FROM lead WHERE id = :id)",
+        id=lead_id, d=marketo_sync.check_digest(stub.fingerprint, PROGRAM, "Attended"),
+    )
+
+
 async def _shared_person(owner, stub):
     """Two events' leads bound to one person under the old email."""
     _, first, second = await _two_events_one_email(owner, stub.fingerprint, "old.mail@example.com")
@@ -1130,10 +1141,7 @@ async def test_a_lookup_that_raced_a_move_does_not_forget_the_binding(stub):
     owner = await _owner()
     first, second = await _shared_person(owner, stub)
     # The second lead's event changes its status: a membership-only run, which takes no lease.
-    await _sql(
-        "UPDATE event SET marketo_config_generation = marketo_config_generation + 1 "
-        "WHERE id = (SELECT event_id FROM lead WHERE id = :id)", id=second,
-    )
+    await _change_status(stub, second)
     await sweep_marketo_eligibility({})
     bound = await _person_of(second)
     real_lookup = stub.lookup
@@ -1159,10 +1167,7 @@ async def test_a_lookup_that_raced_a_move_does_not_forget_the_binding(stub):
 async def test_a_person_moved_after_the_lookup_holds_the_membership_only_row(stub):
     owner = await _owner()
     first, second = await _shared_person(owner, stub)
-    await _sql(
-        "UPDATE event SET marketo_config_generation = marketo_config_generation + 1 "
-        "WHERE id = (SELECT event_id FROM lead WHERE id = :id)", id=second,
-    )
+    await _change_status(stub, second)
     await sweep_marketo_eligibility({})
     real_lookup = stub.lookup
     moved = False
