@@ -254,7 +254,8 @@ async def test_two_saves_that_pick_one_program_take_turns(marketo_on):
     async def save(event_id, db):
         return await marketo_sync.set_marketo_settings(
             db, actor=actor, request_id="t", event_id=event_id, program_id=1001,
-            member_status="Visited Booth", dry_run=False, enabled=False,
+            member_status="Visited Booth", hot_member_status=None, dry_run=False,
+            enabled=False,
         )
 
     async def save_second():

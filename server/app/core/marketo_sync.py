@@ -63,6 +63,8 @@ from app.core.extraction import valid_email
 from app.core.lead_views import custom_values_by_lead
 from app.core.marketo import (
     MAX_BATCH_RECORDS,
+    ChannelInfo,
+    ChannelStatus,
     MarketoClient,
     MarketoError,
     ProgramInfo,
@@ -732,7 +734,9 @@ _MAX_PROGRAM_ID = 2**31 - 1  # INTEGER
 _PROGRAM_LOCK_SPACE = int.from_bytes(b"mkpg", "big")
 
 
-def _clean(program_id: int | None, member_status: str | None) -> tuple[int | None, str | None]:
+def _clean(
+    program_id: int | None, member_status: str | None, hot_status: str | None
+) -> tuple[int | None, str | None, str | None]:
     if program_id is not None and (
         isinstance(program_id, bool)
         or not isinstance(program_id, int)
@@ -743,7 +747,17 @@ def _clean(program_id: int | None, member_status: str | None) -> tuple[int | Non
         member_status = member_status.strip() or None
     if member_status is not None and len(member_status) > 80:
         raise MarketoSettingsInvalid("Enter a member status of 80 characters or fewer.")
-    return program_id, member_status
+    if hot_status is not None:
+        hot_status = hot_status.strip() or None
+    if hot_status is not None and len(hot_status) > 80:
+        raise MarketoSettingsInvalid("Enter a hot-lead status of 80 characters or fewer.")
+    # Whichever field changed. Check does not repeat this rule.
+    if hot_status is not None and hot_status == member_status:
+        raise MarketoSettingsInvalid(
+            "Pick a hot-lead status that differs from the member status, or pick No hot-lead "
+            "status."
+        )
+    return program_id, member_status, hot_status
 
 
 def _set_snapshot(event: Event, program: ProgramInfo | None) -> None:
@@ -769,20 +783,24 @@ async def set_marketo_settings(
     event_id: uuid.UUID,
     program_id: int | None,
     member_status: str | None,
+    hot_member_status: str | None,
     dry_run: bool,
     enabled: bool,
     expected_revision: int | None = None,
 ) -> Event:
     """Save an event's Marketo settings: the whole form, like every event configuration write.
+    `hot_member_status` None is "No hot-lead status".
 
-    A new program or status clears the stored Check and disables the event, whatever the form
-    asked: the Check proved the old target only. `enabled` can become true only with a stored
-    Check for this connection, program, and status. A new program id clears what the last
-    Check saw of the old one, and is refused while another event has it. Every change bumps
-    `marketo_config_generation` and marks the event's sync rows for the sweep.
+    A new program, member status, or hot status (set, changed, or cleared) is a retarget: it
+    clears the stored Check and disables the event, whatever the form asked, because the Check
+    proved the old target only. `enabled` can become true only with a stored Check for this
+    connection, program, and statuses. A new program id clears what the last Check saw of the
+    old one, and is refused while another event has it. A hot status equal to the member status
+    is refused. Every change bumps `marketo_config_generation` and marks the event's sync rows
+    for the sweep, in the same transaction.
 
     Raises MarketoSettingsInvalid, MarketoCheckRequired, events.EventNotFound / EventChanged."""
-    program_id, member_status = _clean(program_id, member_status)
+    program_id, member_status, hot_status = _clean(program_id, member_status, hot_member_status)
     if enabled and (program_id is None or member_status is None):
         raise MarketoSettingsInvalid("Set the program and the member status first.")
     event = await event_ops.lock_event(db, event_id, expected_revision=expected_revision)
@@ -810,11 +828,14 @@ async def set_marketo_settings(
             )
     if member_status != event.marketo_member_status:
         changed.append("marketo_member_status")
+    if hot_status != event.marketo_hot_member_status:
+        changed.append("marketo_hot_member_status")
     if bool(dry_run) != event.marketo_dry_run:
         changed.append("marketo_dry_run")
-    retarget = (program_id, member_status) != (
+    retarget = (program_id, member_status, hot_status) != (
         event.marketo_program_id,
         event.marketo_member_status,
+        event.marketo_hot_member_status,
     )
     if retarget:
         enabled = False
@@ -829,7 +850,7 @@ async def set_marketo_settings(
             fp is None
             or event.marketo_checked_at is None
             or event.marketo_check_digest
-            != check_digest(fp, program_id, member_status, event.marketo_hot_member_status)
+            != check_digest(fp, program_id, member_status, hot_status)
         ):
             raise MarketoCheckRequired()
     if bool(enabled) != event.marketo_enabled:
@@ -841,6 +862,7 @@ async def set_marketo_settings(
     if "marketo_program_id" in changed:
         _set_snapshot(event, None)
     event.marketo_program_id, event.marketo_member_status = program_id, member_status
+    event.marketo_hot_member_status = hot_status
     event.marketo_dry_run, event.marketo_enabled = bool(dry_run), bool(enabled)
     event.marketo_config_generation += 1
     event_ops.bump(event)
@@ -867,6 +889,30 @@ class CheckResult:
     adopted: int  # rows moved from an earlier connection to the current one
 
 
+def _check_statuses(
+    channel: ChannelInfo | None, member_status: str, hot_status: str | None, kept: set[str]
+) -> None:
+    """The one rule a Check applies to the channel it read (BDFL M12). The member status and the
+    hot status must be in the channel, not marked hidden (`hidden` absent is visible), and have
+    a step, and the hot status's step must be the member status's or a later one: two statuses
+    may share a step. A status that the event's rows keep needs only its name (M11). Steps are
+    compared here only; the worker and the kept rule compare names. Raises MarketoError."""
+    if channel is None:
+        raise MarketoError("channel_unreadable")
+    found: dict[str, ChannelStatus] = {}
+    for status in channel.statuses:
+        found.setdefault(status.name, status)
+    picked = [name for name in (member_status, hot_status) if name is not None]
+    if not {*picked, *kept} <= found.keys():
+        raise MarketoError("status_not_found")
+    if any(found[name].hidden is True for name in picked):
+        raise MarketoError("status_hidden")
+    if any(found[name].step is None for name in picked):
+        raise MarketoError("channel_unreadable")
+    if hot_status is not None and found[hot_status].step < found[member_status].step:
+        raise MarketoError("status_order")
+
+
 async def check_event(
     client: MarketoClient,
     *,
@@ -882,8 +928,8 @@ async def check_event(
     No transaction is open while Marketo answers (MKT-1): the settings are read and committed
     first, and the result is stored in a second transaction only if the settings and the
     connection are still the ones that were checked. So call this outside a request
-    transaction. A hot status, and every status the event's rows keep in the program, must be
-    one of the statuses of the channel the client read. A
+    transaction. The statuses must pass `_check_statuses` against the channel the client read,
+    with no other call. A
     failed Check raises the client's MarketoError and stores nothing; a passing
     one also stores the program it read on the event (name, type, channel, URL, SFDC campaign),
     and the program and channel in the program cache. It also ends a config pause: the rows
@@ -934,14 +980,7 @@ async def check_event(
             ).scalars()
         )
     checked = await client.check(program_id, member_status)
-    needed = kept | ({hot_status} if hot_status is not None else set())
-    if needed:
-        # The client checks the event's status; the hot one and the ones kept are checked
-        # against the channel it read, with no other call. A channel that did not parse proves
-        # nothing: it fails.
-        channel = checked and checked.channel
-        if not channel or not needed <= {x.name for x in channel.statuses}:
-            raise MarketoError("status_not_found")
+    _check_statuses(checked and checked.channel, member_status, hot_status, kept)
     async with sessions() as db, db.begin():
         current = await register_connection(db)
         event = await event_ops.lock_event(db, event_id)
@@ -1622,7 +1661,10 @@ CONNECTION_ERRORS = (str(MarketoError("603")), TOKEN_REFUSED)
 CONFIG_CODES = (
     "program_not_found",
     "status_not_found",
+    "status_hidden",
+    "status_order",
     "channel_not_found",
+    "channel_unreadable",
     "unsupported_channel_name",
     "1025",
 )

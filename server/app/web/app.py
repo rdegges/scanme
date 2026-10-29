@@ -2400,10 +2400,9 @@ _HOLD_LABELS = {
 _HOLD_HELP = {
     "connection_changed": "Run Check to move this lead to the current Marketo connection.",
     "marketo_config": (
-        "Marketo did not find this event’s program, or the member status in the program’s "
-        "channel. Correct it in Marketo or in the settings, then run Check: a passing Check "
-        "sends this lead again. If you change the settings, turn the push on again after the "
-        "Check."
+        "Marketo refused the member status for the program’s channel. Correct it in Marketo "
+        "or in the settings, then run Check: a passing Check sends this lead again. If you "
+        "change the settings, turn the push on again after the Check."
     ),
     "marketo_suppressed": "scanme does not add this person to the program.",
     "marketo_ambiguous": (
@@ -2489,13 +2488,20 @@ def _outcome(row) -> str:
     member = row.membership_outcome and said(
         _MEMBERSHIP_TEXT, row.membership_outcome, row.membership_code
     )
+    sent = row.sent_member_status
+    if sent and row.membership_outcome == "applied":
+        member = f"added to the program as {sent}"
+    elif sent and row.membership_outcome == "already_at_or_past":
+        member = (
+            f"Marketo skipped {sent}: it says this person is already at that step or later"
+        )
     if row.membership_outcome == "kept":
         # The lead is no longer hot, and Marketo keeps the hot status it applied: never
         # lowered. A failed update after it is said first.
         at = f"at {row.kept_member_status or 'its program status'} in Marketo"
         text = f"{upsert}, kept {at}" if row.upsert_outcome == "failed" else f"Kept {at}"
     elif (row.upsert_outcome, row.membership_outcome) == ("created", "applied"):
-        text = "Added to Marketo and to the program"
+        text = f"Added to Marketo and to the program{f' as {sent}' if sent else ''}"
     elif upsert and member:
         text = f"{upsert}, {member}"
     elif upsert:
@@ -2525,6 +2531,7 @@ def _marketo_values(event: Event) -> dict:
     return {
         "program_id": "" if event.marketo_program_id is None else str(event.marketo_program_id),
         "member_status": event.marketo_member_status or "",
+        "hot_member_status": event.marketo_hot_member_status or "",
         "dry_run": event.marketo_dry_run,
         "enabled": event.marketo_enabled,
     }
@@ -2533,7 +2540,9 @@ def _marketo_values(event: Event) -> dict:
 def _marketo_differs(values: dict, current: Event) -> set[str]:
     theirs = _marketo_values(current)
     differs = {
-        name for name in ("program_id", "member_status") if values[name].strip() != theirs[name]
+        name
+        for name in ("program_id", "member_status", "hot_member_status")
+        if values[name].strip() != theirs[name]
     }
     return differs | {name for name in ("dry_run", "enabled") if values[name] != theirs[name]}
 
@@ -2567,6 +2576,13 @@ async def _marketo_page(
     # The program shows as chosen in the list when it is there to choose; otherwise as typed.
     pickable = {str(p.program_id) for p in picker.programs if not p.linked_to} if picker else ()
     choice = shown["program_id"].strip() if shown["program_id"].strip() in pickable else ""
+    # The two status fields are lists when the cache has the shown program's channel; otherwise
+    # text, as for a typed id.
+    program = _program_id(shown["program_id"])
+    statuses = await marketo_assets.program_statuses(
+        db, program if isinstance(program, int) else None
+    )
+    listed = {s.name for s in statuses or ()}
     url = event.marketo_program_url
     return page(
         request,
@@ -2592,6 +2608,14 @@ async def _marketo_page(
         channel=channel,
         choice=choice,
         typed="" if choice else shown["program_id"],
+        statuses=statuses,
+        # A saved status the list does not offer (hidden, or not in the cached channel) stays
+        # chosen, so a save of another field never changes it.
+        unlisted={
+            name: shown[name].strip()
+            for name in ("member_status", "hot_member_status")
+            if shown[name].strip() and shown[name].strip() not in listed
+        },
         target=_marketo_target(event),
         # Only a web address opens from the page; the URL is Marketo's, not scanme's.
         program_url=url if url and url.startswith("https://") else None,
@@ -2732,6 +2756,7 @@ async def event_marketo_save(
     values = {
         "program_id": program,
         "member_status": data.get("member_status", ""),
+        "hot_member_status": data.get("hot_member_status", ""),
         "dry_run": data.get("dry_run") == "on",
         "enabled": data.get("enabled") == "on",
     }
@@ -2746,6 +2771,7 @@ async def event_marketo_save(
                 event_id=event.id,
                 program_id=_program_id(values["program_id"]),
                 member_status=values["member_status"],
+                hot_member_status=values["hot_member_status"],
                 dry_run=values["dry_run"],
                 enabled=values["enabled"],
                 expected_revision=expected,

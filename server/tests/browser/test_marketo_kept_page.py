@@ -71,7 +71,7 @@ async def test_a_kept_lead_on_the_event_marketo_page(portal, browser_page, stub,
         rows.get_by_role("row").filter(has_text="grace@example.com").locator(
             '[data-label="Outcome"]'
         )
-    ).to_have_text("Updated in Marketo, added to the program")
+    ).to_have_text("Updated in Marketo, added to the program as Visited Booth")
     assert await cell.evaluate(CONTRAST) >= 4.5
     # The long name wraps inside its cell: the cell is no wider than the table.
     assert await long_cell.evaluate(

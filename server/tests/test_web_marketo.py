@@ -344,7 +344,8 @@ async def test_settings_refusals_keep_the_entries_and_staleness_comes_first(
     async with SessionLocal() as db, db.begin():
         await marketo_sync.set_marketo_settings(
             db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id,
-            program_id=PROGRAM, member_status=STATUS, dry_run=True, enabled=False,
+            program_id=PROGRAM, member_status=STATUS, hot_member_status=None, dry_run=True,
+            enabled=False,
         )
     r = await _save(browser, event_id, page, program_id="12abc", member_status="Kept Status")
     assert r.status_code == 409
@@ -394,7 +395,7 @@ async def test_check_holds_no_transaction_or_row_lock_while_marketo_answers(
         locked: list[str] = []
 
         async def check(self, program_id, status_name):
-            await super().check(program_id, status_name)
+            checked = await super().check(program_id, status_name)
             self.seen = await _open_transactions()
             # The request's session lookup locks the user and the browser session rows. If
             # they were still held, NOWAIT would raise here instead of waiting.
@@ -402,6 +403,7 @@ async def test_check_holds_no_transaction_or_row_lock_while_marketo_answers(
                 for table in ("app_user", "web_session", "event"):
                     await db.execute(text(f"SELECT 1 FROM {table} FOR UPDATE NOWAIT"))
                     self.locked.append(table)
+            return checked
 
     probe = Probe()
     monkeypatch.setattr(marketo, "get_marketo_client", lambda: probe)
@@ -425,7 +427,8 @@ async def test_a_stale_check_form_is_refused_before_marketo_is_called(browser, m
     async with SessionLocal() as db, db.begin():
         await marketo_sync.set_marketo_settings(
             db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id,
-            program_id=PROGRAM, member_status="Attended", dry_run=False, enabled=False,
+            program_id=PROGRAM, member_status="Attended", hot_member_status=None,
+            dry_run=False, enabled=False,
         )
     r = await _check(browser, event_id, page, "stale")
     assert "Someone else changed this event first. Nothing was checked." in r.text
@@ -468,13 +471,14 @@ async def test_a_settings_change_during_check_stores_nothing(browser, marketo_on
 
     class Racing(SharedStub):
         async def check(self, program_id, status_name):
-            await super().check(program_id, status_name)
+            checked = await super().check(program_id, status_name)
             async with SessionLocal() as db, db.begin():
                 await marketo_sync.set_marketo_settings(
                     db, actor=CurrentUser(id=owner, role="owner"), request_id="t",
                     event_id=event_id, program_id=PROGRAM, member_status="Attended",
-                    dry_run=False, enabled=False,
+                    hot_member_status=None, dry_run=False, enabled=False,
                 )
+            return checked
 
     racing = Racing()
     monkeypatch.setattr(marketo, "get_marketo_client", lambda: racing)
