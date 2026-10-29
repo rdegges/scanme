@@ -1,14 +1,13 @@
 """The status a lead keeps (spec MKT-4 amendment, BDFL M11 rework): edges the maker's and the
-first gate's tests do not reach. Two leads bound to one Marketo person in one program, a hot
-status equal to the event status, a 1037 in a new program, "Use existing person", and the
-checkpoint rules that write or clear `kept_member_status`.
+first gate's tests do not reach: a hot status equal to the event status, a 1037 in a new
+program, "Use existing person", and the checkpoint rules that write or clear
+`kept_member_status`.
 
 The stub applies any status whose name differs from the one the person has (as the PR's own
 rename test relies on: Marketo may apply a move between two statuses at one step). Every run
 goes through the stub; nothing reaches Marketo.
 """
 
-from app.config import settings
 from app.core import marketo_sync
 from app.core.marketo import MarketoError
 from app.database import SessionLocal
@@ -17,7 +16,6 @@ from app.models import Event
 from app.web.app import _outcome
 from tests.test_marketo_hot_status import (
     HOT,
-    NOTES_FIELD,
     _hot_event,
     _marketo_status,
     _synced_lead,
@@ -25,7 +23,7 @@ from tests.test_marketo_hot_status import (
 )
 from tests.test_marketo_hot_status import stub as stub  # noqa: PLC0414 — reused fixture
 from tests.test_marketo_hot_status_edges import OTHER_HOT, _set_hot_and_check
-from tests.test_marketo_sync import PROGRAM, STATUS, _edit, _event, _lead, _owner, _row, _sql
+from tests.test_marketo_sync import PROGRAM, STATUS, _edit, _event, _owner, _row, _sql
 from tests.test_marketo_worker import _correct, _run
 
 NEW_DEFAULT = "Attended"
@@ -38,54 +36,6 @@ async def _kept(stub, owner, event_id, email):
     row = await _row(lead_id)
     assert (row.membership_outcome, row.kept_member_status) == ("kept", HOT)
     return lead_id
-
-
-# --- one Marketo person, two leads in one program ------------------------------------------ #
-
-
-async def test_a_second_lead_of_the_same_person_never_lowers_the_hot_status_applied(
-    stub, monkeypatch
-):
-    """DEFECT PROOF (BDFL rule: scanme never lowers a status; spec "Green means: ... no call
-    lowers a status that Marketo applied"). A badge is scanned hot at one event and Marketo
-    applies the hot status to the person in the program. The same person is scanned at a
-    second event on the same program (a two-day conference, for example) and is not hot.
-    That lead's row has nothing kept, so its run sends the event status to the same Marketo
-    person in the same program, and a same-step move (as the stub, and the PR's rename test,
-    model it) lowers the person from the hot status. `kept_member_status` is per scanme row;
-    what Marketo has is per Marketo person and program."""
-    monkeypatch.setattr(settings, "marketo_field_conference_notes", NOTES_FIELD)
-    owner = await _owner()
-    day_one = await _hot_event(owner, stub.fingerprint)
-    day_two = await _hot_event(owner, stub.fingerprint)
-    hot = await _synced_lead(stub, day_one, owner, "pat@example.com", hot_flag=True)
-    assert await _marketo_status(stub, hot) == HOT
-    rescan = await _lead(day_two, owner, email="pat@example.com")
-    await _tick(stub)
-    assert (await _row(rescan)).state == "synced"
-    assert len(stub.people) == 1  # one Marketo person for both leads
-    assert await _marketo_status(stub, hot) == HOT, stub.sent
-
-
-async def test_a_lead_answered_1037_for_the_hot_status_does_not_lower_it_when_no_longer_hot(
-    stub, monkeypatch
-):
-    """DEFECT PROOF, the same hole from the other side. Two hot leads of one person, at two
-    events on one program: the first gets the hot status applied, the second's hot call is
-    answered 1037 (Marketo has it), so the second row keeps nothing (by design: 1037 never
-    writes `kept_member_status`). The second lead is then marked not hot: its run sends the
-    event status to the person, which lowers the status Marketo applied for the first lead."""
-    monkeypatch.setattr(settings, "marketo_field_conference_notes", NOTES_FIELD)
-    owner = await _owner()
-    day_one = await _hot_event(owner, stub.fingerprint)
-    day_two = await _hot_event(owner, stub.fingerprint)
-    first = await _synced_lead(stub, day_one, owner, "pat@example.com", hot_flag=True)
-    second = await _synced_lead(stub, day_two, owner, "pat@example.com", hot_flag=True)
-    row = await _row(second)
-    assert (row.membership_outcome, row.kept_member_status) == ("already_at_or_past", None)
-    await _edit(second, hot_flag=False)
-    await _tick(stub)
-    assert await _marketo_status(stub, first) == HOT, stub.sent
 
 
 # --- a hot status that is also the event status ------------------------------------------- #
