@@ -154,23 +154,24 @@ def _row(**values):
     base = dict(
         state="synced", attempts=0, phase=None, upsert_outcome=None, upsert_code=None,
         membership_outcome=None, membership_code=None, sent_mode="live",
-        kept_member_status=None,
+        kept_member_status=None, sent_member_status=None,
     )
     return SimpleNamespace(**{**base, **values})
 
 
 def test_every_outcome_reads_in_plain_words_and_shows_a_code_only_on_failure():
     """All the phase, outcome, code, and mode values the table's CHECK constraints allow."""
-    for phase, upsert, member, mode in itertools.product(
-        PHASES, UPSERTS, MEMBERSHIPS, ("live", "dry_run", None)
+    for phase, upsert, member, mode, sent in itertools.product(
+        PHASES, UPSERTS, MEMBERSHIPS, ("live", "dry_run", None), (None, "Visited Booth")
     ):
         row = _row(
             phase=phase, upsert_outcome=upsert, upsert_code=1006 if upsert else None,
             membership_outcome=member, membership_code=1013 if member else None,
             sent_mode=mode, kept_member_status="Visited Booth - Hot Lead" if member else None,
+            sent_member_status=sent,
         )
         text = _outcome(row)
-        case = (phase, upsert, member, mode)
+        case = (phase, upsert, member, mode, sent)
         assert text and text[0].isupper(), case
         for word in ENGINEER_WORDS:
             assert word not in text.lower(), (case, text)
@@ -213,6 +214,31 @@ def test_every_outcome_reads_in_plain_words_and_shows_a_code_only_on_failure():
         ({"phase": "complete", "sent_mode": "dry_run", "membership_outcome": "kept",
           "kept_member_status": "Visited Booth - Hot Lead"},
          "Dry run, nothing sent. Before that: Kept at Visited Booth - Hot Lead in Marketo"),
+        # The row names the status its last membership call sent (P13).
+        ({"phase": "complete", "upsert_outcome": "created", "membership_outcome": "applied",
+          "sent_member_status": "Visited Booth - Hot Lead"},
+         "Added to Marketo and to the program as Visited Booth - Hot Lead"),
+        ({"phase": "complete", "upsert_outcome": "updated", "membership_outcome": "applied",
+          "sent_member_status": "Visited Booth"},
+         "Updated in Marketo, added to the program as Visited Booth"),
+        ({"phase": "complete", "membership_outcome": "applied",
+          "sent_member_status": "Visited Booth - Hot Lead"},
+         "Added to the program as Visited Booth - Hot Lead"),
+        ({"phase": "complete", "membership_outcome": "already_at_or_past",
+          "sent_member_status": "Visited Booth - Hot Lead"},
+         "Marketo skipped Visited Booth - Hot Lead: it says this person is already at that "
+         "step or later"),
+        ({"phase": "complete", "upsert_outcome": "updated",
+          "membership_outcome": "already_at_or_past", "sent_member_status": "Visited Booth"},
+         "Updated in Marketo, Marketo skipped Visited Booth: it says this person is already at "
+         "that step or later"),
+        ({"phase": "complete", "upsert_outcome": "updated", "membership_outcome": "kept",
+          "kept_member_status": "Visited Booth - Hot Lead", "sent_member_status": "Visited Booth"},
+         "Kept at Visited Booth - Hot Lead in Marketo"),
+        ({"phase": "complete", "sent_mode": "dry_run", "upsert_outcome": "created",
+          "membership_outcome": "applied", "sent_member_status": "Visited Booth"},
+         "Dry run, nothing sent. Before that: Added to Marketo and to the program as Visited "
+         "Booth"),
     ],
 )
 def test_outcome_sentences(values, text):

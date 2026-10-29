@@ -18,6 +18,7 @@
   <dl>
     <div class="{% if 'program_id' in differs %}differs{% endif %}"><dt>Program id</dt><dd>{{ conflict.marketo_program_id or "—" }}</dd></div>
     <div class="{% if 'member_status' in differs %}differs{% endif %}"><dt>Member status</dt><dd>{{ conflict.marketo_member_status or "—" }}</dd></div>
+    <div class="{% if 'hot_member_status' in differs %}differs{% endif %}"><dt>Hot-lead status</dt><dd>{{ conflict.marketo_hot_member_status or "No hot-lead status" }}</dd></div>
     <div class="{% if 'dry_run' in differs %}differs{% endif %}"><dt>Dry run</dt><dd>{{ "On" if conflict.marketo_dry_run else "Off" }}</dd></div>
     <div class="{% if 'enabled' in differs %}differs{% endif %}"><dt>Push</dt><dd>{{ "On" if conflict.marketo_enabled else "Off" }}</dd></div>
   </dl>
@@ -62,11 +63,37 @@
       <input id="program_id" name="program_id" type="text" inputmode="numeric" maxlength="20" autocomplete="off" value="{{ typed }}" aria-describedby="program-help">
       <p id="program-help" class="field-help">{% if picker and picker.cached %}If the program is not in the list, type its numeric id. A typed id is used instead of the list.{% else %}The Marketo program’s numeric id.{% endif %}</p>
     </div>
+    {% if statuses %}
+    <div class="field">
+      <label for="member_status">Member status</label>
+      <select id="member_status" name="member_status" aria-describedby="status-help">
+        {% if not values.member_status.strip() %}<option value="" selected>Choose a status</option>{% endif %}
+        {% if unlisted.member_status %}<option value="{{ unlisted.member_status }}" selected>{{ unlisted.member_status }} (not in the channel’s list)</option>{% endif %}
+        {% for s in statuses %}<option value="{{ s.name }}"{% if s.name == values.member_status.strip() %} selected{% endif %}>{{ s.name }} ({% if s.step is not none %}step {{ s.step }}{% else %}no step{% endif %}{% if s.success %}, success{% endif %})</option>{% endfor %}
+      </select>
+      <p id="status-help" class="field-help">The statuses of the program’s channel, as the program list last read them. Hidden statuses are not listed. After you choose another program, save to list its statuses.</p>
+    </div>
+    <div class="field">
+      <label for="hot_member_status">Hot-lead status</label>
+      <select id="hot_member_status" name="hot_member_status" aria-describedby="hot-status-help">
+        <option value=""{% if not values.hot_member_status.strip() %} selected{% endif %}>No hot-lead status</option>
+        {% if unlisted.hot_member_status %}<option value="{{ unlisted.hot_member_status }}" selected>{{ unlisted.hot_member_status }} (not in the channel’s list)</option>{% endif %}
+        {% for s in statuses %}<option value="{{ s.name }}"{% if s.name == values.hot_member_status.strip() %} selected{% endif %}>{{ s.name }} ({% if s.step is not none %}step {{ s.step }}{% else %}no step{% endif %}{% if s.success %}, success{% endif %})</option>{% endfor %}
+      </select>
+      <p id="hot-status-help" class="field-help">Leads marked hot get this status instead. Pick one at the member status’s step or later. scanme never lowers a status that Marketo applied.</p>
+    </div>
+    {% else %}
     <div class="field">
       <label for="member_status">Member status</label>
       <input id="member_status" name="member_status" type="text" maxlength="80" autocomplete="off" value="{{ values.member_status }}" aria-describedby="status-help">
       <p id="status-help" class="field-help">Exactly as the program’s channel names it, for example Visited Booth.</p>
     </div>
+    <div class="field">
+      <label for="hot_member_status">Hot-lead status</label>
+      <input id="hot_member_status" name="hot_member_status" type="text" maxlength="80" autocomplete="off" value="{{ values.hot_member_status }}" aria-describedby="hot-status-help">
+      <p id="hot-status-help" class="field-help">Leads marked hot get this status instead, for example Visited Booth - Hot Lead. Leave it empty for no hot-lead status.</p>
+    </div>
+    {% endif %}
   </div>
   <div class="field checkbox">
     <input id="marketo_dry_run" name="dry_run" type="checkbox"{% if values.dry_run %} checked{% endif %}>
@@ -76,7 +103,7 @@
     <input id="marketo_enabled" name="enabled" type="checkbox"{% if values.enabled and can_enable %} checked{% endif %}{% if not can_enable %} disabled{% endif %} aria-describedby="enabled-help">
     <label for="marketo_enabled">Send this event’s leads to Marketo</label>
   </div>
-  <p id="enabled-help" class="field-help">{% if can_enable %}Turning the push off stops future sends. It cannot recall what Marketo already received.{% else %}Available after a passing Check for this program and status.{% endif %} A new program or status clears the Check and turns the push off.</p>
+  <p id="enabled-help" class="field-help">{% if can_enable %}Turning the push off stops future sends. It cannot recall what Marketo already received.{% else %}Available after a passing Check for this program and status.{% endif %} A new program, member status, or hot-lead status clears the Check and turns the push off.</p>
   <div class="actions">
     <button class="primary" type="submit">Save</button>
     <a class="secondary button-link" href="/admin/events/{{ event.id }}">Cancel</a>
@@ -86,13 +113,14 @@
 <section class="card" id="check" aria-labelledby="check-title">
   <h2 id="check-title" class="card-title">Check</h2>
   {% if check_error %}<p class="error" role="alert">{{ check_error }}</p>{% endif %}
-  {% if check_current %}<p{% if just_checked %} class="status" role="status"{% endif %}>Check passed at {{ checked_local }} for this connection, program, and status.</p>
+  {% if check_current %}<p{% if just_checked %} class="status" role="status"{% endif %}>Check passed at {{ checked_local }} for this connection, program, and status{% if event.marketo_hot_member_status %}, and for the hot-lead status {{ event.marketo_hot_member_status }}{% endif %}.</p>
   {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }}, does not match the current Marketo connection. Run Check again before the push can continue.</p>
   {% else %}<p>Not checked yet.</p>{% endif %}
   {% if target %}
   <h3 class="card-title subhead">Program, as the last passing Check read it</h3>
   <dl class="meta-grid">
     <div><dt>Program</dt><dd>{{ target }}{% if program_url %} · <a href="{{ program_url }}" rel="noreferrer">Open in Marketo</a>{% endif %}</dd></div>
+    {% if event.marketo_hot_member_status %}<div><dt>Hot-lead status</dt><dd>{{ event.marketo_hot_member_status }}</dd></div>{% endif %}
     <div><dt>Type</dt><dd>{{ event.marketo_program_type or "—" }}</dd></div>
     <div><dt>Channel</dt><dd>{{ event.marketo_program_channel or "—" }}</dd></div>
     <div><dt>SFDC campaign</dt><dd>{% if event.marketo_sfdc_campaign_id or event.marketo_sfdc_campaign_name %}{{ event.marketo_sfdc_campaign_name or "Unnamed" }}{% if event.marketo_sfdc_campaign_id %} ({{ event.marketo_sfdc_campaign_id }}){% endif %}{% else %}None linked in Marketo yet{% endif %}</dd></div>

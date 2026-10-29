@@ -202,8 +202,9 @@ class _ProbeClient(StubMarketoClient):
     seen: int | None = None
 
     async def check(self, program_id, status_name):
-        await super().check(program_id, status_name)
+        checked = await super().check(program_id, status_name)
         self.seen = await _open_transactions()
+        return checked
 
 
 async def _open_transactions() -> int:
@@ -257,10 +258,11 @@ async def test_check_refuses_when_the_settings_change_while_marketo_answers(mark
 
     class Racing(StubMarketoClient):
         async def check(self, program_id, status_name):
-            await super().check(program_id, status_name)
+            checked = await super().check(program_id, status_name)
             # A colleague retargets the event while the Check is in flight. This would wait
             # forever if check_event held the event lock across the call.
             await _settings(actor, event_id, member_status="Attended")
+            return checked
 
     with pytest.raises(marketo_sync.MarketoCheckStale):
         await _check(actor, event_id, Racing())

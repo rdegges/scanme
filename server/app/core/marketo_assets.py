@@ -637,6 +637,45 @@ async def picker(
     )
 
 
+# --- the event Marketo page's status lists ------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class PickerStatus:
+    name: str
+    step: int | None
+    success: bool
+
+
+async def program_statuses(db: AsyncSession, program_id: int | None) -> list[PickerStatus] | None:
+    """Read-only, for the event Marketo page: the cached statuses of the program's channel, in
+    Marketo's order, without the ones Marketo marks `hidden: true` (`hidden` absent is visible).
+    None when Marketo is disabled, or the cache has no program or no channel for it, for
+    example a typed program id: the page then asks for the status as text, and Check decides."""
+    fp = connection_fingerprint(settings)
+    if fp is None or program_id is None or not 1 <= program_id <= _MAX_PROGRAM_ID:
+        return None
+    statuses = (
+        await db.execute(
+            select(MarketoChannel.statuses)
+            .join(MarketoConnection, MarketoConnection.id == MarketoChannel.connection_id)
+            .join(
+                MarketoProgram,
+                (MarketoProgram.connection_id == MarketoChannel.connection_id)
+                & (MarketoProgram.channel == MarketoChannel.name),
+            )
+            .where(MarketoConnection.connection_fp == fp, MarketoProgram.program_id == program_id)
+        )
+    ).scalar_one_or_none()
+    if statuses is None:
+        return None
+    return [
+        PickerStatus(s["name"], s.get("step"), s.get("success") is True)
+        for s in statuses
+        if s.get("hidden") is not True
+    ]
+
+
 async def _redis():
     return await create_pool(RedisSettings.from_dsn(settings.redis_url))
 

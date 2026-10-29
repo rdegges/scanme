@@ -191,9 +191,10 @@ async def test_check_refuses_when_the_connection_changes_while_marketo_answers(
 
     class Switching(StubMarketoClient):
         async def check(self, program_id, status_name):
-            await super().check(program_id, status_name)
+            checked = await super().check(program_id, status_name)
             # The deployment's Marketo instance changes while the old one is answering.
             monkeypatch.setattr(settings, "marketo_base_url", "https://new-mkto.example")
+            return checked
 
     with pytest.raises(marketo_sync.MarketoCheckStale):
         await marketo_sync.check_event(

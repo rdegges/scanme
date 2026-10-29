@@ -68,7 +68,14 @@ _CODES: dict[str, tuple[str, bool, str]] = {
     "malformed": ("protocol", False, "response not understood"),
     "program_not_found": ("config", False, "program not found"),
     "status_not_found": ("config", False, "status not found in the program's channel"),
+    "status_hidden": ("config", False, "the status is hidden in the program's channel"),
+    "status_order": (
+        "config",
+        False,
+        "the hot-lead status is at an earlier step than the member status",
+    ),
     "channel_not_found": ("config", False, "channel not found"),
+    "channel_unreadable": ("config", False, "the program's channel could not be read in full"),
     "unsupported_channel_name": (
         "config",
         False,
@@ -183,8 +190,9 @@ class ChannelInfo:
 
 @dataclass(frozen=True)
 class CheckedProgram:
-    """What a passing Check read, for the program cache: the program and its channel. Each is
-    None when its answer does not parse in full; that never fails a Check."""
+    """What a Check read: the program and its channel. Each is None when its answer does not
+    parse in full. A None program never fails a Check; a None channel does
+    (`channel_unreadable`, in `marketo_sync.check_event`)."""
 
     program: ProgramInfo | None
     channel: ChannelInfo | None
@@ -634,7 +642,9 @@ class StubMarketoClient:
         program = self.programs.get(program_id)
         if program is None:  # as live: no result for an unknown program id
             raise MarketoError("program_not_found")
-        return CheckedProgram(program, self.channels.get(program.channel))
+        if program.channel not in self.channels:  # as live: no result for the channel
+            raise MarketoError("channel_not_found")
+        return CheckedProgram(program, self.channels[program.channel])
 
     async def _read(self, operation: str) -> bool:
         """One asset read. A queued 702 ("no data found") answers as the live client's `_read`
@@ -1277,7 +1287,7 @@ class LiveMarketoClient:
         payload = await self._call("check", "GET", _CHANNEL_PATH, params={"Name": channel})
         channels = payload.get("result")
         if not channels:
-            raise MarketoError("status_not_found")
+            raise MarketoError("channel_not_found")
         if not isinstance(channels, list) or not isinstance(channels[0], Mapping):
             raise _malformed()
         statuses = channels[0].get("progressionStatuses")

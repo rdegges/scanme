@@ -394,7 +394,7 @@ async def test_check_holds_no_transaction_or_row_lock_while_marketo_answers(
         locked: list[str] = []
 
         async def check(self, program_id, status_name):
-            await super().check(program_id, status_name)
+            checked = await super().check(program_id, status_name)
             self.seen = await _open_transactions()
             # The request's session lookup locks the user and the browser session rows. If
             # they were still held, NOWAIT would raise here instead of waiting.
@@ -402,6 +402,7 @@ async def test_check_holds_no_transaction_or_row_lock_while_marketo_answers(
                 for table in ("app_user", "web_session", "event"):
                     await db.execute(text(f"SELECT 1 FROM {table} FOR UPDATE NOWAIT"))
                     self.locked.append(table)
+            return checked
 
     probe = Probe()
     monkeypatch.setattr(marketo, "get_marketo_client", lambda: probe)
@@ -468,13 +469,14 @@ async def test_a_settings_change_during_check_stores_nothing(browser, marketo_on
 
     class Racing(SharedStub):
         async def check(self, program_id, status_name):
-            await super().check(program_id, status_name)
+            checked = await super().check(program_id, status_name)
             async with SessionLocal() as db, db.begin():
                 await marketo_sync.set_marketo_settings(
                     db, actor=CurrentUser(id=owner, role="owner"), request_id="t",
                     event_id=event_id, program_id=PROGRAM, member_status="Attended",
                     dry_run=False, enabled=False,
                 )
+            return checked
 
     racing = Racing()
     monkeypatch.setattr(marketo, "get_marketo_client", lambda: racing)

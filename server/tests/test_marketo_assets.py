@@ -823,13 +823,15 @@ async def test_a_check_on_a_program_with_no_sfdc_link_stores_none(marketo_on):
     assert (row.sfdc_id, row.sfdc_name) == (None, None)
 
 
-async def test_a_check_that_reads_nothing_it_can_store_still_passes(marketo_on):
-    """A client whose Check returns nothing (a test fake, or an answer the strict parser
-    refuses) stores no cache row and fails nothing."""
+async def test_a_check_that_reads_no_program_it_can_store_still_passes(marketo_on):
+    """A client whose Check returns no program (an answer the strict parser refuses) stores no
+    cache row and fails nothing. A channel that does not parse fails the Check
+    (`channel_unreadable`, test_marketo_status_picker.py)."""
 
     class Silent(StubMarketoClient):
         async def check(self, program_id, status_name):
-            await super().check(program_id, status_name)
+            checked = await super().check(program_id, status_name)
+            return dataclasses.replace(checked, program=None)
 
     actor = await _actor()
     event_id = await _event(actor.id, marketo_on, enabled=False)

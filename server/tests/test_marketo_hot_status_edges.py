@@ -64,8 +64,8 @@ async def _backstop_run(stub):
 
 async def test_check_fails_closed_when_the_channel_did_not_parse(stub):
     """The client proved the event's status, but its channel answer did not parse in full
-    (CheckedProgram.channel is None): the hot status is unproven, so the Check fails and
-    stores nothing."""
+    (CheckedProgram.channel is None): the hot status is unproven, so the Check fails with
+    `channel_unreadable` (P13; P12 said `status_not_found`) and stores nothing."""
     owner = await _owner()
     event_id = await _event(owner, stub.fingerprint)
     await _sql(
@@ -83,15 +83,16 @@ async def test_check_fails_closed_when_the_channel_did_not_parse(stub):
         await marketo_sync.check_event(
             stub, actor=_actor(owner), request_id="t", event_id=event_id
         )
-    assert raised.value.code == "status_not_found"
+    assert raised.value.code == "channel_unreadable"
     async with SessionLocal() as db:
         event = await db.get(Event, event_id)
     assert (event.marketo_checked_at, event.marketo_check_digest) == (None, None)
 
 
-async def test_check_without_a_hot_status_ignores_an_unparsed_channel(stub):
-    """Regression guard: with no hot status, a channel that did not parse never failed a
-    Check (CheckedProgram's contract), and it still does not."""
+async def test_check_without_a_hot_status_fails_an_unparsed_channel(stub):
+    """With no hot status, the member status still needs a visible status with a step (BDFL
+    M12, re-ruled for P13): a channel that did not parse proves neither, so the Check fails
+    with `channel_unreadable`, and the stored Check stays as it was."""
     owner = await _owner()
     event_id = await _event(owner, stub.fingerprint)
     real = stub.check
@@ -100,7 +101,11 @@ async def test_check_without_a_hot_status_ignores_an_unparsed_channel(stub):
         return CheckedProgram((await real(program_id, status_name)).program, None)
 
     stub.check = no_channel
-    await marketo_sync.check_event(stub, actor=_actor(owner), request_id="t", event_id=event_id)
+    with pytest.raises(MarketoError) as raised:
+        await marketo_sync.check_event(
+            stub, actor=_actor(owner), request_id="t", event_id=event_id
+        )
+    assert raised.value.code == "channel_unreadable"
     async with SessionLocal() as db:
         event = await db.get(Event, event_id)
     assert event.marketo_check_digest == marketo_sync.check_digest(

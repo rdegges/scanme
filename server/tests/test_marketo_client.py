@@ -948,7 +948,7 @@ async def test_check_reads_the_program_then_its_channel_by_name(client, ledger):
         ([ok([])], "program_not_found"),
         ([failed("603", "Access denied")], "603"),
         ([program(), channel("Registered")], "status_not_found"),
-        ([program(), ok([])], "status_not_found"),
+        ([program(), ok([])], "channel_not_found"),
         ([ok([{"id": 1001}])], "malformed"),
         ([program(), ok([{"name": "Tradeshow"}])], "malformed"),
     ],
