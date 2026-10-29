@@ -566,6 +566,30 @@ async def test_the_page_and_the_check_sentence_show_the_hot_status(browser, port
     assert "<dt>Hot-lead status</dt>" not in page.text
 
 
+async def test_the_checked_program_shows_no_hot_status_once_the_form_changes_it(
+    browser, portal_stub
+):
+    """The section says what the last passing Check read: a hot status saved after that Check
+    is not shown there."""
+    owner, event_id = await _signed_in(browser, portal_stub.fingerprint)
+    await _sql("UPDATE event SET marketo_hot_member_status = :h WHERE id = :id",
+               id=event_id, h=HOT)
+    await _check(portal_stub, owner, event_id)
+
+    def checked_section(page) -> str:
+        found = re.search(
+            r"Program, as the last passing Check read it</h3>.*?</dl>", page.text, re.S
+        )
+        return found.group(0)
+
+    page = await browser.get(f"/admin/events/{event_id}/marketo")
+    assert "<dt>Hot-lead status</dt>" in checked_section(page)
+    r = await _post(browser, event_id, page, hot_member_status=LATER)
+    assert r.status_code == 303, r.text
+    page = await browser.get(f"/admin/events/{event_id}/marketo")
+    assert "<dt>Hot-lead status</dt>" not in checked_section(page)
+
+
 async def test_lead_rows_name_the_status_sent(browser, portal_stub):
     owner, event_id = await _signed_in(browser, portal_stub.fingerprint)
     applied = await _lead(event_id, owner, email="applied@example.com")

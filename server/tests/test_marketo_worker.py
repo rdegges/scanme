@@ -377,7 +377,7 @@ async def _switch_to_dry_run(lead_id, event_id):
         await marketo_sync.set_marketo_settings(
             db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id,
             program_id=event.marketo_program_id, member_status=event.marketo_member_status,
-            dry_run=True, enabled=True,
+            hot_member_status=None, dry_run=True, enabled=True,
         )
 
 

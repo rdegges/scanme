@@ -120,7 +120,7 @@
   <h3 class="card-title subhead">Program, as the last passing Check read it</h3>
   <dl class="meta-grid">
     <div><dt>Program</dt><dd>{{ target }}{% if program_url %} · <a href="{{ program_url }}" rel="noreferrer">Open in Marketo</a>{% endif %}</dd></div>
-    {% if event.marketo_hot_member_status %}<div><dt>Hot-lead status</dt><dd>{{ event.marketo_hot_member_status }}</dd></div>{% endif %}
+    {% if check_current and event.marketo_hot_member_status %}<div><dt>Hot-lead status</dt><dd>{{ event.marketo_hot_member_status }}</dd></div>{% endif %}
     <div><dt>Type</dt><dd>{{ event.marketo_program_type or "—" }}</dd></div>
     <div><dt>Channel</dt><dd>{{ event.marketo_program_channel or "—" }}</dd></div>
     <div><dt>SFDC campaign</dt><dd>{% if event.marketo_sfdc_campaign_id or event.marketo_sfdc_campaign_name %}{{ event.marketo_sfdc_campaign_name or "Unnamed" }}{% if event.marketo_sfdc_campaign_id %} ({{ event.marketo_sfdc_campaign_id }}){% endif %}{% else %}None linked in Marketo yet{% endif %}</dd></div>

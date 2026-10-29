@@ -69,6 +69,7 @@ async def _settings(actor, event_id, **values):
     body = {
         "program_id": current.marketo_program_id,
         "member_status": current.marketo_member_status,
+        "hot_member_status": None,
         "dry_run": current.marketo_dry_run,
         "enabled": current.marketo_enabled,
     } | values

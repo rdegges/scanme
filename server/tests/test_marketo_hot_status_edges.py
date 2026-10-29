@@ -44,7 +44,9 @@ def _actor(owner):
 
 
 async def _set_hot_and_check(stub, owner, event_id, hot):
-    """The operator's flow while there is no settings UI: set the column, then run Check."""
+    """Sets the column by SQL, skipping the form's retarget (no generation bump), then runs
+    Check. These are backstop tests of Check and the worker; the form path is covered in
+    test_marketo_status_picker.py."""
     await _sql(
         "UPDATE event SET marketo_hot_member_status = :hot WHERE id = :id", id=event_id, hot=hot
     )

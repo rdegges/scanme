@@ -783,9 +783,9 @@ async def set_marketo_settings(
     event_id: uuid.UUID,
     program_id: int | None,
     member_status: str | None,
+    hot_member_status: str | None,
     dry_run: bool,
     enabled: bool,
-    hot_member_status: str | None = None,
     expected_revision: int | None = None,
 ) -> Event:
     """Save an event's Marketo settings: the whole form, like every event configuration write.

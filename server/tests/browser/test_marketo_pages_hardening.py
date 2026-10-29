@@ -90,7 +90,8 @@ async def test_long_content_holds_and_the_connection_notice_fit(
     async with SessionLocal() as db, db.begin():
         await marketo_sync.set_marketo_settings(
             db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id,
-            program_id=PROGRAM, member_status=STATUS + " Late", dry_run=True, enabled=False,
+            program_id=PROGRAM, member_status=STATUS + " Late", hot_member_status=None,
+            dry_run=True, enabled=False,
         )
     await page.get_by_label("Member status").fill("My Entry Status")
     await page.get_by_role("button", name="Save").click()

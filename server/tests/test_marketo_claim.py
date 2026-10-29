@@ -338,7 +338,7 @@ async def test_a_settings_change_after_the_claim_releases_the_row(marketo_on):
         await marketo_sync.set_marketo_settings(
             db, actor=actor, request_id="t", event_id=event_id,
             program_id=event.marketo_program_id, member_status=event.marketo_member_status,
-            dry_run=False, enabled=True,
+            hot_member_status=None, dry_run=False, enabled=True,
         )
     outcome = await _dry(claim)
     assert not outcome.recorded and (outcome.state, outcome.hold_reason) == ("queued", None)
@@ -384,7 +384,7 @@ async def test_a_dry_run_then_going_live_runs_the_whole_push(marketo_on):
         await marketo_sync.set_marketo_settings(
             db, actor=actor, request_id="t", event_id=event_id,
             program_id=event.marketo_program_id, member_status=event.marketo_member_status,
-            dry_run=False, enabled=True,
+            hot_member_status=None, dry_run=False, enabled=True,
         )
     await sweep_marketo_eligibility({})
     assert await _state(lead_id) == ("queued", None)
@@ -404,7 +404,7 @@ async def test_live_synced_rows_stay_synced_when_the_event_switches_to_dry_run(m
         await marketo_sync.set_marketo_settings(
             db, actor=actor, request_id="t", event_id=event_id,
             program_id=event.marketo_program_id, member_status=event.marketo_member_status,
-            dry_run=True, enabled=True,
+            hot_member_status=None, dry_run=True, enabled=True,
         )
     await sweep_marketo_eligibility({})
     assert await _state(lead_id) == ("synced", None)

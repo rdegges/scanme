@@ -67,6 +67,7 @@ async def _settings(actor, event_id, **values):
     body = {
         "program_id": current.marketo_program_id,
         "member_status": current.marketo_member_status,
+        "hot_member_status": None,
         "dry_run": current.marketo_dry_run,
         "enabled": current.marketo_enabled,
     } | values
@@ -148,14 +149,15 @@ async def test_a_settings_write_moves_the_revision_and_honours_the_precondition(
         async with SessionLocal() as db, db.begin():
             await marketo_sync.set_marketo_settings(
                 db, actor=actor, request_id="t", event_id=event_id, program_id=PROGRAM,
-                member_status=STATUS, dry_run=True, enabled=True,
+                member_status=STATUS, hot_member_status=None, dry_run=True, enabled=True,
                 expected_revision=revision + 7,
             )
     assert (await _get(event_id)).marketo_dry_run is False
     async with SessionLocal() as db, db.begin():
         await marketo_sync.set_marketo_settings(
             db, actor=actor, request_id="t", event_id=event_id, program_id=PROGRAM,
-            member_status=STATUS, dry_run=True, enabled=True, expected_revision=revision,
+            member_status=STATUS, hot_member_status=None, dry_run=True, enabled=True,
+            expected_revision=revision,
         )
     event = await _get(event_id)
     assert (event.marketo_dry_run, event.configuration_revision) == (True, revision + 1)
@@ -168,7 +170,7 @@ async def test_settings_and_retry_for_a_missing_event_raise_not_found(marketo_on
         async with SessionLocal() as db, db.begin():
             await marketo_sync.set_marketo_settings(
                 db, actor=actor, request_id="t", event_id=missing, program_id=PROGRAM,
-                member_status=STATUS, dry_run=False, enabled=False,
+                member_status=STATUS, hot_member_status=None, dry_run=False, enabled=False,
             )
     with pytest.raises(event_ops.EventNotFound):
         async with SessionLocal() as db, db.begin():

@@ -344,7 +344,8 @@ async def test_settings_refusals_keep_the_entries_and_staleness_comes_first(
     async with SessionLocal() as db, db.begin():
         await marketo_sync.set_marketo_settings(
             db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id,
-            program_id=PROGRAM, member_status=STATUS, dry_run=True, enabled=False,
+            program_id=PROGRAM, member_status=STATUS, hot_member_status=None, dry_run=True,
+            enabled=False,
         )
     r = await _save(browser, event_id, page, program_id="12abc", member_status="Kept Status")
     assert r.status_code == 409
@@ -426,7 +427,8 @@ async def test_a_stale_check_form_is_refused_before_marketo_is_called(browser, m
     async with SessionLocal() as db, db.begin():
         await marketo_sync.set_marketo_settings(
             db, actor=CurrentUser(id=owner, role="owner"), request_id="t", event_id=event_id,
-            program_id=PROGRAM, member_status="Attended", dry_run=False, enabled=False,
+            program_id=PROGRAM, member_status="Attended", hot_member_status=None,
+            dry_run=False, enabled=False,
         )
     r = await _check(browser, event_id, page, "stale")
     assert "Someone else changed this event first. Nothing was checked." in r.text
@@ -474,7 +476,7 @@ async def test_a_settings_change_during_check_stores_nothing(browser, marketo_on
                 await marketo_sync.set_marketo_settings(
                     db, actor=CurrentUser(id=owner, role="owner"), request_id="t",
                     event_id=event_id, program_id=PROGRAM, member_status="Attended",
-                    dry_run=False, enabled=False,
+                    hot_member_status=None, dry_run=False, enabled=False,
                 )
             return checked
 
