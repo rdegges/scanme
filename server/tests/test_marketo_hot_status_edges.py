@@ -461,3 +461,76 @@ async def test_a_kept_lead_whose_person_was_re_bound_joins_the_program(stub, mon
     assert (row.state, row.membership_outcome, row.kept_member_status) == (
         "synced", "applied", HOT,
     )
+
+
+# --- Check and the statuses kept ----------------------------------------------------------- #
+
+
+def _drop_status(stub, name):
+    """The program's channel no longer has `name` (renamed or deleted in Marketo)."""
+    program_channel = stub.programs[PROGRAM].channel
+    channel = stub.channels[program_channel]
+    stub.channels[program_channel] = ChannelInfo(
+        channel.name, tuple(x for x in channel.statuses if x.name != name)
+    )
+
+
+async def test_check_fails_when_a_status_kept_is_no_longer_in_the_channel(stub):
+    """A lead kept at HOT; the hot status becomes OTHER_HOT, and HOT leaves the channel. The
+    kept lead's next call would carry a status Marketo no longer has, so the Check fails
+    closed, stores nothing, and keeps the event's config pause."""
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    lead_id = await _kept_lead(stub, owner, event_id)
+    await _set_hot_and_check(stub, owner, event_id, OTHER_HOT)
+    _drop_status(stub, HOT)
+    await _sql("UPDATE event SET marketo_config_failed_at = now() WHERE id = :id", id=event_id)
+    async with SessionLocal() as db:
+        before = await db.get(Event, event_id)
+    with pytest.raises(MarketoError) as raised:
+        await marketo_sync.check_event(
+            stub, actor=_actor(owner), request_id="t", event_id=event_id
+        )
+    assert raised.value.code == "status_not_found"
+    async with SessionLocal() as db:
+        event = await db.get(Event, event_id)
+    assert event.marketo_config_failed_at is not None
+    assert (event.marketo_checked_at, event.marketo_check_digest) == (
+        before.marketo_checked_at, before.marketo_check_digest,
+    )
+    assert (await _row(lead_id)).kept_member_status == HOT
+
+
+async def test_check_passes_when_every_status_kept_is_in_the_channel(stub):
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    await _kept_lead(stub, owner, event_id)
+    await _sql("UPDATE event SET marketo_config_failed_at = now() WHERE id = :id", id=event_id)
+    await _set_hot_and_check(stub, owner, event_id, OTHER_HOT)  # HOT is still in the channel
+    async with SessionLocal() as db:
+        event = await db.get(Event, event_id)
+    assert event.marketo_config_failed_at is None
+    assert event.marketo_check_digest == marketo_sync.check_digest(
+        stub.fingerprint, PROGRAM, STATUS, OTHER_HOT
+    )
+
+
+async def test_check_ignores_a_status_kept_on_an_earlier_connection(stub):
+    """A row of an earlier Marketo connection keeps a status of that instance: the Check
+    adopts the row, which forgets it, so it cannot fail the Check (or no Check could ever
+    pass to adopt it)."""
+    owner = await _owner()
+    event_id = await _hot_event(owner, stub.fingerprint)
+    lead_id = await _kept_lead(stub, owner, event_id)
+    await _sql(
+        "INSERT INTO marketo_connection (id, connection_fp, retired_at) "
+        "VALUES (gen_random_uuid(), 'earlier', now())"
+    )
+    await _sql(
+        "UPDATE marketo_sync SET connection_id = (SELECT id FROM marketo_connection "
+        "WHERE connection_fp = 'earlier') WHERE lead_id = :id", id=lead_id,
+    )
+    _drop_status(stub, HOT)
+    await _set_hot_and_check(stub, owner, event_id, OTHER_HOT)
+    row = await _row(lead_id)
+    assert (row.kept_member_status, row.sent_program_id) == (None, None)  # adopted

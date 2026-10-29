@@ -882,7 +882,8 @@ async def check_event(
     No transaction is open while Marketo answers (MKT-1): the settings are read and committed
     first, and the result is stored in a second transaction only if the settings and the
     connection are still the ones that were checked. So call this outside a request
-    transaction. A hot status must be one of the statuses of the channel the client read. A
+    transaction. A hot status, and every status the event's rows keep in the program, must be
+    one of the statuses of the channel the client read. A
     failed Check raises the client's MarketoError and stores nothing; a passing
     one also stores the program it read on the event (name, type, channel, URL, SFDC campaign),
     and the program and channel in the program cache. It also ends a config pause: the rows
@@ -916,12 +917,30 @@ async def check_event(
         hot_status = shown.marketo_hot_member_status
         if program_id is None or member_status is None:
             raise MarketoSettingsInvalid("Set the program and the member status first.")
+        # The statuses the event's rows keep in this program, on this connection (an earlier
+        # connection's rows forget theirs when this Check adopts them).
+        kept = set(
+            (
+                await db.execute(
+                    select(MarketoSync.kept_member_status)
+                    .where(
+                        MarketoSync.event_id == event_id,
+                        MarketoSync.connection_id == connection.id,
+                        MarketoSync.sent_program_id == program_id,
+                        MarketoSync.kept_member_status.is_not(None),
+                    )
+                    .distinct()
+                )
+            ).scalars()
+        )
     checked = await client.check(program_id, member_status)
-    if hot_status is not None:
-        # The client checks the event's status; the hot one is checked against the channel it
-        # read, with no other call. A channel that did not parse proves nothing: it fails.
+    needed = kept | ({hot_status} if hot_status is not None else set())
+    if needed:
+        # The client checks the event's status; the hot one and the ones kept are checked
+        # against the channel it read, with no other call. A channel that did not parse proves
+        # nothing: it fails.
         channel = checked and checked.channel
-        if not channel or hot_status not in {x.name for x in channel.statuses}:
+        if not channel or not needed <= {x.name for x in channel.statuses}:
             raise MarketoError("status_not_found")
     async with sessions() as db, db.begin():
         current = await register_connection(db)
@@ -2659,7 +2678,11 @@ class _Run:
                     "sent_program_id": push.program_id,
                     "sent_member_status": push.status,
                 }
-                if result.status == "applied" and push.status == push.hot_status:
+                if (
+                    result.status == "applied"
+                    and push.status == push.hot_status
+                    and push.hot_status != push.default_status
+                ):
                     outcome["kept_member_status"] = push.status
                 elif row.sent_program_id != push.program_id:
                     outcome["kept_member_status"] = None
