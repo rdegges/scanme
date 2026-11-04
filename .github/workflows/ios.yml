@@ -43,42 +43,56 @@ jobs:
         run: swift run ScanmeKitChecks
 
   ui-tests:
-    name: Scanme XCUITest (shard ${{ matrix.shard }}/3)
+    name: Scanme XCUITest (shard ${{ matrix.shard }}/4)
     # Build with an Xcode 26-capable runner. The app deploys back to iOS 18, but testing an
     # installed iOS 26 simulator does not replace the minimum-version physical-device gate.
     runs-on: macos-26
     # One runner took 44.4 min for the tests (snyk-internal run 37494812936), and two shards later
-    # hit the 45 min timeout (run 37729138908), so the suite is split by test class into three
-    # shards. Shards 1 and 2 run only the classes in SHARD1_CLASSES and SHARD2_CLASSES. Shard 3
+    # hit the 45 min timeout (run 37729138908), so the suite is split by test class into four
+    # shards. Shards 1 to 3 run only the classes in SHARD1_CLASSES to SHARD3_CLASSES. Shard 4
     # skips exactly those, so it also runs the unit tests and any new or renamed test class. A new
     # class can never be silently left out of every shard.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
-      # Per-class times from run 37729138908: shard 1 = 1239 s of UI tests, shard 2 = 1239 s of UI
-      # tests, shard 3 = 1093 s of UI tests plus 7 s of unit tests. Shard 3 gets the lightest load
-      # because new classes land there. To rebalance, move class names between these lists.
-      # DemoPolishUITests (about 8 min locally) went to shard 1, the fastest measured job, so
-      # shard 3 keeps its spare time for the next new class.
+      # Per-class test time in seconds, from the "Test durations by class" annotations of run
+      # 41769403299: 1259 to 1563 s of test time per shard and 29.5 to 34.7 min per job, which
+      # includes about 8 min for the build and simulator boot. Shard 4 is the catch-all, so it
+      # also carries the unit tests (about 25 s) and any new class. To rebalance, move class
+      # names between the lists, and read the new times from the same annotations.
+      # Shard 1 = 1275 s: DemoPolishUITests 868, LocalDataUITests 206, LeadDetailUITests 70,
+      # EventsAdminUITests 68, TeamUITests 62. LocalBackendUITests ran no timed test.
       SHARD1_CLASSES: >-
-        CaptureFlowUITests DemoPolishUITests EventsAdminUITests LargeTextUITests LeadDetailUITests
-        LocalBackendUITests LocalDataUITests SharedLeadSyncUITests SignInUITests
-        StatsHourLabelUITests TeamUITests
+        DemoPolishUITests EventsAdminUITests LeadDetailUITests LocalBackendUITests
+        LocalDataUITests TeamUITests
+      # Shard 2 = 1259 s: CaptureFlowUITests 407, SharedLeadSyncUITests 371, ContactActionsUITests
+      # 144, ExportUITests 116, LargeTextUITests 71, StatsHourLabelUITests 52, LeadFiltersUITests
+      # 49, SignInUITests 49.
       SHARD2_CLASSES: >-
-        CaptureReliabilityUITests ContactActionsUITests ExportUITests LeadFiltersUITests
-        LeaderboardUITests LiveBackendUITests ManualEntryCompactHeightUITests
-        MidExtractionReviewUITests TypingHelperUITests
+        CaptureFlowUITests ContactActionsUITests ExportUITests LargeTextUITests
+        LeadFiltersUITests SharedLeadSyncUITests SignInUITests StatsHourLabelUITests
+      # Shard 3 = 1358 s: LeaderboardUITests 382, CaptureReliabilityUITests 264, EventPhotoUITests
+      # 208, MidExtractionReviewUITests 126, ManualEntryCompactHeightUITests 124,
+      # ManualEntryLayoutUITests 92, TapHelperUITests 84, TypingHelperUITests 79. LiveBackendUITests
+      # ran no timed test.
+      SHARD3_CLASSES: >-
+        CaptureReliabilityUITests EventPhotoUITests LeaderboardUITests LiveBackendUITests
+        ManualEntryCompactHeightUITests ManualEntryLayoutUITests MidExtractionReviewUITests
+        TapHelperUITests TypingHelperUITests
       # Settings-app-driven UI tests are unreliable on hosted runners:
       # https://snyksec.atlassian.net/browse/AI-3961. All shards skip these; they must pass in
       # the local full-suite run before a release (docs/testing.md).
       HOSTED_QUARANTINE: >-
         NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
         NativeAppearanceUITests/testReducedMotion
-    # Measured in green run 37736344577: shard 1 job 27m6s, shard 2 job 29m40s, shard 3 job 30m44s. With
-    # 45 min, the slowest shard (shard 3, where new classes land) has 14m16s spare.
-    timeout-minutes: 45
+    # With three shards, shard 1 took 49 min in run 41755399096 and 43.7 min on main (the same
+    # tests), so there was no margin. At four shards a typical runner needs 29.5 to 34.7 min. A slow
+    # hosted runner runs the same tests about 1.5 times slower (shard 3 in run 41773314802: 1993 s
+    # of tests instead of 1358 s, 44.5 min in all), so the limit is 60 min. A hung test is still
+    # stopped after 360 s by the per-test limit below, so this limit only bounds a slow runner.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -165,17 +179,21 @@ jobs:
           set -o pipefail
           read -rd '' -a S1 <<< "$SHARD1_CLASSES" || true
           read -rd '' -a S2 <<< "$SHARD2_CLASSES" || true
-          if [ "${#S1[@]}" -eq 0 ]; then echo "::error::SHARD1_CLASSES is empty"; exit 1; fi
-          if [ "${#S2[@]}" -eq 0 ]; then echo "::error::SHARD2_CLASSES is empty"; exit 1; fi
-          BOTH="$(comm -12 <(printf '%s\n' "${S1[@]}" | sort -u) <(printf '%s\n' "${S2[@]}" | sort -u))"
-          if [ -n "$BOTH" ]; then
-            echo "::error::In both SHARD1_CLASSES and SHARD2_CLASSES: ${BOTH//$'\n'/ }"; exit 1
+          read -rd '' -a S3 <<< "$SHARD3_CLASSES" || true
+          for n in 1 2 3; do
+            eval "COUNT=\${#S$n[@]}"
+            if [ "$COUNT" -eq 0 ]; then echo "::error::SHARD${n}_CLASSES is empty"; exit 1; fi
+          done
+          DUPES="$(printf '%s\n' "${S1[@]}" "${S2[@]}" "${S3[@]}" | sort | uniq -d)"
+          if [ -n "$DUPES" ]; then
+            echo "::error::In more than one SHARD*_CLASSES list: ${DUPES//$'\n'/ }"; exit 1
           fi
           SELECTION=()
           case "$SHARD" in
             1) for class in "${S1[@]}"; do SELECTION+=("-only-testing:ScanmeUITests/$class"); done ;;
             2) for class in "${S2[@]}"; do SELECTION+=("-only-testing:ScanmeUITests/$class"); done ;;
-            3) for class in "${S1[@]}" "${S2[@]}"; do SELECTION+=("-skip-testing:ScanmeUITests/$class"); done ;;
+            3) for class in "${S3[@]}"; do SELECTION+=("-only-testing:ScanmeUITests/$class"); done ;;
+            4) for class in "${S1[@]}" "${S2[@]}" "${S3[@]}"; do SELECTION+=("-skip-testing:ScanmeUITests/$class"); done ;;
             *) echo "::error::Unknown shard: $SHARD"; exit 1 ;;
           esac
           echo "Shard $SHARD: ${SELECTION[*]}"
@@ -207,6 +225,57 @@ jobs:
           if ! [ "$TOTAL" -gt 0 ] 2>/dev/null; then
             echo "::error::Shard $SHARD ran 0 tests; check the class names in the shard lists"; exit 1
           fi
+
+      # Per-class test time and failure messages from the result bundle, so the shard lists above can
+      # be balanced and a failed shard diagnosed from the job's annotations. Runs after a timeout too.
+      - name: Test durations by class
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          RESULT="TestResults-${GITHUB_RUN_ATTEMPT}.xcresult"
+          [ -d "$RESULT" ] || exit 0
+          xcrun xcresulttool get test-results tests --path "$RESULT" > "$RUNNER_TEMP/tests.json" || true
+          xcrun xcresulttool get test-results summary --path "$RESULT" > "$RUNNER_TEMP/summary.json" || true
+          python3 - "$RUNNER_TEMP/tests.json" "$RUNNER_TEMP/summary.json" <<'PY'
+          import collections, json, os, sys
+          shard = os.environ["SHARD"]
+          def load(path):
+              try:
+                  return json.load(open(path))
+              except (OSError, ValueError):
+                  return {}
+          def seconds(node):
+              if isinstance(node.get("durationInSeconds"), (int, float)):
+                  return float(node["durationInSeconds"])
+              text = str(node.get("duration", ""))
+              try:
+                  return float(text.rstrip("s")) if text.endswith("s") and "m" not in text else 0.0
+              except ValueError:
+                  return 0.0
+          per_class, slow = collections.defaultdict(float), []
+          def walk(node, cls=""):
+              if not isinstance(node, dict):
+                  return
+              kind = node.get("nodeType")
+              if kind == "Test Suite":
+                  cls = node.get("name", cls)
+              if kind == "Test Case":
+                  per_class[cls] += seconds(node)
+                  slow.append((seconds(node), cls + "." + str(node.get("name", ""))))
+              for child in node.get("children", []):
+                  walk(child, cls)
+          for root in load(sys.argv[1]).get("testNodes", []):
+              walk(root)
+          total = sum(per_class.values())
+          rows = [f"{c}: {t:.0f} s" for c, t in sorted(per_class.items(), key=lambda kv: -kv[1])]
+          print(f"::notice title=Shard {shard} test time by class ({total:.0f} s in {len(slow)} tests)::" + "; ".join(rows))
+          top = "; ".join(f"{n} {t:.0f} s" for t, n in sorted(slow, reverse=True)[:8])
+          print(f"::notice title=Shard {shard} slowest tests::{top}")
+          for failure in load(sys.argv[2]).get("testFailures", [])[:12]:
+              text = f"{failure.get('testName', '?')}: {failure.get('failureText', '')}"
+              print(f"::warning title=Shard {shard} failure::" + text[:300].replace("%", "%25").replace("\n", " "))
+          PY
 
       # Upload the .xcresult only on failure so broken/flaky runs are diagnosable (logs,
       # screenshots, per-test timing) without bloating green-run storage.

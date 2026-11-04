@@ -177,8 +177,10 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         field.typeOnceFocused(label + "\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         let required = app.switches["fields.required"]
+        XCTAssertTrue(required.waitUntil(XCUIElement.hittable, "become hittable", file: #filePath, line: #line))
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertEqual(required.value as? String, "1")
+        // The switch's value follows the tap a moment later on a slow runner.
+        XCTAssertTrue(required.waitUntil("exists == true AND value == '1'", "turn on", file: #filePath, line: #line))
         app.buttons["fields.add"].tap()
         XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 5))
         app.navigationBars["Custom fields"].buttons.firstMatch.tap()

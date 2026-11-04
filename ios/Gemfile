@@ -4,5 +4,6 @@ source "https://rubygems.org"
 
 gem "fastlane"
 
-plugins_path = File.join(File.dirname(__FILE__), "fastlane", "Pluginfile")
-eval_gemfile(plugins_path) if File.exist?(plugins_path)
+# Dependabot only parses string-literal eval_gemfile paths, so keep this one a literal.
+# Bundler resolves it relative to this Gemfile, whatever the working directory is.
+eval_gemfile("fastlane/Pluginfile")

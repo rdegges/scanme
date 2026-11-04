@@ -215,6 +215,12 @@ final class EnrichmentLayoutUITests: XCTestCase {
     private func audit() throws {
         try app.performAccessibilityAudit(for: [.sufficientElementDescription]) { issue in
             if issue.detailedDescription.contains("TUIPredictionViewCell") { return true }
+            // Same keyboard exclusion as AccessibilityUITests: Apple's software keyboard is in another
+            // process and its cells can fail the description audit on hosted runners.
+            if let element = issue.element {
+                let keyboard = self.app.keyboards.firstMatch
+                if keyboard.exists && keyboard.frame.contains(element.frame) { return true }
+            }
             return false
         }
     }
