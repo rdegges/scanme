@@ -38,7 +38,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         XCTAssertLessThanOrEqual(optedIn.frame.maxY, save.frame.minY, "Save covers the last control")
         optedIn.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(app.navigationBars["New lead"].exists, "Tapping Opted in saved the lead")
-        XCTAssertEqual(optedIn.value as? String, "1")
+        XCTAssertTrue(optedIn.waitForValue("1"), "Opted in turns on")
 
         let hot = app.buttons["capture.hot"]
         XCTAssertLessThanOrEqual(hot.frame.maxY, save.frame.minY, "Save covers Hot lead")
@@ -155,9 +155,9 @@ final class ManualEntryEdgeUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: .screenTransition))
         app.staticTexts[title].tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 
     private func addTextQuestion(_ label: String, toEvent title: String) {

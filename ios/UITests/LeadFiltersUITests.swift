@@ -17,7 +17,13 @@ final class LeadFiltersUITests: XCTestCase {
     private func select(_ title: String) {
         let button = app.segmentedControls["leads.filter"].buttons[title]
         XCTAssertTrue(button.waitForExistence(timeout: 5), "filter \(title)")
-        button.tap()
+        button.tapWhenHittable()
+        // A tap that lands while the list below is still re-rendering from the previous filter can be
+        // dropped (run 41899364030: "Needs review" stayed unselected for 5 s). Choosing the same
+        // segment twice does nothing more than choosing it once, so tap once more if it did not take,
+        // then assert on the filter's content only once the segment shows as chosen.
+        if !button.waitForSelected(timeout: 3) { button.tapWhenHittable() }
+        XCTAssertTrue(button.waitForSelected(timeout: 10), "filter \(title) did not show as selected")
     }
 
     func testFiltersSearchAndAttribution() {
@@ -31,7 +37,7 @@ final class LeadFiltersUITests: XCTestCase {
         name.typeOnceFocused("Filter Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Filter Show"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
         row.tapWhenHittable()
         app.buttons["event.capture"].tapWhenHittable()
         let first = app.textFields["capture.firstName"]
@@ -63,7 +69,7 @@ final class LeadFiltersUITests: XCTestCase {
         XCTAssertTrue(grace.exists)
 
         select("Needs review")
-        XCTAssertTrue(app.staticTexts["Nothing needs review"].waitForExistence(timeout: 5), "a per-filter empty state")
+        XCTAssertTrue(app.staticTexts["Nothing needs review"].waitForExistence(timeout: .screenTransition), "a per-filter empty state")
         app.buttons["leads.reset"].tap()
         XCTAssertTrue(ada.waitForExistence(timeout: 5), "Show all leads clears the filter")
 

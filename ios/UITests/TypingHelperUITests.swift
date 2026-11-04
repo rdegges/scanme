@@ -119,9 +119,9 @@ final class TypingHelperUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(event)
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts[event].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[event].waitForExistence(timeout: .screenTransition))
         app.staticTexts[event].tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.capture"].tap()
         XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
     }

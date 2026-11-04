@@ -126,8 +126,8 @@ final class DemoPolishUITests: XCTestCase {
             let field = app.textFields["capture." + key]
             dismissSlideToTypeTip()
             field.typeAfterMovingFocus(with: next, value)
-            if previous.0.exists { XCTAssertEqual(previous.0.value as? String, previous.1, "\(previous.0) lost its text") }
-            XCTAssertEqual(field.value as? String, value, "\(key) did not take the typed text")
+            if previous.0.exists { XCTAssertTrue(previous.0.waitForValue(previous.1), "\(previous.0) lost its text") }
+            XCTAssertTrue(field.waitForValue(value), "\(key) did not take the typed text")
             previous = (field, value)
         }
         shot("after-manual-next-chain")
@@ -360,7 +360,11 @@ final class DemoPolishUITests: XCTestCase {
         add.tap()
         let count = anyElement("capture.count")
         let two = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '2 captured'"), object: count)
-        XCTAssertEqual(XCTWaiter().wait(for: [two], timeout: 20), .completed, "Count reads \(count.label)")
+        // timing: the import reads both photos from the system library, which a cold hosted simulator
+        // does slowly (run 41899364030: the count never showed in 20 s). Reading `count.label` for the
+        // message fails the test on its own when the element is missing, so check `exists` first.
+        XCTAssertEqual(XCTWaiter().wait(for: [two], timeout: 45), .completed,
+                       "Count reads \(count.exists ? count.label : "nothing: capture.count is missing")")
     }
 
     // MARK: - Event screen and events home
@@ -440,9 +444,9 @@ final class DemoPolishUITests: XCTestCase {
         field.typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts[name]
-        XCTAssertTrue(row.waitForExistence(timeout: 5), "New event missing from the list.")
+        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition), "New event missing from the list.")
         row.tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5), "Event screen did not appear.")
+        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition), "Event screen did not appear.")
     }
 
     private func openStats(_ name: String) {

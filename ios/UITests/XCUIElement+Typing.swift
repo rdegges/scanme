@@ -28,6 +28,19 @@ extension XCUIElement {
         self.typeText(text)
     }
 
+    /// True once this element's `value` equals `expected`, polling for up to `timeout`. A value
+    /// read right after typing or tapping can still be the old one on a slow runner, because the
+    /// app has not finished applying the input: in snyk-internal/scanme run 41892778067 a field
+    /// still held a partial value after 5 s and the whole text a moment later. The wait ends as
+    /// soon as the value matches, so only a failing run pays for the long timeout. Unlike
+    /// `waitUntil`, it does not fail the test, so the caller's assertion keeps its own message.
+    func waitForValue(_ expected: String, timeout: TimeInterval = 20) -> Bool {
+        let predicate = NSPredicate(format: "exists == true AND value == %@", expected)
+        if predicate.evaluate(with: self) { return true }
+        let met = XCTNSPredicateExpectation(predicate: predicate, object: self)
+        return XCTWaiter().wait(for: [met], timeout: timeout) == .completed
+    }
+
     /// Checks `format` at once, then polls it for up to `timeout`. Fails the test if it never holds.
     func waitUntil(_ format: String, _ goal: String, timeout: TimeInterval = 5,
                    file: StaticString, line: UInt) -> Bool {

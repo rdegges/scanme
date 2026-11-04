@@ -35,9 +35,9 @@ final class ManualEntryLayoutUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Layout Expo")
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts["Layout Expo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Layout Expo"].waitForExistence(timeout: .screenTransition))
         app.staticTexts["Layout Expo"].tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.capture"].tap()
 
         let form = app.collectionViews.firstMatch
@@ -65,7 +65,7 @@ final class ManualEntryLayoutUITests: XCTestCase {
             } else {
                 field.typeAfterMovingFocus(with: app.keyboards.buttons["next"], value)
             }
-            XCTAssertEqual(field.value as? String, value, "\(key) did not take the typed text")
+            XCTAssertTrue(field.waitForValue(value), "\(key) did not take the typed text")
             XCTAssertTrue(form.frame.contains(CGPoint(x: field.frame.midX, y: field.frame.midY)),
                           "Focused \(key) is off screen: \(field.frame) vs \(form.frame)")
             XCTAssertLessThanOrEqual(field.frame.maxY, save.frame.minY, "Save covers the focused \(key) field")

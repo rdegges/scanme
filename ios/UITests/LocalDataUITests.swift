@@ -29,9 +29,9 @@ final class LocalDataUITests: XCTestCase {
         field.typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts[name]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
         row.tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 
     /// From event detail: capture one manual lead and come back. With an auth fault armed, the
@@ -57,16 +57,20 @@ final class LocalDataUITests: XCTestCase {
     }
 
     private func openSettings() {
-        if app.navigationBars.buttons.firstMatch.exists, !app.navigationBars["Events"].exists {
-            app.navigationBars.buttons.firstMatch.tap()  // back to Events
+        let events = app.navigationBars["Events"]
+        if app.navigationBars.buttons.firstMatch.exists, !events.exists {
+            app.navigationBars.buttons.firstMatch.tapWhenHittable()  // back to Events
         }
+        // Wait for the Events screen itself, not just its menu: after the pop, the menu can be
+        // in the tree before the screen has finished transitioning, and a tap then misses.
+        XCTAssertTrue(events.waitForExistence(timeout: .screenTransition), "back on the Events screen")
         let menu = app.buttons["events.accountMenu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 8))
-        menu.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: .screenTransition), "account menu")
+        menu.tapWhenHittable()
         let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        settings.tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        settings.tapWhenHittable()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: .screenTransition))
     }
 
     private func deviceLeadsLabel() -> String {

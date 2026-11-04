@@ -29,7 +29,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         name.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts[eventName]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
         row.tapWhenHittable()
     }
 

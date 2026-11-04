@@ -63,7 +63,7 @@ final class CaptureFlowUITests: XCTestCase {
 
         // 2. The new event appears in the list; open it.
         let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear in the list.")
+        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear in the list.")
         eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail (after tapping the event row)")
 
@@ -100,7 +100,8 @@ final class CaptureFlowUITests: XCTestCase {
             field.tapWhenHittable()
             field.typeOnceFocused(value)
             // Focus alone does not prove the whole value landed in this field.
-            XCTAssertEqual(field.value as? String, value, "capture.\(key) did not keep the typed text.")
+            XCTAssertTrue(field.waitForValue(value),
+                          "capture.\(key) did not keep the typed text; it holds \(String(describing: field.value)).")
         }
 
         // Hide the keyboard before scrolling: a whole-screen swipe can otherwise land on
@@ -164,7 +165,7 @@ final class CaptureFlowUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
 
         let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
+        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
         eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
@@ -215,7 +216,7 @@ final class CaptureFlowUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
 
         let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
+        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
         eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
@@ -251,7 +252,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
         let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
+        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
         eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
@@ -293,7 +294,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
         let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
+        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
         eventRow.tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail")
 
@@ -310,8 +311,9 @@ final class CaptureFlowUITests: XCTestCase {
         label.typeOnceFocused("Product interest\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         let required = app.switches["fields.required"]
+        XCTAssertTrue(required.waitUntil(XCUIElement.hittable, "become hittable", file: #filePath, line: #line))
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertEqual(required.value as? String, "1", "the question is required before it is created")
+        XCTAssertTrue(required.waitForValue("1"), "the question is required before it is created")
         app.buttons["fields.add"].tap()
         XCTAssertTrue(app.staticTexts["Product interest"].waitForExistence(timeout: 5))
         app.navigationBars["Custom fields"].buttons["Edit Event"].tapWhenHittable()

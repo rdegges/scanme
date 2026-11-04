@@ -147,9 +147,9 @@ final class DemoPolishEdgeUITests: XCTestCase {
         field.typeOnceFocused(name)
         app.buttons["createEvent.submit"].tapWhenHittable()
         let row = app.staticTexts[name]
-        XCTAssertTrue(row.waitForExistence(timeout: 5), "New event missing from the list.")
+        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition), "New event missing from the list.")
         row.tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5), "Event screen did not appear.")
+        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition), "Event screen did not appear.")
     }
 
     private func captureManualLead(first name: String, company: String?) {

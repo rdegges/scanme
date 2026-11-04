@@ -161,9 +161,9 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: .screenTransition))
         app.staticTexts[title].tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 
     private func addRequiredQuestion(_ label: String) {

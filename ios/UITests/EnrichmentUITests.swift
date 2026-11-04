@@ -30,7 +30,7 @@ final class EnrichmentUITests: XCTestCase {
         name.typeOnceFocused("Lookup Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Lookup Show"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
         row.tapWhenHittable()
         let viewLeads = app.buttons["event.viewLeads"]
         XCTAssertTrue(viewLeads.waitForExistence(timeout: 5))
@@ -278,12 +278,14 @@ final class EnrichmentLayoutUITests: XCTestCase {
     /// The house a11y gate (`AccessibilityUITests`, `.sufficientElementDescription`) applied to every
     /// lookup state on the lead screen.
     func testEveryLookupStatePassesTheDescriptionAudit() throws {
-        launch(enrichment: "written", delay: 12)
+        // timing: on a slow runner, reaching the section took longer than the old 12 s lookup, so it
+        // had already landed (run 41892778067). Like the largest-text test, give the lookup longer.
+        launch(enrichment: "written", delay: 30)
         let title = app.staticTexts["lead.enrichment.title"]
         reveal(title)
         XCTAssertEqual(title.label, "Looking up a work email")
         try audit()
-        XCTAssertTrue(waitForLabel(title, "Found by Sumble and Claude, 93 percent confidence", timeout: 40),
+        XCTAssertTrue(waitForLabel(title, "Found by Sumble and Claude, 93 percent confidence", timeout: 60),
                       "got \(title.label)")
         reveal(app.staticTexts["lead.enrichment.email"])
         try audit()

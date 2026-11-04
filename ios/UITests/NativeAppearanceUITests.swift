@@ -51,7 +51,7 @@ final class NativeAppearanceUITests: XCTestCase {
         eventName.typeOnceFocused("Native Design QA")
         app.buttons["createEvent.submit"].tap()
         app.staticTexts["Native Design QA"].tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition))
         shot(app, name + "-event")
         app.buttons["event.scan"].tap()
         let shutter = app.buttons["capture.shutter"]

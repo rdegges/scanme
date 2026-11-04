@@ -115,9 +115,9 @@ final class TapHelperUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Tap Copy")
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts["Tap Copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Tap Copy"].waitForExistence(timeout: .screenTransition))
         app.staticTexts["Tap Copy"].tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.viewLeads"].tapWhenHittable()
         let grace = app.staticTexts["Grace Hopper"]
         XCTAssertTrue(grace.waitForExistence(timeout: 10))
@@ -137,9 +137,9 @@ final class TapHelperUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(event)
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts[event].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[event].waitForExistence(timeout: .screenTransition))
         app.staticTexts[event].tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.capture"].tapWhenHittable()
         XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
     }

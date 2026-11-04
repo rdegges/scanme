@@ -168,7 +168,7 @@ final class LeaderboardUITests: XCTestCase {
         name.typeOnceFocused("Leaderboard Booth")
         app.buttons["createEvent.submit"].tap()
         let event = app.staticTexts["Leaderboard Booth"]
-        XCTAssertTrue(event.waitForExistence(timeout: 5), "New event missing from the list.")
+        XCTAssertTrue(event.waitForExistence(timeout: .screenTransition), "New event missing from the list.")
         event.tapWhenHittable()
         let stats = app.buttons["event.stats"]
         reveal(stats)

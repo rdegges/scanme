@@ -106,9 +106,9 @@ final class MidExtractionReviewUITests: XCTestCase {
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
         let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: 5), "Created event did not appear.")
+        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
         eventRow.tapWhenHittable()  // the create sheet may still cover the row on a slow runner
-        XCTAssertTrue(app.navigationBars[eventName].waitForExistence(timeout: 5), "Event detail did not appear.")
+        XCTAssertTrue(app.navigationBars[eventName].waitForExistence(timeout: .screenTransition), "Event detail did not appear.")
 
         app.buttons["event.scan"].tap()
         let shutter = app.buttons["capture.shutter"]

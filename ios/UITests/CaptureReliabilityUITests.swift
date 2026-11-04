@@ -23,9 +23,9 @@ final class CaptureReliabilityUITests: XCTestCase {
         name.typeOnceFocused("Reliability Show")
         app.buttons["createEvent.submit"].tap()
         let row = app.staticTexts["Reliability Show"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
         row.tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 
     func testFailedManualSaveKeepsTheFormAndDoesNotCreateALead() {
@@ -169,8 +169,9 @@ final class CaptureReliabilityUITests: XCTestCase {
         label.typeOnceFocused("Product interest\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         let required = app.switches["fields.required"]
+        XCTAssertTrue(required.waitUntil(XCUIElement.hittable, "become hittable", file: #filePath, line: #line))
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertEqual(required.value as? String, "1", "the field is required before it is created")
+        XCTAssertTrue(required.waitForValue("1"), "the field is required before it is created")
         app.buttons["fields.add"].tap()
         XCTAssertTrue(app.staticTexts["Product interest"].waitForExistence(timeout: 5))
         app.navigationBars["Custom fields"].buttons["Edit Event"].tap()

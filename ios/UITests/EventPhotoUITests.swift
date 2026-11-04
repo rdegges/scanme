@@ -29,7 +29,7 @@ final class EventPhotoUITests: XCTestCase {
         app.textFields["createEvent.name"].tap()
         app.textFields["createEvent.name"].typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: .screenTransition))
         app.staticTexts[name].tapWhenHittable()
     }
 
