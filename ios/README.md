@@ -1,7 +1,8 @@
-# scanme — iOS app
+# scanme iOS app
 
-The iOS client: a SwiftUI app on top of `ScanmeKit`, a Swift package (Apple system frameworks only: Foundation, CryptoKit; no third-party dependencies) that holds
-the API client, the offline sync-queue state machine, normalization, and the token-store protocol.
+This folder holds the iPhone app. It is a SwiftUI app built on `ScanmeKit`, a Swift package that
+uses only Apple frameworks. `ScanmeKit` holds the API client, the sync queue rules, text
+normalization, and the token store protocol.
 
 ## Layout
 
@@ -9,7 +10,7 @@ the API client, the offline sync-queue state machine, normalization, and the tok
 ios/
 ├── project.yml          # XcodeGen project definition (generates Scanme.xcodeproj, git-ignored)
 ├── ScanmeKit/           # Swift package: platform-agnostic core + ScanmeKitChecks (its test runner)
-├── App/                 # SwiftUI app target (consumes ScanmeKit)
+├── App/                 # SwiftUI app target (uses ScanmeKit)
 │   ├── ScanmeApp.swift          @main, root routing (sign in → events)
 │   ├── AppEnvironment.swift      object graph: APIClient, Session, Keychain, backend URL
 │   ├── Auth/                     Keychain token store, OIDC/PKCE and email-code sign-in
@@ -19,13 +20,16 @@ ios/
 │   ├── Sync/                     SyncService (drains the queue with idempotent retries; pulls the
 │   │                             team's leads and reconciles them into the local store)
 │   └── Features/                 Events, EventDetail, BadgeCapture, Capture (manual), LeadList,
-│                                 LeadDetail, EventStats, Settings
-└── UITests/             # XCUITests: capture flow, accessibility audit, screenshot tour
+│                                 LeadDetail, EventStats, Export, Team, Settings
+├── Tests/               # Unit tests (ScanmeTests)
+├── UITests/             # XCUITests (ScanmeUITests): capture flow, accessibility, screenshot tour
+├── Config/              # xcconfig files: bundle id, version, team, server URL
+└── fastlane/            # TestFlight lanes and App Store listing text
 ```
 
 ## Build
 
-Requires **Xcode 26 or later** with an iOS 26 Simulator. XcodeGen builds the project:
+You need Xcode 26 or later with an iOS 26 Simulator. XcodeGen creates the Xcode project:
 
 ```sh
 brew install xcodegen          # one-time
@@ -34,45 +38,47 @@ xcodegen generate              # writes Scanme.xcodeproj
 open Scanme.xcodeproj          # run on an iOS 18+ Simulator or device
 ```
 
-The deployment target is **iOS 18**, built against the iOS 26 SDK. No paid signing team is
-needed for Simulator builds.
+The minimum iOS version is 18. The app builds against the iOS 26 SDK. Simulator builds need no
+paid Apple developer team.
 
-Bundle id, version, team, and the baked-in server URL live in `Config/*.xcconfig`. Debug builds talk
-to `http://localhost:8000` (the Simulator reaches the host); Release builds bake no server, so the
-first run asks for one. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (git-ignored)
-to set your own team, bundle id, and server URL. The gear on the sign-in screen changes the server on
-any build. See [docs/QUICKSTART.md](../docs/QUICKSTART.md) for the full local loop.
+The bundle ID, version, team, and default server URL are in `Config/*.xcconfig`. Debug builds use
+`http://localhost:8000`, which the Simulator reaches on your Mac. Release builds have no default
+server, so the app asks for one on first run. To set your own team, bundle ID, and server URL, copy
+`Config/Local.xcconfig.example` to `Config/Local.xcconfig`. Git ignores that file. The gear on the
+sign-in screen changes the server in any build. The [Quickstart](../docs/QUICKSTART.md) has the full
+local steps.
 
 `App/PrivacyInfo.xcprivacy` is the privacy manifest: no tracking, `UserDefaults` for app preferences
 and device ownership, and the contact/content data the app collects. Badge images reach configured
 object storage and the backend's AI provider when enabled; see [SECURITY.md](../SECURITY.md).
 
-For a UI-only demo, keep `UITEST=1` enabled in **Product → Scheme → Edit Scheme → Run →
-Arguments → Environment Variables**, then run with **⌘R**. This uses fictional data and a
-sample badge without a backend or SSO. Demo data resets on launch; use a dedicated simulator,
-not a device holding real captures. Remove that variable to test a real server. Regenerating
-the project with XcodeGen can replace scheme customizations, so check it again afterward.
+For a demo with no backend, add the environment variable `UITEST=1` in **Product → Scheme →
+Edit Scheme → Run → Arguments → Environment Variables**. Then run with ⌘R. The app then uses
+fictional data and a sample badge, with no backend or SSO. This works in Debug builds only. The
+demo data resets on each launch, so use a dedicated Simulator and not a phone that holds real
+captures. Remove the variable to use a real server. Generating the project again with XcodeGen
+can remove scheme changes, so check the scheme afterward.
 
-Events use calendar dates, with a single-day default and an optional multi-day end date.
-Description and campaign name are optional. `EventDay` deliberately carries calendar components
-in UTC for the date picker; do not treat these values as instants or calculate duration by dividing
-elapsed seconds by 86,400. The event timezone is for reporting, not shifting its dates.
+Events use calendar dates. The default is one day, and an end date is optional. `EventDay` keeps
+the calendar parts in UTC for the date picker. Do not treat these values as points in time, and do
+not divide elapsed seconds by 86,400 to count days. The event time zone is for reports. It does not
+shift the dates.
 
-Original badge photos remain in protected local storage after synchronization and can be reviewed
-from a lead, including offline. Team originals load through the authenticated API and stay in
-memory, with pinch zoom and accessible zoom buttons. Deploy the matching API/worker and migrations
-before using this client against a real server; follow the [upgrade notes](../docs/self-hosting.md).
+The phone keeps original badge photos in protected local storage after sync. You can view them from
+a lead, also offline. Teammates' photos load through the authenticated API and stay in memory.
+Deploy the matching API, worker, and migrations before you use this client with a real server. See
+the upgrade notes in [Self-hosting](../docs/self-hosting.md).
 
 ## Tests
 
-`ScanmeKit` builds and tests with the plain Swift toolchain, so it runs anywhere:
+`ScanmeKit` builds and tests with the plain Swift toolchain, without Xcode:
 
 ```sh
 cd ios/ScanmeKit
 swift run ScanmeKitChecks      # -> "N passed, 0 failed"
 ```
 
-The UI tests run in the Simulator with a fake API (no backend needed):
+The UI tests run in the Simulator with a fake API. They need no backend:
 
 ```sh
 cd ios && xcodegen generate
@@ -81,13 +87,11 @@ xcodebuild test -project Scanme.xcodeproj -scheme Scanme \
   -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
 ```
 
-On Xcode 27, the iPhone 17 Pro simulators exist only on iOS 26.x runtimes, and more than one can
-share the name. Address the simulator by its UDID: `-destination 'id=<UDID>'`.
+On Xcode 27, more than one iPhone 17 Pro Simulator can share the name. Select one by its ID:
+`-destination 'id=<UDID>'`.
 
-CI runs both on every pull request that touches `ios/`.
-
-The app also has native SwiftData recovery unit tests and an opt-in real-backend OIDC acceptance
-test. See [Testing](../docs/testing.md) for hosted tests, result handling, and Release archives.
+CI runs both checks on every pull request that changes `ios/`. [Testing](../docs/testing.md) covers
+the unit tests, the opt-in tests against a real backend, and Release archives.
 
 ## Visual design
 
@@ -117,6 +121,6 @@ look disabled. A simulator pass does not replace a physical-device VoiceOver and
 
 ## Releasing
 
-TestFlight and App Store builds go through fastlane. See [docs/ios-release.md](../docs/ios-release.md)
-for the one-time setup (Apple team, App Store Connect API key, `Config/Local.xcconfig`) and the
-lanes: `screenshots` and `beta`. Tests stay with CI and the commands above.
+TestFlight and App Store builds use fastlane. [iOS release](../docs/ios-release.md) explains the
+one-time setup (Apple team, App Store Connect API key, `Config/Local.xcconfig`) and the two lanes,
+`screenshots` and `beta`.

@@ -1,8 +1,9 @@
 # Security and privacy
 
-Report vulnerabilities privately to **r@rdegges.com**. Include the affected commit, impact,
-and a minimal reproduction with fictional data. Do not post credentials or attendee data in
-GitHub issues. Only the latest main-branch code is maintained before the first stable release.
+Report vulnerabilities privately to **r@rdegges.com**. Include the affected commit, the impact,
+and the smallest steps to reproduce it, using fictional data. Do not post credentials or attendee
+data in GitHub issues. Before the first stable release, only the latest code on `main` is
+maintained.
 
 ## Deployment boundary
 
@@ -10,16 +11,16 @@ One deployment is one organization. Every active teammate can read and edit that
 leads. Roles restrict administration, exports, and deletion; this is not a multi-tenant service
 or an event-by-event access-control system.
 
-Use HTTPS, a private image bucket, a strong JWT secret, and an explicit email-domain allowlist.
-Use company SSO for production when available. Never expose the local development sign-in or
-console-email provider to the internet. Staging/production boot checks—and all Render API
-deployments—reject those unsafe settings.
+Use HTTPS, a private image bucket, a strong JWT secret, and a list of allowed email domains. Use
+company SSO in production when you can. Never expose the local developer sign-in or the console
+email provider to the internet. The API refuses to start with those settings in staging and
+production, and on Render.
 
-Authentication uses PKCE for OIDC, short-lived access tokens, and opaque, fixed-expiry revocable
-refresh tokens. Refresh tokens are not rotated per use. Removing someone at the identity provider
-does not immediately revoke an existing scanme session: deactivate them in **Settings → Team** too.
-Offline phones cannot receive an
-immediate remote wipe; removal takes effect when the app receives the server's rejection.
+Sign-in uses PKCE for OIDC, short-lived access tokens, and opaque refresh tokens that you can
+revoke. A refresh token has a fixed expiry, and scanme does not rotate it on each use. If you
+remove someone at the identity provider, their scanme session continues. Also deactivate them in
+**Settings → Team**. A phone that is offline cannot be wiped remotely. The removal takes effect
+when the app next contacts the server and the server rejects it.
 
 ## Where attendee data goes
 
@@ -27,43 +28,52 @@ immediate remote wipe; removal takes effect when the app receives the server's r
 - Photos upload directly to your private S3-compatible bucket using short-lived signed URLs.
 - With Claude enabled, the worker sends badge images to Anthropic. Review the provider's terms,
   data processing arrangements, and retention settings before capturing real attendees.
-- Original photos remain attached to leads, including successful extractions, for human review. An owner or admin can remove an archived event's server originals through the portal's previewed, confirmed Remove photos action; leads, answers, and exports stay (see docs/operations.md, "Removing an archived event's photos").
-  Active teammates retrieve them through an authenticated, no-store endpoint; there are no public
-  photo read URLs. Deleting a lead immediately removes API access and queues storage deletion.
-  Final deletion waits for its signed upload URL to expire (plus five minutes), preventing a late
-  PUT from recreating the object. A worker retries storage failures; shared objects survive until
-  their last lead is deleted. Unattached uploads are cleaned up after at least 24 hours.
-- The capturing phone keeps its originals for offline review until local lead deletion or sign-out.
-  Photos fetched from the server are held in memory, not cached to disk.
-- Do not apply a blanket short-lived bucket expiration rule to attached photos. Prefer an unversioned
-  capture bucket; if versioning/backups are enabled, define cleanup for noncurrent versions and backups
-  separately. Deleting the live object does not erase historical copies.
-- With Marketo configured and an event's push turned on, the worker sends that event's
-  eligible leads to your Marketo instance: name, email, title, company, phones, country, state,
-  and, when their field names are configured, Conference Notes and List Upload Opt-In. It also
-  sets their program status. Held leads (no
-  consent, declined, under review, and the other hold reasons) are not sent. Check reads only
-  the program and its status. scanme never deletes or unsubscribes anyone in Marketo, so a late
-  decline holds the lead and cannot recall what Marketo already received. The live client has
-  not yet been run against a real instance.
-  `MARKETO_PROVIDER=stub` sends nothing and says so on every Marketo page.
-- scanme keeps a Marketo binding per pushed email (`marketo_person`: the Marketo id and the
-  email last sent) and one sync row per lead with outcomes, codes, and fixed error messages,
-  never Marketo's response text. Deleting a lead deletes its sync row, and deleting the last
-  lead of an email deletes that binding. Bindings of a connection that stopped being current
-  are purged 30 days after it was retired. The portal's payload preview is rendered on demand
-  and never stored; the Company page shows whether Marketo is configured, never its
-  credentials.
-- With enrichment configured (`ENRICHMENT_PROVIDER`) and an event's auto-enrich switch on, the
-  worker looks up each new lead captured without an email. It sends the first name, last name, and
-  company to Sumble (people search) and to Anthropic (Claude with web search). The job title, city,
-  state, country, and LinkedIn URL, when the lead has them, go to Anthropic only. Phone numbers,
-  notes, and answers never leave. A lead with a consent hold is not sent. Each lookup keeps at most
-  three candidate addresses on its job row, never the sources the providers cited, and deleting a
-  lead deletes its lookups. Only an address both providers returned is written to the lead; the
-  other candidates stay out of exports, the Marketo payload, logs, and the activity history.
-  `ENRICHMENT_PROVIDER=stub` sends nothing, and a hosted deployment refuses any value but
-  `disabled`. Review both providers' terms before you look up real attendees.
+- Original photos stay attached to their leads for human review, also after a successful
+  extraction. Active teammates read them through an authenticated `no-store` endpoint. There are no
+  public photo URLs.
+- An owner or admin can remove the server photos of an archived event in the portal. The
+  **Remove photos** action shows a preview and asks for confirmation. Leads, answers, and exports
+  stay. See [Removing an archived event's photos](docs/operations.md#removing-an-archived-events-photos).
+- Deleting a lead removes API access to its photo at once and queues the storage deletion. The
+  final deletion waits until the signed upload URL expires, plus five minutes. This stops a late
+  upload from creating the object again. A worker retries storage failures. A photo shared by
+  several leads stays until its last lead is deleted. The worker deletes unattached uploads after
+  at least 24 hours.
+- The capturing phone keeps its originals for offline review until the lead is deleted on the
+  phone or the user signs out. Photos fetched from the server stay in memory and are not cached on
+  disk.
+- Do not set a blanket short expiration rule on attached photos. Prefer a bucket without
+  versioning. If you use versioning or backups, set separate cleanup for old versions and backups.
+  Deleting the live object does not erase older copies.
+- With Marketo configured and the push turned on for an event, the worker sends that event's
+  eligible leads to your Marketo instance. It sends name, email, title, company, phones, country,
+  and state. It also sends Conference Notes and List Upload Opt-In when you configure those field
+  names. It sets the program status of each lead.
+  - The worker does not send held leads (no consent, declined, under review, and other hold
+    reasons). **Check** reads only the program and its status.
+  - scanme never deletes or unsubscribes anyone in Marketo. If an attendee declines later, scanme
+    holds the lead but cannot recall what Marketo already received.
+  - Nobody has run the live client against a real instance.
+  - `MARKETO_PROVIDER=stub` sends nothing. Every Marketo page says so.
+- For each pushed email, scanme keeps a binding (`marketo_person`: the Marketo ID and the last
+  email sent). It also keeps one sync row per lead with outcomes, codes, and fixed error messages.
+  It never stores Marketo's response text.
+  - Deleting a lead deletes its sync row. Deleting the last lead of an email deletes that binding.
+  - Bindings of an old Marketo connection are purged 30 days after the connection was retired.
+  - The portal shows the payload preview on demand and never stores it. The Company page shows
+    whether Marketo is configured. It never shows the credentials.
+- With enrichment configured (`ENRICHMENT_PROVIDER`) and auto-enrich turned on for an event, the
+  worker looks up each new lead that has no email.
+  - It sends the first name, last name, and company to Sumble (people search) and to Anthropic
+    (Claude with web search). It sends the job title, city, state, country, and LinkedIn URL to
+    Anthropic only, when the lead has them. Phone numbers, notes, and answers never leave. A lead
+    with a consent hold is not sent.
+  - A lookup keeps at most three candidate addresses on its job row. It does not keep the sources
+    that the providers cited. Deleting a lead deletes its lookups.
+  - Only an address that both providers returned is written to the lead. Other candidates stay out
+    of exports, the Marketo payload, logs, and the activity history.
+  - `ENRICHMENT_PROVIDER=stub` sends nothing. A hosted deployment refuses any value except
+    `disabled`. Read the terms of both providers before you look up real attendees.
 - Exports go wherever the marketer shares them. Removing the app's temporary export cannot remove
   copies from mail, cloud drives, backups, or downstream systems.
 

@@ -1,26 +1,39 @@
 # Contributing
 
-Start with the [quickstart](docs/QUICKSTART.md) and [architecture](docs/architecture.md).
-The canonical upstream is `rdegges/scanme`.
+To set up, follow the [Quickstart](docs/QUICKSTART.md). To understand the code, read the
+[architecture overview](docs/architecture.md). The upstream repository is `rdegges/scanme`.
 
-For a bug, include the app version, iOS version, expected behavior, and a minimal reproduction.
-Use fictional contacts and sanitized logs. Never upload attendee photos, access tokens, `.env`
-files, or company configuration to an issue or pull request. Report security issues privately
-as described in [SECURITY.md](SECURITY.md).
+## Report a problem
 
-## A good pull request
+For a bug, include the app version, the iOS version, what you expected, and the smallest steps that
+reproduce it. Use fictional contacts and cleaned logs. Never put attendee photos, access tokens,
+`.env` files, or company configuration in an issue or pull request.
 
-- Keep one focused change and explain the user-visible outcome.
-- Add a regression test. Backend tests run against a disposable test database; iOS checks should work without live identity credentials.
-- Preserve offline capture, idempotent retries, explicit-null edits, and account isolation.
-- Test light/dark appearance and large text for UI changes. Keep visible and VoiceOver error messages useful.
-- Update the API/deployment documentation when a contract or setting changes.
-- Run the relevant checks in [Testing](docs/testing.md), and report any you could not run.
+Report security problems privately. See [SECURITY.md](SECURITY.md).
 
-Do not commit generated Xcode projects, real badge images, company certificates, signing assets,
-or local deployment state. Database changes need a new Alembic migration; do not rewrite a
-migration that another deployment may already have applied.
+## Send a pull request
 
-The project deliberately focuses on capture, review, and export. Discuss broad features before
-building them. Marketo is the one CRM integration; other CRM connectors, enrichment beyond the
-optional work-email lookup, and multi-organization tenancy are not current scope.
+- Keep each pull request to one change, and describe what users will see.
+- Add a regression test. Backend tests use a disposable test database. iOS tests must not need
+  live identity credentials.
+- Keep these behaviors working: offline capture, idempotent retries, explicit-null edits, and
+  separation between accounts.
+- For UI changes, test light and dark appearance and large text. Keep error messages useful on
+  screen and in VoiceOver.
+- Update [API](docs/api.md) or [Self-hosting](docs/self-hosting.md) when you change an endpoint
+  or a setting.
+- Run the checks in [Testing](docs/testing.md) that apply to your change. Say in the pull request
+  which checks you could not run.
+
+Do not commit generated Xcode projects, real badge images, company certificates, signing files,
+or local deployment state. A database change needs a new Alembic migration. Never edit a migration
+that another deployment may have applied.
+
+## Scope
+
+scanme focuses on capture, review, and export. Discuss a large feature before you build it.
+Marketo is the only CRM connection. These are outside the current scope:
+
+- other CRM connectors,
+- enrichment beyond the optional work-email lookup, and
+- more than one organization per deployment.
