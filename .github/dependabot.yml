@@ -4,6 +4,11 @@ updates:
     directory: /server
     schedule:
       interval: weekly
+    ignore:
+      # arq (latest 0.28.0) requires redis[hiredis]<6, so a redis major bump can never resolve.
+      # Drop this once arq ships a release that allows redis 6+.
+      - dependency-name: redis
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
