@@ -433,6 +433,47 @@ async def test_three_concurrent_runs_converge_to_one_person_per_email(stub):
     assert set(stub.memberships.values()) == {STATUS}
 
 
+async def test_a_lease_whose_renewal_met_a_locked_person_goes_back_with_its_row(stub):
+    """The renewal before a call never waits: a person another transaction holds (a concurrent
+    run's lookup or checkpoint) counts as lost for this run. The lease is still this run's
+    token, so the row's run must give it back; left behind, it keeps every other row of that
+    person waiting until it expires, and the next runs cannot sync them."""
+    owner = await _owner()
+    _, lead_id = await _queued(owner, stub.fingerprint)
+    await _run(stub)
+    person_id = (await _person_of(lead_id)).id
+    await _edit(lead_id, company="Renamed Co")
+    await sweep_marketo_eligibility({})
+    assert await _state(lead_id) == ("queued", None)
+
+    async def another_transaction_holds_the_person():
+        db = SessionLocal()
+        await db.begin()
+        await db.execute(
+            select(MarketoPerson.id).where(MarketoPerson.id == person_id).with_for_update()
+        )
+
+        async def release():
+            await asyncio.sleep(0.2)
+            await db.commit()
+            await db.close()
+
+        # Holds the row through the upsert's renewal; released while the run gives the lease back.
+        stub.releasing = asyncio.create_task(release())
+
+    _wrap(stub, "lookup", after=another_transaction_holds_the_person)
+    stub.calls.clear()
+    await _run(stub)
+    await stub.releasing
+    del stub.lookup  # back to the class's lookup, which no longer holds the person
+    assert stub.calls == ["lookup"]  # the update was never sent
+    assert await _state(lead_id) == ("queued", None)
+    assert await _leased() == 0
+    await _run(stub)
+    _assert_synced(await _row(lead_id), outcome="updated", membership="already_at_or_past")
+    assert stub.people[(await _person_of(lead_id)).marketo_lead_id]["company"] == "Renamed Co"
+
+
 
 
 # --- an unexpected fault ends the run (spec §13 PR 9) ----------------------------------------- #

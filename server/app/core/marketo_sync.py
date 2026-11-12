@@ -2426,12 +2426,15 @@ class _Run:
                         )
                     ).first()
                     if renewed is None:
-                        push.lease = None
                         lost.append(push)
         if lost:
             async with self.sessions() as db, db.begin():
                 for push in sorted(lost, key=lambda x: x.claim.lead_id):
                     await release_claim(db, push.claim)
+                # A person merely locked by another transaction (skip_locked above) is still
+                # leased to this run, so the lease goes back with the row; the release is
+                # fenced by the token, so a lease that really changed hands is left alone.
+                await _release_leases(db, lost)
             self._drop(lost)
         return [x for x in pushes if x not in lost]
 
