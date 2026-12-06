@@ -7,13 +7,13 @@ help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
 	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}'
 
-dev: ## Build + start the whole stack (api, worker, marketo-worker, db, redis, minio) and wait until healthy
+dev: ## Build + start the whole stack (api, worker, marketo-worker, db, redis, s3) and wait until healthy
 	@test -f .env || { echo "!! server/.env is missing — copy .env.example and set ANTHROPIC_API_KEY"; exit 1; }
 	@grep -q '^ANTHROPIC_API_KEY=.\+' .env || echo "!! WARNING: ANTHROPIC_API_KEY looks empty in server/.env — real badge OCR will be disabled (leads route to manual review)."
 	docker compose up --build --wait
 	@echo ""
 	@echo "  API      -> http://localhost:8000   (Swagger: http://localhost:8000/docs)"
-	@echo "  MinIO    -> http://localhost:9001    (console; minioadmin / minioadmin)"
+	@echo "  S3       -> http://localhost:9001/rustfs/console/ (RustFS; minioadmin / minioadmin)"
 	@echo "  Next     -> 'make seed' to create a demo event, then 'make ios' to open the app."
 	@echo "  OTP      -> sign-in codes print to the api log; run 'make otp' to read the latest."
 
