@@ -29,36 +29,42 @@ services:
       timeout: 3s
       retries: 20
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  # Local S3 stand-in. Production uses a real bucket (render.yaml). RustFS replaced MinIO,
+  # whose images can no longer be pulled anonymously. The root keys stay minioadmin so they
+  # match the S3_* defaults in app/config.py.
+  s3:
+    image: rustfs/rustfs:1.0.7
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      RUSTFS_ACCESS_KEY: minioadmin
+      RUSTFS_SECRET_KEY: minioadmin
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
     ports:
-      # Override MINIO_HOST_PORT in server/.env when something on the host already owns
-      # 9000 (see docs/self-hosting.md "Corporate networks").
-      - "${MINIO_HOST_PORT:-9000}:9000"
+      # Override S3_HOST_PORT in server/.env when something on the host already owns 9000
+      # (see docs/self-hosting.md "Corporate networks"). MINIO_HOST_PORT is read only so
+      # older server/.env files keep working.
+      - "${S3_HOST_PORT:-${MINIO_HOST_PORT:-9000}}:9000"
       - "9001:9001"
     volumes:
-      - minio_data:/data
+      - s3_data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health"]
       interval: 5s
       timeout: 3s
       retries: 20
 
-  createbuckets:
-    image: minio/mc:latest
+  s3-init:
+    image: amazon/aws-cli:2.43.3
     depends_on:
-      minio:
+      s3:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 minioadmin minioadmin &&
-      mc mb --ignore-existing local/scanme-uploads &&
-      echo 'bucket ready'
-      "
+    environment:
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_DEFAULT_REGION: us-east-1
+    # head-bucket first so a restart with the bucket already there still exits 0.
+    entrypoint: ["/bin/sh", "-c", "aws --endpoint-url http://s3:9000 s3api head-bucket --bucket scanme-uploads 2>/dev/null || aws --endpoint-url http://s3:9000 s3api create-bucket --bucket scanme-uploads && echo 'bucket ready'"]
 
   api:
     build:
@@ -78,8 +84,8 @@ services:
       # Local default: sign in from the app with no code. Set AUTH_DEV_BYPASS=false in
       # server/.env to exercise the email-code path (`make otp` reads the codes).
       AUTH_DEV_BYPASS: ${AUTH_DEV_BYPASS:-true}
-      S3_ENDPOINT_URL: http://minio:9000
-      S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:${MINIO_HOST_PORT:-9000}}
+      S3_ENDPOINT_URL: http://s3:9000
+      S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:${S3_HOST_PORT:-${MINIO_HOST_PORT:-9000}}}
       S3_REGION: us-east-1
       S3_BUCKET: scanme-uploads
       S3_ACCESS_KEY_ID: minioadmin
@@ -131,7 +137,7 @@ services:
       redis:
         condition: service_healthy
       # Bucket must exist before the first presigned upload, or it 404s (NoSuchBucket).
-      createbuckets:
+      s3-init:
         condition: service_completed_successfully
 
   worker:
@@ -146,7 +152,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: dev-secret-change-me
       ENVIRONMENT: development
-      S3_ENDPOINT_URL: http://minio:9000
+      S3_ENDPOINT_URL: http://s3:9000
       S3_REGION: us-east-1
       S3_BUCKET: scanme-uploads
       S3_ACCESS_KEY_ID: minioadmin
@@ -173,7 +179,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      createbuckets:
+      s3-init:
         condition: service_completed_successfully
       # The api runs the migrations.
       api:
@@ -242,4 +248,4 @@ services:
 
 volumes:
   db_data:
-  minio_data:
+  s3_data:
