@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -464,6 +465,9 @@ class Page:
     filters: Filters = field(default_factory=Filters)
 
 
+_CURSOR_CHARS = re.compile(r"[A-Za-z0-9_-]+")
+
+
 def encode_cursor(lead: Lead) -> str:
     raw = json.dumps([lead.captured_at.isoformat(), str(lead.id)]).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
@@ -473,6 +477,9 @@ def decode_cursor(value: str | None) -> tuple[datetime, uuid.UUID] | None:
     if not value:
         return None
     try:
+        # Same guard as activity.decode_cursor: encode_cursor emits only the URL-safe alphabet.
+        if not _CURSOR_CHARS.fullmatch(value):
+            raise ValueError("cursor outside the URL-safe alphabet")
         padded = value + "=" * (-len(value) % 4)
         captured, lead_id = json.loads(base64.urlsafe_b64decode(padded))
         when = datetime.fromisoformat(captured)

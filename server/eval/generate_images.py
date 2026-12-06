@@ -7,7 +7,7 @@ Produces:
                                                      capture source "photographs" in tests/sim
 
 Run via Docker (keeps the host clean):
-  docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
+  docker run --rm -v "$PWD":/w -w /w python:3.15-slim sh -c \
     "apt-get update -qq && apt-get install -y -qq fonts-dejavu-core >/dev/null && \
      pip install -q pillow && python eval/generate_images.py"
 """

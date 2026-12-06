@@ -144,8 +144,9 @@ def encode_cursor(row: AdminActivity) -> str:
 def decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
     """Raises ValueError for anything this module did not produce."""
     try:
-        # encode_cursor emits only the URL-safe alphabet. Python 3.15 warns that a future
-        # release stops discarding other characters, so refuse them here instead.
+        # encode_cursor emits only the URL-safe alphabet. Python 3.15 warns that a future release
+        # rejects '+' and '/' here, and the decoder silently drops other characters today, so
+        # refuse anything outside the alphabet before decoding.
         if not _CURSOR_CHARS.fullmatch(cursor):
             raise ValueError("cursor outside the URL-safe alphabet")
         padded = cursor + "=" * (-len(cursor) % 4)

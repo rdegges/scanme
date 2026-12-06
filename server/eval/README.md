@@ -35,7 +35,7 @@ exits non-zero if below target (≥90% images fully correct, `needs_review` corr
 ## Regenerate the synthetic images
 
 ```sh
-docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
+docker run --rm -v "$PWD":/w -w /w python:3.15-slim sh -c \
   "apt-get update -qq && apt-get install -y -qq fonts-dejavu-core >/dev/null && \
    pip install -q pillow && python server/eval/generate_images.py"
 ```
