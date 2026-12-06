@@ -1,6 +1,7 @@
 # Named stage so Dependabot (docker ecosystem) tracks the uv pin; it only parses FROM lines.
-FROM ghcr.io/astral-sh/uv:0.13.7 AS uv
-FROM python:3.14-slim
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
+# server/.python-version must name the same Python; Dependabot only moves this FROM line.
+FROM python:3.15-slim
 
 # uv-managed venv lives OUTSIDE /app so a bind-mount of the source (dev compose)
 # never shadows the installed dependencies.
@@ -37,7 +38,7 @@ USER app
 # docker-compose passes UV_SYNC_GROUPS="" so `make test` has ruff + pytest without a
 # network round-trip on every run.
 ARG UV_SYNC_GROUPS=--no-dev
-COPY --chown=app:app pyproject.toml uv.lock ./
+COPY --chown=app:app pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-cache ${UV_SYNC_GROUPS}
 # The venv is final once built: `uv run` at runtime must never re-sync (it would pull the
 # dev group into a production image on first use).
