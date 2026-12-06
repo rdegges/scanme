@@ -133,6 +133,9 @@ async def record(
 # --- paging ------------------------------------------------------------------- #
 
 
+_CURSOR_CHARS = re.compile(r"[A-Za-z0-9_-]+")
+
+
 def encode_cursor(row: AdminActivity) -> str:
     raw = f"{row.occurred_at.isoformat()}|{row.id}".encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
@@ -141,6 +144,11 @@ def encode_cursor(row: AdminActivity) -> str:
 def decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
     """Raises ValueError for anything this module did not produce."""
     try:
+        # encode_cursor emits only the URL-safe alphabet. Python 3.15 warns that a future release
+        # rejects '+' and '/' here, and the decoder silently drops other characters today, so
+        # refuse anything outside the alphabet before decoding.
+        if not _CURSOR_CHARS.fullmatch(cursor):
+            raise ValueError("cursor outside the URL-safe alphabet")
         padded = cursor + "=" * (-len(cursor) % 4)
         raw = base64.urlsafe_b64decode(padded.encode()).decode()
         stamp, _, ident = raw.partition("|")

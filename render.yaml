@@ -192,5 +192,6 @@ services:
 databases:
   - name: scanme-db
     plan: basic-1gb
+    # Fixed at creation: Render cannot change it on an existing database (see .github/dependabot.yml).
     postgresMajorVersion: "18"
     ipAllowList: []          # internal only; temporary operator access must be explicitly allowed

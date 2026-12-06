@@ -9,7 +9,7 @@ dependencies = [
     "pydantic>=2.11",
     "pydantic-settings>=2.7",
     "email-validator>=2.2",
-    "sqlalchemy[asyncio]>=2.0.36",
+    "sqlalchemy[asyncio]>=2.1",
     "asyncpg>=0.30",
     "alembic>=1.14",
     "pyjwt[crypto]>=2.10",
@@ -18,7 +18,7 @@ dependencies = [
     # arq (latest 0.28.0) caps redis[hiredis] at <6; a redis 6+ pin cannot resolve until arq lifts it.
     "redis>=5.2,<6",
     "boto3>=1.36",
-    "anthropic>=0.40",
+    "anthropic>=2",
     "jinja2>=3.1.6",
     "cryptography>=50.0.1",
 ]
@@ -49,6 +49,8 @@ ignore = ["B008"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# pytest-asyncio 1.5 warns when this is unset; "fixture-scope" keeps its existing behavior.
+asyncio_default_fixture_loop_scope = "fixture-scope"
 testpaths = ["tests"]
 norecursedirs = ["browser"]
 addopts = "-q"

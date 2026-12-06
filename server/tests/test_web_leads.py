@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import urlencode
 
+import pytest
 from sqlalchemy import select, update
 
 from app.database import SessionLocal
@@ -1021,6 +1022,19 @@ async def test_odd_dates_and_tampered_cursors_are_form_errors(browser, client):
         cursor = base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
         r = await browser.get(base + f"?cursor={cursor}")
         assert r.status_code == 422 and "page marker" in r.text, raw
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+@pytest.mark.parametrize("cursor", ["ab+/", "////", "a+b/c+d/"])
+def test_a_cursor_with_standard_base64_characters_is_refused_without_a_warning(cursor):
+    # DEFECT PROOF (AI-5062). Python 3.15 warns that urlsafe_b64decode will discard '+' and
+    # '/' in a future release; app.core.activity.decode_cursor now refuses them before it
+    # decodes, but this sibling still hands them to the decoder. A hand-edited page marker
+    # must be refused (LeadInvalid, the existing contract) without the warning.
+    from app.core import leads
+
+    with pytest.raises(leads.LeadInvalid):
+        leads.decode_cursor(cursor)
 
 
 async def test_json_export_bytes_are_identical_on_both_transports(browser, client):
