@@ -10,7 +10,7 @@ help: ## Show this help
 dev: ## Build + start the whole stack (api, worker, marketo-worker, db, redis, s3) and wait until healthy
 	@test -f .env || { echo "!! server/.env is missing — copy .env.example and set ANTHROPIC_API_KEY"; exit 1; }
 	@grep -q '^ANTHROPIC_API_KEY=.\+' .env || echo "!! WARNING: ANTHROPIC_API_KEY looks empty in server/.env — real badge OCR will be disabled (leads route to manual review)."
-	docker compose up --build --wait
+	docker compose up --build --wait --remove-orphans
 	@echo ""
 	@echo "  API      -> http://localhost:8000   (Swagger: http://localhost:8000/docs)"
 	@echo "  S3       -> http://localhost:9001/rustfs/console/ (RustFS; minioadmin / minioadmin)"

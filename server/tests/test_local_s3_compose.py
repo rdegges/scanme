@@ -157,14 +157,6 @@ def test_the_shipped_env_example_names_the_new_override_only():
     assert "MINIO_HOST_PORT" not in ENV_EXAMPLE
 
 
-@pytest.mark.xfail(
-    reason=(
-        "PROPOSED CONTRACT (pre-existing): .env.example sets S3_PUBLIC_ENDPOINT_URL, so a "
-        "server/.env copied from it pins signed URLs to :9000 even after S3_HOST_PORT moves "
-        "the port, which contradicts docs/self-hosting.md 'Corporate networks'."
-    ),
-    strict=False,
-)
 def test_the_documented_port_override_works_in_an_env_copied_from_the_example():
     env = {**_dotenv(ENV_EXAMPLE), "S3_HOST_PORT": "9002"}
     assert _published_port(env) == 9002
