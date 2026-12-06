@@ -21,6 +21,12 @@ updates:
     directory: /server
     schedule:
       interval: weekly
+    ignore:
+      # Every Render deployment runs Postgres 18: render.yaml cannot change postgresMajorVersion on an
+      # existing database, and Render upgrades in place only to 18. Local dev and CI stay on the same
+      # major. Drop this once Render upgrades existing databases to 19.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: bundler
     directory: /ios
     schedule:
