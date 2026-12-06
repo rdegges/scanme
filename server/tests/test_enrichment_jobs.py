@@ -738,6 +738,33 @@ async def test_provenance_comes_from_the_job_that_wrote_the_email(enrich_on):
     assert (await _view(lead_id)).written is False
 
 
+async def test_one_query_picks_one_job_per_lead_for_a_page_of_leads(enrich_on):
+    # The leads page asks for every lead at once (lead_views), so DISTINCT ON must split by
+    # lead: each lead gets its own pick, never another lead's job, and a lead with no job is
+    # left out rather than given one.
+    owner = await _owner()
+    event_id = await _event(owner)
+    written = await _queued_lead(owner, event_id)
+    await enrichment_jobs.run_due()
+    pending = await _queued_lead(owner, event_id, company="Pending Co")
+    no_job = await _lead(event_id, owner)
+    for lead_id, offset in ((written, "1 minute"), (pending, "-1 hour")):
+        await _sql(
+            "INSERT INTO enrichment_job (id, lead_id, state, reason, created_at) "
+            f"VALUES (:id, :lead, 'skipped', 'email_present', now() + interval '{offset}')",
+            id=uuid.uuid4(), lead=lead_id,
+        )
+    assert await _jobs(no_job) == []
+    async with SessionLocal() as db:
+        leads = [await db.get(Lead, i) for i in (pending, no_job, written)]
+        views = await enrichment_jobs.lead_enrichments(db, leads)
+        assert await enrichment_jobs.lead_enrichments(db, []) == {}  # an empty page: no query
+    assert set(views) == {written, pending}
+    # The job that wrote the email beats a later one; with none written, the latest wins.
+    assert (views[written].state, views[written].written) == ("done", True)
+    assert (views[pending].state, views[pending].written) == ("queued", False)
+
+
 async def test_a_job_goes_with_its_lead(enrich_on):
     lead_id = await _queued_lead()
     await _sql("DELETE FROM lead WHERE id = :id", id=lead_id)

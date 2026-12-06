@@ -1011,3 +1011,23 @@ async def test_refused_custom_field_definitions_leave_no_record(client):
 def test_decode_cursor_refuses_characters_outside_the_url_safe_alphabet(cursor):
     with pytest.raises(ValueError, match="invalid cursor"):
         activity.decode_cursor(cursor)
+
+
+def test_every_cursor_encode_cursor_emits_decodes_back_to_its_row():
+    # The alphabet check runs before the decode, so it must admit every cursor encode_cursor
+    # emits: any timestamp, offset, and id. Seeded, so a failure reproduces.
+    import random
+    from datetime import UTC, datetime, timezone
+
+    rng = random.Random(5062)
+    zones = [UTC, timezone(timedelta(hours=5, minutes=30)), timezone(timedelta(hours=-11))]
+    for _ in range(2000):
+        row = AdminActivity(
+            occurred_at=datetime(2026, 1, 1, tzinfo=rng.choice(zones))
+            + timedelta(microseconds=rng.randrange(10**15)),
+            id=uuid.UUID(int=rng.getrandbits(128)),
+        )
+        cursor = activity.encode_cursor(row)
+        decoded = activity.decode_cursor(cursor)
+        assert decoded == (row.occurred_at, row.id), cursor
+        assert decoded[0].utcoffset() == row.occurred_at.utcoffset(), cursor
