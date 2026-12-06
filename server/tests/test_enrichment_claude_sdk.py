@@ -126,7 +126,9 @@ def test_real_sdk_request_body_and_reply_parsing():
     assert api.bodies[0]["messages"] == [{"role": "user", "content": company_prompt("Acme")}]
     request = api.requests[0]
     assert str(request.url) == BASE + "/v1/messages"
-    assert request.headers["x-api-key"] == "test-key"
+    # SDK 2.x sends the key as a bearer token and no longer sends x-api-key.
+    assert request.headers["authorization"] == "Bearer test-key"
+    assert "x-api-key" not in request.headers
 
 
 def test_real_sdk_pause_turn_round_trips_the_server_search_blocks():
@@ -220,7 +222,9 @@ def test_default_client_is_built_without_sdk_retries(monkeypatch):
         {"api_key": "settings-key", "timeout": CLAUDE_TIMEOUT_SECONDS, "max_retries": 0}
     ]
     # One client per researcher, reused across both stages.
-    assert len(api.bodies) == 2 and api.requests[0].headers["x-api-key"] == "settings-key"
+    assert len(api.bodies) == 2
+    assert api.requests[0].headers["authorization"] == "Bearer settings-key"
+    assert "x-api-key" not in api.requests[0].headers
 
 
 def test_the_guard_refuses_the_sdks_own_transport():

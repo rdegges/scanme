@@ -1002,3 +1002,12 @@ async def test_refused_custom_field_definitions_leave_no_record(client):
     )
     assert ok.status_code == 201, ok.text
     assert [r.action for r in await _rows()] == baseline + ["custom_field.created"]
+
+
+@pytest.mark.filterwarnings("error::FutureWarning")
+@pytest.mark.parametrize(
+    "cursor", ["", "../../etc/passwd", "<script>alert(1)</script>", "abc=", "a b", "ab+/"]
+)
+def test_decode_cursor_refuses_characters_outside_the_url_safe_alphabet(cursor):
+    with pytest.raises(ValueError, match="invalid cursor"):
+        activity.decode_cursor(cursor)

@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import any_, func, literal, select, text, update
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID, distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -546,7 +546,7 @@ async def lead_enrichments(
         await db.execute(
             select(j)
             .where(j.lead_id == any_(_uuid_array(lead.id for lead in leads)))
-            .distinct(j.lead_id)
+            .ext(distinct_on(j.lead_id))
             .order_by(j.lead_id, j.written_email.is_(None), j.created_at.desc(), j.id.desc())
         )
     ).scalars()

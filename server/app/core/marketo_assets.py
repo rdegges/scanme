@@ -41,7 +41,7 @@ from typing import Literal
 
 from arq import create_pool
 from arq.connections import RedisSettings
-from sqlalchemy import case, delete, distinct, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -392,7 +392,7 @@ async def _read_channels(client, run: _Run, sessions) -> None:
         names = set(
             (
                 await db.execute(
-                    select(distinct(p.channel)).where(p.connection_id == run.connection_id)
+                    select(p.channel).distinct().where(p.connection_id == run.connection_id)
                 )
             ).scalars()
         )
@@ -621,7 +621,7 @@ async def picker(
     ).all()
     channels = (
         await db.execute(
-            select(distinct(p.channel)).where(p.connection_id == connection_id).order_by(p.channel)
+            select(p.channel).distinct().where(p.connection_id == connection_id).order_by(p.channel)
         )
     ).scalars()
     cached = (
