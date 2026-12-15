@@ -2,7 +2,7 @@
 # OS libraries; its tag MUST match the `playwright` pin in uv.lock (the Python package looks
 # for browsers of exactly its own version under PLAYWRIGHT_BROWSERS_PATH, which the image sets).
 # Named stage so Dependabot (docker ecosystem) tracks the uv pin; it only parses FROM lines.
-FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.15 AS uv
 FROM mcr.microsoft.com/playwright/python:v1.65.3-noble
 
 # The venv lives outside /app so the dev bind-mount of the source never shadows it.

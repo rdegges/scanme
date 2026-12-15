@@ -1,5 +1,5 @@
 # Named stage so Dependabot (docker ecosystem) tracks the uv pin; it only parses FROM lines.
-FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.15 AS uv
 # server/.python-version must name the same Python; Dependabot only moves this FROM line.
 FROM python:3.15-slim
 
