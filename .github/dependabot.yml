@@ -14,9 +14,17 @@ updates:
     schedule:
       interval: weekly
   - package-ecosystem: docker
-    directory: /server
+    # server/docker/Dockerfile.browser pins the same uv image as server/Dockerfile.
+    # tests/test_toolchain_pins.py fails when only one of them moves, so scan both
+    # directories and group each image into one PR.
+    directories:
+      - /server
+      - /server/docker
     schedule:
       interval: weekly
+    groups:
+      uv-image:
+        patterns: ["astral-sh/uv"]
   - package-ecosystem: docker-compose
     directory: /server
     schedule:
