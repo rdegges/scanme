@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 from app.config import settings
 from app.core import events as configuration
 from app.core import marketo, marketo_sync, web_sessions
-from app.core.marketo import MarketoError, StubMarketoClient, connection_fingerprint
+from app.core.marketo import FieldInfo, MarketoError, StubMarketoClient, connection_fingerprint
 from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.models import AdminActivity, Event, MarketoSync, User
@@ -39,6 +39,14 @@ class SharedStub(StubMarketoClient):
     The portal closes each client it gets; this one counts the closes instead."""
 
     closes = 0
+
+    def __init__(self):
+        super().__init__()
+        # The custom field names that `marketo_on` sets, so a Check finds them (P14).
+        self.lead_fields |= {
+            "conferenceNotes__c": FieldInfo("text", None, True),
+            "listUploadOptIn__c": FieldInfo("string", 255, True),
+        }
 
     async def aclose(self):
         self.closes += 1
@@ -205,7 +213,7 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
     event = await _get(event_id)
     assert event.marketo_checked_at is not None
     assert event.marketo_check_digest == marketo_sync.check_digest(marketo_on, PROGRAM, STATUS)
-    assert stub.calls == ["check"] and stub.closes == 1
+    assert stub.calls == ["check", "describe_lead_fields"] and stub.closes == 1
     assert r.headers["location"].endswith("#check")  # lands on the Check card
     page = await browser.get(r.headers["location"])
     assert '<p class="status" role="status">Check passed at' in page.text
@@ -459,7 +467,8 @@ async def test_check_reads_the_revision_with_the_settings_it_checks(marketo_on, 
     await marketo_sync.check_event(
         stub, actor=actor, request_id="t", event_id=event_id, expected_revision=revision
     )
-    assert stub.calls == ["check"] and (await _get(event_id)).marketo_checked_at is not None
+    assert stub.calls == ["check", "describe_lead_fields"]
+    assert (await _get(event_id)).marketo_checked_at is not None
 
 
 async def test_a_settings_change_during_check_stores_nothing(browser, marketo_on, monkeypatch):

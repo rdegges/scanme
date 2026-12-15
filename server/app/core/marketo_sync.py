@@ -62,9 +62,11 @@ from app.core import events as event_ops
 from app.core.extraction import valid_email
 from app.core.lead_views import custom_values_by_lead
 from app.core.marketo import (
+    CHECK_TIMEOUT,
     MAX_BATCH_RECORDS,
     ChannelInfo,
     ChannelStatus,
+    FieldInfo,
     MarketoClient,
     MarketoError,
     ProgramInfo,
@@ -128,6 +130,10 @@ _REST_FIELDS = {
     "Country": "country",
     "State": "state",
 }
+# The data types that take scanme's text values (BDFL M15). A standard field may also have the
+# type Marketo gives it.
+_TEXT_TYPES = frozenset({"string", "text", "textarea"})
+_STANDARD_TYPES = {"email": "email", "phone": "phone", "mobilePhone": "phone"}
 SWEEP_BATCH = 200
 
 
@@ -138,15 +144,33 @@ def _uuid_array(ids):
 # --- digests and the payload (MKT-2, MKT-5) ------------------------------------------------- #
 
 
+def custom_fields() -> tuple[str | None, str | None]:
+    """The API names of the Conference Notes and the List Upload Opt-In fields in settings. None:
+    the field is not sent, and Check does not check it."""
+    return (
+        settings.marketo_field_conference_notes.strip() or None,
+        settings.marketo_field_list_upload_opt_in.strip() or None,
+    )
+
+
+def written_fields() -> list[str]:
+    """Every lead field a push can write, by API name: the standard ones, then the custom ones
+    that settings name."""
+    return list(dict.fromkeys([*_REST_FIELDS.values(), *filter(None, custom_fields())]))
+
+
 def check_digest(
     connection_fp: str, program_id: int, member_status: str, hot_status: str | None = None
 ) -> str:
-    """What a passing Check stores (MKT-5): it binds the connection, the program, and the
-    statuses, so a change to any of them makes the stored Check stale. With no hot status the
-    text is the one stored before hot statuses existed, so those Checks stay valid."""
+    """What a passing Check stores (MKT-5): it binds the connection, the program, the statuses,
+    and the custom field names in settings, which the Check validated (the standard ones are
+    fixed in code), so a change to any of them makes the stored Check stale. The field names
+    are always in the text, blank ones too, so no Check from before the field rule matches:
+    none of them ran it. With no hot status the hot status adds nothing to the text."""
     text = f"{connection_fp}\n{program_id}\n{member_status}"
     if hot_status is not None:
         text += f"\n{hot_status}"
+    text += f"\nfields{json.dumps(custom_fields())}"
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -907,6 +931,54 @@ async def set_marketo_settings(
 class CheckResult:
     checked_at: datetime
     adopted: int  # rows moved from an earlier connection to the current one
+    # The Conference Notes field's length in characters, as Describe gave it; None when
+    # Describe gave none or the field is not sent.
+    notes_length: int | None = None
+
+
+class MarketoFieldRefused(MarketoError):
+    """A Check's field failure (`field_not_found`, `field_not_writable`) and the API name of the
+    field. The name comes from settings or `_REST_FIELDS`, never from Marketo's answer."""
+
+    def __init__(self, code: str, field: str):
+        super().__init__(code)
+        self.field = field
+
+    def __reduce__(self):
+        return (type(self), (self.code, self.field))
+
+
+def _check_fields(described: Mapping[str, FieldInfo]) -> int | None:
+    """The field rule a Check applies to Describe (BDFL M15): every field a push can write is
+    in Marketo, updateable, and of a type that takes text: string, text, or textarea, and for a
+    standard field also the type Marketo gives it (email, phone). A custom field with no name
+    in settings is not checked. It does not prove that the API user's role may write them.
+    Returns the Conference Notes field's length (`CheckResult.notes_length`). Raises
+    MarketoFieldRefused for the first field that fails."""
+    custom = custom_fields()
+    for name in written_fields():
+        field = described.get(name)
+        if field is None:
+            raise MarketoFieldRefused("field_not_found", name)
+        types = _TEXT_TYPES
+        if name not in custom:
+            types = types | {_STANDARD_TYPES.get(name, "string")}
+        if not field.updateable or field.data_type not in types:
+            raise MarketoFieldRefused("field_not_writable", name)
+    notes = custom[0]
+    return described[notes].length if notes is not None else None
+
+
+async def _describe(client: MarketoClient) -> dict[str, FieldInfo]:
+    """Describe, within CHECK_TIMEOUT of its own: an admin waits on the Check."""
+    timed_out = False
+    try:
+        async with asyncio.timeout(CHECK_TIMEOUT):
+            return await client.describe_lead_fields()
+    except TimeoutError:
+        timed_out = True
+    if timed_out:  # raised outside the except block, so the error has no context to print
+        raise MarketoError("timeout")
 
 
 def _check_statuses(
@@ -949,8 +1021,10 @@ async def check_event(
     first, and the result is stored in a second transaction only if the settings and the
     connection are still the ones that were checked. So call this outside a request
     transaction. The statuses must pass `_check_statuses` against the channel the client read,
-    with no other call. A
-    failed Check raises the client's MarketoError and stores nothing; a passing
+    with no other call. Then the lead fields must pass `_check_fields` against one Describe
+    call; the stored digest binds the custom field names it checked. A
+    failed Check raises the client's MarketoError (MarketoFieldRefused for a field) and stores
+    nothing; a passing
     one also stores the program it read on the event (name, type, channel, URL, SFDC campaign),
     and the program and channel in the program cache. It also ends a config pause: the rows
     held `marketo_config` queue again at the next sweep, and rows that a config error failed
@@ -1001,6 +1075,7 @@ async def check_event(
         )
     checked = await client.check(program_id, member_status)
     _check_statuses(checked and checked.channel, member_status, hot_status, kept)
+    notes_length = _check_fields(await _describe(client))
     async with sessions() as db, db.begin():
         current = await register_connection(db)
         event = await event_ops.lock_event(db, event_id)
@@ -1047,7 +1122,7 @@ async def check_event(
             changed_fields=["marketo_checked_at", "marketo_check_digest"],
             counts={"adopted": adopted},
         )
-    return CheckResult(checked_at=stamp, adopted=adopted)
+    return CheckResult(checked_at=stamp, adopted=adopted, notes_length=notes_length)
 
 
 # What a row forgets when it moves to another connection: every remote fact, the binding, and
@@ -1677,7 +1752,8 @@ TOKEN_REFUSED = (
     "token_refused: Marketo issued no access token; check the client id, secret, and base URL"
 )
 CONNECTION_ERRORS = (str(MarketoError("603")), TOKEN_REFUSED)
-# Errors about the event's program or member status, not the lead: they pause the event.
+# Errors about the event's program or member status, not the lead: they pause the event. Only
+# a Check raises the two field codes.
 CONFIG_CODES = (
     "program_not_found",
     "status_not_found",
@@ -1686,6 +1762,8 @@ CONFIG_CODES = (
     "channel_not_found",
     "channel_unreadable",
     "unsupported_channel_name",
+    "field_not_found",
+    "field_not_writable",
     "1025",
 )
 CONFIG_ERRORS = tuple(str(MarketoError(code)) for code in CONFIG_CODES)
@@ -3353,12 +3431,15 @@ class ConnectionSummary:
     conference_notes_field: str | None  # None: the field is not sent
     opt_in_field: str | None
     first_seen_at: datetime | None  # the current connection's; None until it is first used
+    # The latest passing Check that still stands (`check_current`), so it validated the lead
+    # fields of the current settings; None when no event has one.
+    fields_checked_at: datetime | None = None
 
 
 async def connection_summary(db: AsyncSession) -> ConnectionSummary:
     """Read-only: the worker and Check record the connection, a page view never does."""
     fp = connection_fingerprint(settings)
-    first_seen = None
+    first_seen = fields_checked_at = None
     if fp is not None:
         first_seen = (
             await db.execute(
@@ -3367,11 +3448,24 @@ async def connection_summary(db: AsyncSession) -> ConnectionSummary:
                 )
             )
         ).scalar_one_or_none()
+        checked = await db.execute(
+            select(
+                Event.marketo_checked_at,
+                Event.marketo_check_digest,
+                Event.marketo_program_id,
+                Event.marketo_member_status,
+                Event.marketo_hot_member_status,
+            ).where(Event.marketo_checked_at.is_not(None))
+        )
+        fields_checked_at = max(
+            (row.marketo_checked_at for row in checked if check_current(row)), default=None
+        )
     return ConnectionSummary(
         provider=settings.marketo_provider,
         conference_notes_field=settings.marketo_field_conference_notes.strip() or None,
         opt_in_field=settings.marketo_field_list_upload_opt_in.strip() or None,
         first_seen_at=first_seen,
+        fields_checked_at=fields_checked_at,
     )
 
 

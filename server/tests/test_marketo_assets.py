@@ -790,7 +790,7 @@ async def test_a_passing_check_stores_its_program_with_sfdc_fields_and_its_chann
     await _settings(actor, event_id, program_id=1001, member_status="Visited Booth")
     stub = StubMarketoClient()
     await marketo_sync.check_event(stub, actor=actor, request_id="t", event_id=event_id)
-    assert stub.calls == ["check"]  # nothing beyond the Check's own reads
+    assert stub.calls == ["check", "describe_lead_fields"]  # nothing beyond the Check's own
     row = (await _programs())[1001]
     linked = stub.programs[1001]
     assert (row.sfdc_id, row.sfdc_name) == (linked.sfdc_id, "evt_261027_example_summit")

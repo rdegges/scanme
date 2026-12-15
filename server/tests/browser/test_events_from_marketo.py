@@ -102,7 +102,8 @@ async def test_pick_prefill_create_and_check(
         path=str(ARTIFACTS / f"new-from-marketo-checked-{width}-{theme}.png"), full_page=True
     )
     await assert_no_horizontal_overflow(page)
-    assert stub.calls == ["check"]
+    # The statuses pass, so the Check goes on to read the lead fields.
+    assert stub.calls == ["check", "describe_lead_fields"]
 
     # The program is taken now: the list no longer offers it.
     await page.goto(f"{portal}/admin/events/new/marketo?q=partner")

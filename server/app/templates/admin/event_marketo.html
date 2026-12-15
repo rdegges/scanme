@@ -28,7 +28,7 @@
 {% if picker is not none %}<form id="program-search" action="/admin/events/{{ event.id }}/marketo#settings-title" method="get"></form>{% endif %}
 <form class="card" action="/admin/events/{{ event.id }}/marketo" method="post" data-warn-unsaved="{{ 'dirty' if dirty else '' }}" aria-labelledby="settings-title">
   <h2 id="settings-title" class="card-title">Settings</h2>
-  <p>Push: <strong>{% if live %}On{% if event.marketo_dry_run %}, as a dry run{% endif %}{% elif event.marketo_enabled %}On, waiting for a Check under the current connection{% else %}Off{% endif %}</strong></p>
+  <p>Push: <strong>{% if live %}On{% if event.marketo_dry_run %}, as a dry run{% endif %}{% elif event.marketo_enabled %}On, waiting for a Check under the current connection and lead fields{% else %}Off{% endif %}</strong></p>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
   {% if picker is not none %}
@@ -114,7 +114,8 @@
   <h2 id="check-title" class="card-title">Check</h2>
   {% if check_error %}<p class="error" role="alert">{{ check_error }}</p>{% endif %}
   {% if check_current %}<p{% if just_checked %} class="status" role="status"{% endif %}>Check passed at {{ checked_local }} for this connection, program, and status{% if event.marketo_hot_member_status %}, and for the hot-lead status {{ event.marketo_hot_member_status }}{% endif %}.</p>
-  {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }}, does not match the current Marketo connection. Run Check again before the push can continue.</p>
+  {% if notes_warning %}<p class="notice" role="note">{{ notes_warning }}</p>{% endif %}
+  {% elif event.marketo_checked_at %}<p>The last Check, at {{ checked_local }}, does not match the current Marketo connection or lead fields. Run Check again before the push can continue.</p>
   {% else %}<p>Not checked yet.</p>{% endif %}
   {% if target %}
   <h3 class="card-title subhead">Program, as the last passing Check read it</h3>
@@ -126,7 +127,7 @@
     <div><dt>SFDC campaign</dt><dd>{% if event.marketo_sfdc_campaign_id or event.marketo_sfdc_campaign_name %}{{ event.marketo_sfdc_campaign_name or "Unnamed" }}{% if event.marketo_sfdc_campaign_id %} ({{ event.marketo_sfdc_campaign_id }}){% endif %}{% else %}None linked in Marketo yet{% endif %}</dd></div>
   </dl>
   {% endif %}
-  <p class="field-help">{% if not (event.marketo_program_id and event.marketo_member_status) %}Save the program id and the member status above first. {% endif %}Check asks Marketo whether scanme can reach this program and its member status. A pass means they worked at that time. It does not test every field: Marketo can still refuse a lead if one of its fields has a name Marketo does not know.</p>
+  <p class="field-help">{% if not (event.marketo_program_id and event.marketo_member_status) %}Save the program id and the member status above first. {% endif %}Check asks Marketo whether scanme can reach this program and its member status. It also asks whether each lead field that scanme writes is in Marketo, is writable, and takes text. A pass means they worked at that time. It does not prove that the API user’s role may write every field.</p>
   <form action="/admin/events/{{ event.id }}/marketo/check" method="post" class="actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="expected_revision" value="{{ expected_revision }}">

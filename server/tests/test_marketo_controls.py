@@ -230,7 +230,7 @@ async def test_check_holds_no_transaction_open_while_marketo_answers(marketo_on)
         assert await _open_transactions() >= 1
     probe = _ProbeClient()
     result = await _check(actor, event_id, probe)
-    assert probe.calls == ["check"] and probe.seen == 0
+    assert probe.calls == ["check", "describe_lead_fields"] and probe.seen == 0
     event = await _get(event_id)
     assert event.marketo_checked_at == result.checked_at
     assert event.marketo_check_digest == marketo_sync.check_digest(marketo_on, PROGRAM, STATUS)

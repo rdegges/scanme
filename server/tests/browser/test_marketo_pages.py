@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.core import marketo
-from app.core.marketo import MarketoError, StubMarketoClient, connection_fingerprint
+from app.core.marketo import FieldInfo, MarketoError, StubMarketoClient, connection_fingerprint
 from app.database import SessionLocal
 from app.models import Event, MarketoSync, User
 from app.worker import sweep_marketo_eligibility
@@ -44,6 +44,7 @@ def stub(monkeypatch):
     monkeypatch.setattr(settings, "marketo_client_id", "scanme-browser-tests")
     monkeypatch.setattr(settings, "marketo_field_conference_notes", "conferenceNotes__c")
     client = SharedStub()
+    client.lead_fields["conferenceNotes__c"] = FieldInfo("text", None, True)  # so Check finds it
     monkeypatch.setattr(marketo, "get_marketo_client", lambda: client)
     return client
 
@@ -130,7 +131,7 @@ async def test_check_unlocks_the_push_and_retry_resets_attempts(
     await page.get_by_role("button", name="Save").click()
     await expect(page.get_by_role("status")).to_have_text("Marketo settings saved.")
     await expect(page.get_by_text("Push: On", exact=False)).to_be_visible()
-    assert stub.calls == ["check", "check"]
+    assert stub.calls == ["check", "check", "describe_lead_fields"]
 
     # Leads reach the page through the sweep; two of them have used up their attempts.
     names = ("Ada", "Grace", "Linus")
@@ -197,5 +198,6 @@ async def test_check_unlocks_the_push_and_retry_resets_attempts(
     await expect(connection).to_contain_text("conferenceNotes__c")
     await expect(connection).not_to_contain_text("scanme-browser-tests")
     await assert_no_horizontal_overflow(page)
-    assert stub.calls == ["check", "check"]  # nothing after Check reached the stub
+    # Nothing after Check reached the stub.
+    assert stub.calls == ["check", "check", "describe_lead_fields"]
     assert not errors

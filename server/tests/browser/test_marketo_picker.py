@@ -117,7 +117,7 @@ async def test_pick_save_check_and_the_name_shows(portal, browser_page, stub, wi
         path=str(ARTIFACTS / f"marketo-picker-checked-{width}-{theme}.png"), full_page=True
     )
     await assert_no_horizontal_overflow(page)
-    assert stub.calls == ["check"]
+    assert stub.calls == ["check", "describe_lead_fields"]
 
     await _assert_name_everywhere(page, portal, event_id)
     await assert_no_horizontal_overflow(page)
@@ -159,5 +159,5 @@ async def test_without_javascript_search_and_the_plain_list_still_work(
     await expect(page.get_by_text("Check passed at", exact=False)).to_be_visible()
     await page.screenshot(path=str(ARTIFACTS / "marketo-picker-no-js-375.png"), full_page=True)
     await assert_no_horizontal_overflow(page)
-    assert stub.calls == ["check", "check"]
+    assert stub.calls == ["check", "check", "describe_lead_fields"]
     await _assert_name_everywhere(page, portal, event_id)

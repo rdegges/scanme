@@ -503,6 +503,9 @@ def _company_page(
         marketo_connection=marketo_connection,
         simulated=marketo_connection.provider == "stub",
         first_seen_local=_human(marketo_connection.first_seen_at, current.default_timezone),
+        fields_checked_local=_human(
+            marketo_connection.fields_checked_at, current.default_timezone
+        ),
         programs=programs,
         programs_as_of=_human(programs and programs.refreshed_at, current.default_timezone),
         programs_stop=programs and programs.stop and marketo_assets.stop_message(programs.stop),
@@ -2682,6 +2685,7 @@ async def _marketo_page(
     just_checked: bool = False,
     check_error: str | None = None,
     retry_notice: str | None = None,
+    notes_warning: str | None = None,
     q: str = "",
     channel: str = "",
 ):
@@ -2768,6 +2772,7 @@ async def _marketo_page(
         just_checked=just_checked,
         check_error=check_error,
         retry_notice=retry_notice,
+        notes_warning=notes_warning,
         csrf_token=sessions.csrf_token(session_secret(request)),
     )
 
@@ -2806,9 +2811,12 @@ async def event_marketo(
             f"Check failed: Marketo has no program {event.marketo_program_id}, or these "
             "credentials cannot read it. Check the program id."
         )
+    elif failed in _FIELD_REFUSALS and params.get("field") in marketo_sync.written_fields():
+        check_error = _field_refusal(failed, params["field"])
     elif failed.startswith("marketo-") and len(failed) <= 48:
         check_error = f"Check failed: {MarketoError(failed.removeprefix('marketo-'))}."
     retry_notice = _retry_notice(params.get("retried", ""))
+    notes_warning = _notes_warning(params.get("notes_chars", "")) if just_checked else None
     return await _marketo_page(
         request,
         db,
@@ -2819,8 +2827,41 @@ async def event_marketo(
         just_checked=just_checked,
         check_error=check_error,
         retry_notice=retry_notice,
+        notes_warning=notes_warning,
         q=params.get("q", "").strip()[:100],
         channel=params.get("channel", "")[:200],
+    )
+
+
+# A field the Check refused: the field's name is shown only when it is one that a push writes,
+# so it always comes from settings or the standard list, never from the URL.
+_FIELD_REFUSALS = {
+    "marketo-field_not_found": "Marketo has no lead field {}",
+    "marketo-field_not_writable": "the Marketo lead field {} is read-only, or does not take text",
+}
+
+
+def _field_refusal(failed: str, field: str) -> str:
+    text = f"Check failed: {_FIELD_REFUSALS[failed].format(field)}. scanme writes this field."
+    if field in marketo_sync.custom_fields():
+        text += " Correct the field in Marketo, or its API name in the server settings."
+    return text
+
+
+def _notes_warning(raw: str) -> str | None:
+    """After a passing Check: the Conference Notes field holds fewer characters than the byte
+    cap allows. `notes_chars` is display-only, like the retried count."""
+    notes = marketo_sync.custom_fields()[0]
+    cap = settings.marketo_conference_notes_max_bytes
+    if notes is None or not (raw.isascii() and raw.isdigit() and len(raw) <= 9):
+        return None
+    chars = int(raw)
+    if chars >= cap:
+        return None
+    return (
+        f"Marketo’s Conference Notes field {notes} holds at most {chars:,} characters. scanme "
+        f"sends up to {cap:,} bytes of notes, so a long note may not fit. To make every note "
+        f"fit, an operator sets MARKETO_CONFERENCE_NOTES_MAX_BYTES to {chars} or less."
     )
 
 
@@ -2940,9 +2981,10 @@ async def event_marketo_save(
     )
 
 
-def _check_refused(event_id: uuid.UUID, code: str) -> RedirectResponse:
+def _check_refused(event_id: uuid.UUID, code: str, field: str | None = None) -> RedirectResponse:
+    query = {"check_failed": code} | ({"field": field} if field else {})
     return RedirectResponse(
-        f"/admin/events/{event_id}/marketo?{urlencode({'check_failed': code})}#check",
+        f"/admin/events/{event_id}/marketo?{urlencode(query)}#check",
         status_code=303,
     )
 
@@ -2971,12 +3013,14 @@ async def event_marketo_check(
         return _check_refused(event_id, "off")
     client = marketo.get_marketo_client()
     try:
-        await marketo_sync.check_event(
+        result = await marketo_sync.check_event(
             client, actor=actor, request_id=request_id, event_id=event_id,
             expected_revision=expected,
         )
     except configuration.EventChanged:  # check what the admin saw, or nothing
         return _check_refused(event_id, "stale")
+    except marketo_sync.MarketoFieldRefused as exc:  # the code and the field's API name
+        return _check_refused(event_id, f"marketo-{exc.code}", exc.field)
     except MarketoError as exc:  # the code only; the page shows the code table's message
         return _check_refused(event_id, f"marketo-{exc.code}")
     except marketo_sync.MarketoCheckStale:
@@ -2989,8 +3033,14 @@ async def event_marketo_check(
         raise HTTPException(404) from exc
     finally:
         await client.aclose()
+    query = {"checked": "1"}
+    if (
+        result.notes_length is not None
+        and result.notes_length < settings.marketo_conference_notes_max_bytes
+    ):
+        query["notes_chars"] = str(result.notes_length)
     return RedirectResponse(
-        f"/admin/events/{event_id}/marketo?checked=1#check",
+        f"/admin/events/{event_id}/marketo?{urlencode(query)}#check",
         status_code=303,
     )
 

@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from app.core import marketo as client_module
+from app.core import marketo_sync
 from app.core.marketo import (
     MAX_ASSET_PAGE,
     ChannelInfo,
@@ -115,6 +116,14 @@ def field_row(name, data_type="string", length=255, updateable=True) -> dict:
     if length is not None:
         row["length"] = length
     return row
+
+
+def passing_describe() -> httpx.Response:
+    """Describe with every field a push writes, as a Check needs them (P14)."""
+    types = {"email": "email", "phone": "phone", "mobilePhone": "phone"}
+    return describe(
+        [field_row(name, types.get(name, "string")) for name in marketo_sync.written_fields()]
+    )
 
 
 def params(request: httpx.Request) -> dict[str, str]:

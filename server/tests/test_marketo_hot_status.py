@@ -12,6 +12,7 @@ Every run goes through the stub; nothing reaches Marketo.
 """
 
 import hashlib
+import json
 
 import pytest
 
@@ -92,11 +93,21 @@ async def _marketo_status(stub, lead_id) -> str | None:
 # --- the digest ------------------------------------------------------------------------------ #
 
 
-def test_the_check_digest_is_byte_identical_without_a_hot_status():
+def test_no_hot_status_adds_nothing_to_the_check_digest():
+    # Before the field rule, no hot status kept the text byte identical; since it, every
+    # digest also binds the field names (test_marketo_field_check), so none matches `old`.
     old = hashlib.sha256(f"fp\n{PROGRAM}\n{STATUS}".encode()).hexdigest()
-    assert marketo_sync.check_digest("fp", PROGRAM, STATUS) == old
-    assert marketo_sync.check_digest("fp", PROGRAM, STATUS, None) == old
-    assert marketo_sync.check_digest("fp", PROGRAM, STATUS, HOT) != old
+    plain = marketo_sync.check_digest("fp", PROGRAM, STATUS)
+    assert marketo_sync.check_digest("fp", PROGRAM, STATUS, None) == plain != old
+    assert marketo_sync.check_digest("fp", PROGRAM, STATUS, HOT) != plain
+    # The exact text, so a change to it (which makes every stored Check stale) goes red.
+    fields = json.dumps(marketo_sync.custom_fields())
+    assert plain == hashlib.sha256(
+        f"fp\n{PROGRAM}\n{STATUS}\nfields{fields}".encode()
+    ).hexdigest()
+    assert marketo_sync.check_digest("fp", PROGRAM, STATUS, HOT) == hashlib.sha256(
+        f"fp\n{PROGRAM}\n{STATUS}\n{HOT}\nfields{fields}".encode()
+    ).hexdigest()
     assert marketo_sync.check_digest("fp", PROGRAM, STATUS, HOT) != marketo_sync.check_digest(
         "fp", PROGRAM, STATUS, "Booked Demo"
     )

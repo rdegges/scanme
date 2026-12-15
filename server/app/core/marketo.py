@@ -81,6 +81,13 @@ _CODES: dict[str, tuple[str, bool, str]] = {
         False,
         "the program's channel name has characters scanme will not put in a URL",
     ),
+    # A lead field scanme writes, as Describe reported it at Check (marketo_sync.check_event).
+    "field_not_found": ("config", False, "a lead field scanme writes is not in Marketo"),
+    "field_not_writable": (
+        "config",
+        False,
+        "a lead field scanme writes is read-only or does not take text",
+    ),
 }
 _UNKNOWN = ("unknown", False, "unrecognized Marketo error")
 _NUMERIC_CODE = re.compile(r"\d{1,6}")

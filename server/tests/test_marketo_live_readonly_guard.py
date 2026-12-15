@@ -281,6 +281,13 @@ async def test_a_full_offline_run_passes_and_prints_no_secret(capsys):
         (fields(marketingSuspended=None), "marketingSuspended"),
         (fields(unsubscribed=field("unsubscribed", "string")), "unsubscribed"),
         (fields(marketingSuspended=field("marketingSuspended", "integer")), "marketingSuspended"),
+        # A written field must be of a type Check accepts (P14): a standard field that is not
+        # text, a standard field with another field's own type, and a custom one that is not.
+        (fields(company=field("company", "integer")), "company"),
+        (fields(firstName=field("firstName", "email")), "firstName"),
+        (fields(email=field("email", "boolean")), "email"),
+        (fields(**{OPT_IN: field(OPT_IN, "boolean")}), OPT_IN),
+        (fields(**{NOTES: field(NOTES, "email")}), NOTES),
     ],
 )
 async def test_a_missing_or_wrong_field_fails(capsys, describe, failing):

@@ -34,10 +34,10 @@ from app.deps import CurrentUser
 from app.models import AdminActivity, Event, MarketoChannel
 from app.web.app import _HOLD_HELP
 from app.worker import sweep_marketo_eligibility
-from tests.marketo_contract import CHANNEL, TOKEN
+from tests.marketo_contract import CHANNEL, DESCRIBE, TOKEN
 from tests.marketo_contract import PROGRAM as PROGRAM_ROUTE
 from tests.test_marketo_client import Ledger, build, ok, token
-from tests.test_marketo_client_assets import channel_entry, program_entry
+from tests.test_marketo_client_assets import channel_entry, passing_describe, program_entry
 from tests.test_marketo_hot_status import HOT, _marketo_status, _synced_lead, _tick
 from tests.test_marketo_hot_status import stub as stub  # noqa: PLC0414 — reused fixture
 from tests.test_marketo_picker import _web_owner
@@ -120,7 +120,7 @@ async def test_check_passes(stub, member, hot):
     assert event.marketo_check_digest == marketo_sync.check_digest(
         stub.fingerprint, PROGRAM, member, hot
     )
-    assert stub.calls == ["check"]
+    assert stub.calls == ["check", "describe_lead_fields"]
 
 
 @pytest.mark.parametrize(
@@ -219,7 +219,7 @@ def _live_channel(*statuses) -> dict:
     return channel_entry("Events", list(statuses))
 
 
-async def _live_check(owner, fp, channel_answer, member=STATUS, hot=None):
+async def _live_check(owner, fp, channel_answer, member=STATUS, hot=None, passes=False):
     event_id = await _unchecked(owner, fp, member, hot)
     # One program per event: a test's second event has its own program id.
     program = (await _get(event_id)).marketo_program_id
@@ -227,6 +227,8 @@ async def _live_check(owner, fp, channel_answer, member=STATUS, hot=None):
     ledger.expect(TOKEN, token())
     ledger.expect(PROGRAM_ROUTE, ok([program_entry(program)]), program_id=program)
     ledger.expect(CHANNEL, channel_answer)
+    if passes:  # the statuses pass, so the Check goes on to the lead fields
+        ledger.expect(DESCRIBE, passing_describe())
     live, _ = build(ledger)
     try:
         await _check(live, owner, event_id)
@@ -248,7 +250,7 @@ async def test_live_statuses_are_visible_unless_marked_hidden_true(stub, hidden)
 
     owner = await _owner()
     answer = ok([_live_channel(status(STATUS, 30), status(HOT, 30))])
-    assert (await _live_check(owner, stub.fingerprint, answer, hot=HOT))[0] is None
+    assert (await _live_check(owner, stub.fingerprint, answer, hot=HOT, passes=True))[0] is None
     answer = ok([_live_channel(status(STATUS, 30), {"name": HOT, "step": 30, "hidden": True})])
     assert (await _live_check(owner, stub.fingerprint, answer, hot=HOT))[0] == "status_hidden"
 

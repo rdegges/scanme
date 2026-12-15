@@ -30,9 +30,9 @@ from app.core.marketo import (
 from app.database import SessionLocal
 from app.deps import CurrentUser
 from app.models import Event, MarketoConnection, MarketoProgram, User
-from tests.marketo_contract import CHANNEL, PROGRAM, TOKEN
+from tests.marketo_contract import CHANNEL, DESCRIBE, PROGRAM, TOKEN
 from tests.test_marketo_client import Ledger, build, ok, token
-from tests.test_marketo_client_assets import channel_entry, program_entry
+from tests.test_marketo_client_assets import channel_entry, passing_describe, program_entry
 from tests.test_marketo_controls import _actor, _settings
 from tests.test_marketo_sync import _event, _sql
 from tests.test_web_auth import ORIGIN, csrf, web_login
@@ -496,6 +496,7 @@ async def test_the_live_check_writes_the_snapshot(marketo_on, sfdc):
     entry = program_entry(1001, name="evt_261118_example_latam_summit", **override)
     ledger.expect(PROGRAM, ok([entry]), program_id=1001)
     ledger.expect(CHANNEL, ok([channel_entry("Events")]))
+    ledger.expect(DESCRIBE, passing_describe())
     live, _ = build(ledger)
     actor = await _actor()
     event_id = await _event(actor.id, marketo_on, enabled=False)

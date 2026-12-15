@@ -16,9 +16,10 @@ credential could read these routes on that date and that the client parsed the a
 proves nothing about writes.
 
 What exit 0 proves: on the date run, this instance gave a token through a form body, accepted
-the read requests the client makes, has the fields scanme writes (present and updateable) and
-reads (present; the two suppression flags boolean), and Check passed for the given program and
-status. It does not prove upsert, update-by-id, membership, or anything about another instance.
+the read requests the client makes, has the fields scanme writes (present, updateable, and of a
+type Check accepts) and reads (present; the two suppression flags boolean), and Check passed for
+the given program and status. It does not prove upsert, update-by-id, membership, or anything
+about another instance.
 
 Inputs come from the process environment only: the script does not read server/.env. Compose's
 `-e NAME` can still fill an unexported NAME from server/.env, so export all seven inputs.
@@ -57,7 +58,7 @@ from app.core.marketo import (  # noqa: E402
     _program,
     install_log_redaction,
 )
-from app.core.marketo_sync import _REST_FIELDS  # noqa: E402
+from app.core.marketo_sync import _REST_FIELDS, _STANDARD_TYPES, _TEXT_TYPES  # noqa: E402
 
 PROBE_EMAIL = "scanme-readonly-probe@example.invalid"  # .invalid: no real person has it
 UNKNOWN_PROGRAM_ID = 2_147_483_647  # the largest 32-bit id; no instance has that many programs
@@ -237,7 +238,12 @@ def _check_fields(described: Mapping[str, Mapping[str, object]], custom: list[st
         row = described.get(name)
         ok = row is not None
         if ok and name in written:
-            ok = row.get("updateable") is True
+            # The types Check accepts (marketo_sync._check_fields): text, or a standard field's
+            # own Marketo type.
+            types = _TEXT_TYPES
+            if name not in custom:
+                types = types | {_STANDARD_TYPES.get(name, "string")}
+            ok = row.get("updateable") is True and row.get("dataType") in types
         if ok and name in ("unsubscribed", "marketingSuspended"):
             ok = row.get("dataType") == "boolean"
         print(f"  field {name}: {'pass' if ok else 'fail'}")
