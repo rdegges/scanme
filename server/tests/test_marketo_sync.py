@@ -53,13 +53,24 @@ async def _owner() -> uuid.UUID:
 
 
 async def _event(owner, fp, *, enabled=True, stale=False, dry_run=False, mode="event_default"):
-    """An event checked against `fp` (or against another program when `stale`)."""
+    """An event checked against `fp` (or against another program when `stale`). The test's
+    first one has PROGRAM; one program belongs to one event, so later ones get the next free
+    id."""
     values = {}
+    async with SessionLocal() as db:
+        taken = set(
+            (
+                await db.execute(
+                    select(Event.marketo_program_id).where(Event.marketo_program_id.is_not(None))
+                )
+            ).scalars()
+        )
     if enabled:
-        program = PROGRAM + 1 if stale else PROGRAM
+        program_id = PROGRAM if PROGRAM not in taken else max(taken) + 1
+        program = program_id + 1 if stale else program_id
         values = {
             "marketo_enabled": True,
-            "marketo_program_id": PROGRAM,
+            "marketo_program_id": program_id,
             "marketo_member_status": STATUS,
             "marketo_checked_at": datetime.now(UTC),
             "marketo_check_digest": marketo_sync.check_digest(fp, program, STATUS),

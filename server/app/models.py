@@ -231,6 +231,8 @@ class Event(Base):
     marketo_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    # One program, one event: a partial unique index (uq_event_marketo_program_id, migration
+    # 0028) covers every event that has one, archived ones included.
     marketo_program_id: Mapped[int | None] = mapped_column(Integer)
     marketo_member_status: Mapped[str | None] = mapped_column(String(80))
     # A hot lead's member status; NULL: hot leads get `marketo_member_status` too.

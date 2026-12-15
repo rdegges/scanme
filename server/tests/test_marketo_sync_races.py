@@ -43,13 +43,14 @@ async def _setup(client, fp):
     tok = (await otp_login(client, "owner@example.com"))["access_token"]
     me = uuid.UUID((await client.get("/v1/me", headers=auth(tok))).json()["id"])
     events = []
-    for name in ("Booth One", "Booth Two"):
+    for program, name in ((1001, "Booth One"), (1002, "Booth Two")):  # one program, one event
         event_id = uuid.UUID((await create_event(client, tok, name=name))["id"])
         await _sql(
-            "UPDATE event SET marketo_enabled = true, marketo_program_id = 1001, "
+            "UPDATE event SET marketo_enabled = true, marketo_program_id = :program, "
             "marketo_member_status = 'Visited Booth', marketo_checked_at = now(), "
             "marketo_check_digest = :digest WHERE id = :id",
-            id=event_id, digest=marketo_sync.check_digest(fp, 1001, "Visited Booth"),
+            id=event_id, program=program,
+            digest=marketo_sync.check_digest(fp, program, "Visited Booth"),
         )
         events.append(event_id)
     return tok, CurrentUser(id=me, role="owner"), events

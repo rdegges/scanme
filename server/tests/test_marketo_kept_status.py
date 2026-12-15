@@ -191,7 +191,7 @@ async def test_use_existing_person_forgets_the_status_kept(stub):
     assert stub.sent == [(STATUS, [taken_id])]
     row = await _row(mover)
     assert (row.state, row.kept_member_status, row.membership_outcome) == (
-        "synced", None, "already_at_or_past",
+        "synced", None, "applied",  # its own event's program: one program per event
     )
     assert await _marketo_status(stub, taken) == STATUS
 

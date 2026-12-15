@@ -59,10 +59,12 @@ def notes(request, monkeypatch) -> bool:
 
 async def _hot_event(owner, fp, hot=HOT):
     event_id = await _event(owner, fp)
+    async with SessionLocal() as db:  # one program per event: a test's second event has its own
+        program = (await db.get(Event, event_id)).marketo_program_id
     await _sql(
         "UPDATE event SET marketo_hot_member_status = :hot, marketo_check_digest = :d "
         "WHERE id = :id",
-        id=event_id, hot=hot, d=marketo_sync.check_digest(fp, PROGRAM, STATUS, hot),
+        id=event_id, hot=hot, d=marketo_sync.check_digest(fp, program, STATUS, hot),
     )
     return event_id
 

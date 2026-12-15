@@ -4,7 +4,7 @@
 {% block content %}
 <div class="page-head">
   <h1>Events</h1>
-  <a class="primary button-link" href="/admin/events/new">New event</a>
+  {% if from_marketo %}<span class="page-actions"><a class="secondary button-link" href="/admin/events/new/marketo">New from Marketo</a> <a class="primary button-link" href="/admin/events/new">New event</a></span>{% else %}<a class="primary button-link" href="/admin/events/new">New event</a>{% endif %}
 </div>
 <p class="intro">Active events appear in the booth list on every teammate’s phone. Archived events keep their leads and still accept late syncs.</p>
 {% if saved %}<p class="status" role="status">{{ saved }}</p>{% endif %}

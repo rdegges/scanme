@@ -14,6 +14,7 @@
 {% endif %}
 {% if saved %}<p class="status" role="status">Event settings saved.</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if linked %}<p class="error" role="alert">Program {{ values.marketo_program_id }} is already linked to {% if linked[0] %}the event “<a href="/admin/events/{{ linked[0] }}">{{ linked[1] }}</a>”{% else %}another event{% endif %}. One Marketo program belongs to one event. <a href="/admin/events/new/marketo">Choose another program</a>.</p>{% endif %}
 {% if conflict %}
 <section class="conflict" role="alert" aria-labelledby="conflict-title">
   <h2 id="conflict-title">Someone else changed this event first.</h2>
@@ -34,6 +35,12 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% if expected_revision is not none %}<input type="hidden" name="expected_revision" value="{{ expected_revision }}">{% endif %}
   {% if mode in ("new", "duplicate") %}<input type="hidden" name="form_token" value="{{ form_token }}">{% endif %}
+  {% if mode == "new" and values.marketo_program_id %}
+  <input type="hidden" name="marketo_program_id" value="{{ values.marketo_program_id }}">
+  <div class="readonly-block" id="marketo-program">
+    <span class="field-help">Marketo program: <strong>{% if program %}{{ program.name }} ({{ program.program_id }}) · {{ program.channel }}{% else %}{{ values.marketo_program_id }}{% endif %}</strong>. Creating the event links this program to it. Marketo does not send the dates of event programs, so enter them. <a href="/admin/events/new/marketo">Choose another program</a></span>
+  </div>
+  {% endif %}
   <div class="field">
     <label for="name">Event name</label>
     <input id="name" name="name" type="text" maxlength="200" required value="{{ values.name }}">
@@ -67,6 +74,10 @@
     <label for="campaign_name">Campaign name</label>
     <input id="campaign_name" name="campaign_name" type="text" value="{{ program_campaign }}" readonly aria-describedby="campaign-help">
     <p id="campaign-help" class="field-help">The name of the event’s Marketo program. To change it, choose another program on the <a href="/admin/events/{{ event.id }}/marketo">Marketo page</a>. {% if sfdc_campaign %}SFDC campaign: {{ sfdc_campaign }}. {% elif event.marketo_sfdc_campaign_id is none %}No SFDC campaign is linked to the program in Marketo yet. {% endif %}Included in exports for downstream upload workflows.</p>
+    {% elif mode == "new" and program %}
+    <label for="campaign_name">Campaign name</label>
+    <input id="campaign_name" name="campaign_name" type="text" value="{{ values.campaign_name }}" readonly aria-describedby="campaign-help">
+    <p id="campaign-help" class="field-help">The name of the Marketo program: each program is one campaign. After a passing Check, the campaign is the program’s name as Check read it. Included in exports for downstream upload workflows.</p>
     {% else %}
     <label for="campaign_name">Campaign name <span class="field-help inline">optional</span></label>
     <input id="campaign_name" name="campaign_name" type="text" maxlength="200" value="{{ values.campaign_name }}" aria-describedby="campaign-help">

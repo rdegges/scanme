@@ -17,10 +17,9 @@ from app.core import marketo_sync
 from app.core.marketo import MarketoError, UpsertResult
 from app.core.marketo_budget import WINDOW_SECONDS, CallBudget
 from app.database import SessionLocal
-from app.models import MarketoPerson
+from app.models import Event, MarketoPerson
 from app.worker import sweep_marketo_eligibility
 from tests.test_marketo_sync import (
-    PROGRAM,
     STATUS,
     _count,
     _edit,
@@ -402,9 +401,11 @@ async def test_three_concurrent_runs_converge_to_one_person_per_email(stub):
     raises; every row ends synced; Marketo and scanme each hold one person per email."""
     owner = await _owner()
     emails = [f"shared{n:02d}@example.com" for n in range(15)]
-    leads = {}
+    leads, programs = {}, set()
     for k in range(3):
         event_id = await _event(owner, stub.fingerprint)
+        async with SessionLocal() as db:
+            programs.add((await db.get(Event, event_id)).marketo_program_id)
         for i in range(len(emails)):
             email = emails[(i + 5 * k) % len(emails)]
             leads[await _lead(event_id, owner, email=email)] = email
@@ -429,7 +430,10 @@ async def test_three_concurrent_runs_converge_to_one_person_per_email(stub):
     by_id = {p.id: p for p in persons}
     for lead_id, row in rows.items():
         assert by_id[row.person_id].email_lower == leads[lead_id]
-    assert set(stub.memberships) == {(PROGRAM, p.marketo_lead_id) for p in persons}
+    # One program per event, and every email has a lead in every event.
+    assert set(stub.memberships) == {
+        (program, p.marketo_lead_id) for program in programs for p in persons
+    }
     assert set(stub.memberships.values()) == {STATUS}
 
 

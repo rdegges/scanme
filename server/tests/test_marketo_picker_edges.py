@@ -3,11 +3,12 @@ beyond tests/test_marketo_picker.py.
 
 No test reaches Marketo: the list is filled from a `StubMarketoClient`, and Check calls the
 stub. What a pass proves: the search treats unicode, look-alike digits, leading zeros, and
-over-long or hostile input as text and never errors; the "linked to" name is the oldest other
-event's, deterministic, and escaped wherever an event or program name is shown; the save path
-refuses a forged or malformed list choice without writing, lets a whitespace-only typed id fall
-back to the list, and never refuses keeping or clearing a program; and the picker's cost is a
-fixed number of SQL statements whatever the size of the list or the number of events.
+over-long or hostile input as text and never errors; the "linked to" name is the other event's
+(the database holds one program on one event at most), escaped wherever an event or program
+name is shown; the save path refuses a forged or malformed list choice without writing, lets a
+whitespace-only typed id fall back to the list, and never refuses keeping or clearing a
+program; and the picker's cost is a fixed number of SQL statements whatever the size of the
+list or the number of events.
 
 A change of Marketo connection clears the old instance's program snapshot.
 """
@@ -20,6 +21,7 @@ from datetime import UTC, date, datetime
 import pytest
 from sqlalchemy import event as sa_event
 from sqlalchemy import func, insert, select
+from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.core import marketo, marketo_assets, marketo_sync
@@ -160,42 +162,23 @@ async def test_the_page_trims_and_caps_the_search_and_survives_hostile_values(
 # --- linked programs ------------------------------------------------------------------------ #
 
 
-async def test_linked_to_names_the_oldest_other_event_when_several_share_a_program(marketo_on):
-    """Data from before the guard can hold one program on several events: the picker still
-    answers one name, the oldest event's, every time."""
+async def test_one_program_can_no_longer_sit_on_several_events(marketo_on):
+    """Before the guard, data could hold one program on several events and the picker named
+    the oldest. The unique index (P16) now refuses that data, so the picker names the one."""
     actor = await _actor()
     me = await _named_event(actor.id, marketo_on, "Me")
     older = await _named_event(actor.id, marketo_on, "Older Booth")
     newer = await _named_event(actor.id, marketo_on, "Newer Booth")
-    await _sql("UPDATE event SET created_at = now() - interval '2 days' WHERE id = :id", id=older)
-    await _sql("UPDATE event SET created_at = now() - interval '1 day' WHERE id = :id", id=newer)
-    await _sql(
-        "UPDATE event SET marketo_program_id = 1001 WHERE id IN (:a, :b)", a=older, b=newer
-    )
+    with pytest.raises(IntegrityError, match=marketo_sync.PROGRAM_INDEX):
+        await _sql(
+            "UPDATE event SET marketo_program_id = 1001 WHERE id IN (:a, :b)", a=older, b=newer
+        )
+    await _sql("UPDATE event SET marketo_program_id = 1001 WHERE id = :id", id=older)
     await _refresh_with()
-    for _ in range(3):
-        [listed] = (await _picker(me, q=SUMMIT)).programs
-        assert listed.linked_to == "Older Booth"
-    [from_older] = (await _picker(older, q=SUMMIT)).programs
-    assert from_older.linked_to == "Newer Booth"
-
-
-async def test_an_event_that_already_shares_a_program_can_still_save_its_other_settings(
-    marketo_on,
-):
-    actor = await _actor()
-    first = await _named_event(actor.id, marketo_on, "First")
-    second = await _named_event(actor.id, marketo_on, "Second")
-    await _sql(
-        "UPDATE event SET marketo_program_id = 1001, marketo_member_status = 'Visited Booth' "
-        "WHERE id IN (:a, :b)",
-        a=first, b=second,
-    )
-    await _settings(actor, second, member_status="Attended", dry_run=True)
-    event = await _get(second)
-    assert (event.marketo_program_id, event.marketo_member_status) == (1001, "Attended")
-    await _settings(actor, second, program_id=None)  # giving it up is never refused
-    assert (await _get(second)).marketo_program_id is None
+    [listed] = (await _picker(me, q=SUMMIT)).programs
+    assert listed.linked_to == "Older Booth"
+    [from_newer] = (await _picker(newer, q=SUMMIT)).programs
+    assert from_newer.linked_to == "Older Booth"
 
 
 async def test_an_archived_event_still_holds_its_program(marketo_on):

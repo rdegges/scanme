@@ -732,6 +732,8 @@ def _event_form(
     conflict: Event | None = None,
     saved: bool = False,
     armed: bool = True,
+    program: marketo_assets.PickerProgram | None = None,
+    linked: tuple[uuid.UUID | None, str | None] | None = None,
 ):
     return page(
         request,
@@ -760,6 +762,8 @@ def _event_form(
         notice_version=configuration.DEFAULT_NOTICE_VERSION,
         form_token=uuid.uuid4(),
         enrichment_provider=settings.enrichment_provider,
+        program=program,
+        linked=linked,
     )
 
 
@@ -836,6 +840,7 @@ async def events_page(request: Request, db: AsyncSession = Depends(get_db, scope
         event_dates=_event_dates,
         zone_name=_zone_name,
         marketo_target=_marketo_target,
+        from_marketo=marketo.connection_fingerprint(settings) is not None,
         campaign_for=configuration.campaign_for,
         sfdc_campaign=configuration.sfdc_campaign_name,
         saved={"archived": "Event archived.", "restored": "Event restored."}.get(
@@ -861,7 +866,66 @@ async def event_new(request: Request, db: AsyncSession = Depends(get_db, scope="
         "leaderboard_enabled": defaults.default_leaderboard_enabled,
         "auto_enrich": False,
     }
-    return _event_form(request, user, mode="new", values=values)
+    raw = request.query_params.get("program")
+    if raw is None or marketo.connection_fingerprint(settings) is None:
+        return _event_form(request, user, mode="new", values=values)
+    # New from Marketo: the program's name, and the program; the dates stay for the admin
+    # (Marketo's event programs carry none).
+    program_id = _program_id(raw)
+    program = (
+        await marketo_assets.new_event_program(db, program_id)
+        if isinstance(program_id, int)
+        else None
+    )
+    if program is None:
+        return _event_form(
+            request, user, mode="new", values=values, status_code=404, error=_NOT_LISTED
+        )
+    # The program is the campaign (events.campaign_for): stored now, and after a passing Check
+    # the program's name as Check read it.
+    values |= {
+        "name": program.name[:200],
+        "campaign_name": program.name[:200],
+        "marketo_program_id": str(program.program_id),
+    }
+    linked = await marketo_sync.linked_event(db, program.program_id)
+    return _event_form(
+        request,
+        user,
+        mode="new",
+        values=values,
+        program=program,
+        linked=linked,
+        status_code=409 if linked else 200,
+    )
+
+
+_NOT_LISTED = "That program is not in the Marketo program list. Choose one from New from Marketo."
+
+
+@web.get("/events/new/marketo")
+async def event_new_from_marketo(
+    request: Request, db: AsyncSession = Depends(get_db, scope="function")
+):
+    """New from Marketo: the listed programs no event has yet. Read-only; no Marketo call."""
+    if not session_secret(request):
+        return RedirectResponse("/admin/auth/sign-in", status_code=303)
+    user = await _manager(request, db)
+    q = request.query_params.get("q", "").strip()[:100]
+    programs = await marketo_assets.new_event_programs(db, q=q)
+    if programs is None:
+        raise HTTPException(404)
+    defaults = await company.effective(db)
+    return page(
+        request,
+        "event_from_marketo.html",
+        user=user,
+        simulated=settings.marketo_provider == "stub",
+        programs=programs,
+        as_of=_human(programs.refreshed_at, defaults.default_timezone),
+        limit=marketo_assets.PICKER_LIMIT,
+        q=q,
+    )
 
 
 @web.post("/events/new")
@@ -876,6 +940,10 @@ async def event_create(
     values = {f: data.get(f, "") for f in _EVENT_FORM_FIELDS}
     values["leaderboard_enabled"] = data.get("leaderboard_enabled") == "on"
     values["auto_enrich"] = data.get("auto_enrich") == "on"
+    # From New from Marketo: the event is created with its program. Ignored with Marketo off.
+    raw_program = data.get("marketo_program_id", "").strip()
+    if raw_program and marketo.connection_fingerprint(settings) is not None:
+        values["marketo_program_id"] = raw_program
     try:
         form_token = uuid.UUID(data.get("form_token", ""))
     except ValueError as exc:
@@ -888,26 +956,77 @@ async def event_create(
         )
     except idempotency.IdempotencyConflict as exc:
         raise HTTPException(exc.status_code) from exc
+    with_program = "marketo_program_id" in values
     if claimed.is_replay:
+        event_id = claimed.replay_body["event_id"]
         return RedirectResponse(
-            f"/admin/events/{claimed.replay_body['event_id']}?saved=1", status_code=303
+            f"/admin/events/{event_id}/marketo?created=1"
+            if with_program
+            else f"/admin/events/{event_id}?saved=1",
+            status_code=303,
         )
+    actor = CurrentUser(id=user.id, role=user.role)
     try:
         changes = _event_changes(data)
         event = await configuration.create(
             db,
-            actor=CurrentUser(id=user.id, role=user.role),
+            actor=actor,
             request_id=request_id,
             changed_fields=list(changes),
             **changes,
         )
+        if with_program:
+            # The same save as the event's Marketo page, in the same transaction: a program
+            # another event has (or takes first, concurrently) refuses the whole create.
+            await marketo_sync.set_marketo_settings(
+                db,
+                actor=actor,
+                request_id=request_id,
+                event_id=event.id,
+                program_id=_program_id(values["marketo_program_id"]),
+                member_status=None,
+                hot_member_status=None,
+                dry_run=False,
+                enabled=False,
+            )
     except configuration.EventInvalid as exc:
         await idempotency.release(db, claimed.receipt_id)
         return _event_form(
-            request, user, mode="new", values=values, status_code=422, error=str(exc)
+            request,
+            user,
+            mode="new",
+            values=values,
+            status_code=422,
+            error=str(exc),
+            program=await _shown_program(db, values),
         )
+    except marketo_sync.MarketoSettingsInvalid as exc:
+        # Raised, so the event row and the token's claim roll back with the refusal.
+        linked = isinstance(exc, marketo_sync.ProgramLinked)
+        raise Refused(
+            _event_form(
+                request,
+                user,
+                mode="new",
+                values=values,
+                status_code=409 if linked else 422,
+                error=None if linked else str(exc),
+                program=await _shown_program(db, values),
+                linked=(exc.event_id, exc.event_name) if linked else None,
+            )
+        ) from None
     await idempotency.finish(db, claimed.receipt_id, 303, {"event_id": str(event.id)})
+    if with_program:
+        return RedirectResponse(f"/admin/events/{event.id}/marketo?created=1", status_code=303)
     return RedirectResponse(f"/admin/events/{event.id}?saved=1", status_code=303)
+
+
+async def _shown_program(db: AsyncSession, values: dict):
+    """The listed program a re-rendered New form names, when it still is one."""
+    program_id = _program_id(values.get("marketo_program_id", ""))
+    if not isinstance(program_id, int):
+        return None
+    return await marketo_assets.new_event_program(db, program_id)
 
 
 @web.get("/events/{event_id}")
@@ -2673,6 +2792,11 @@ async def event_marketo(
     notice = check_error = retry_notice = None
     if params.get("saved") == "1":
         notice = "Marketo settings saved."
+    elif params.get("created") == "1" and event.marketo_program_id is not None:
+        notice = (
+            "Event created with its Marketo program. Set the member status and save, then "
+            "run Check."
+        )
     just_checked = params.get("checked") == "1" and marketo_sync.check_current(event)
     failed = params.get("check_failed", "")
     if failed in _CHECK_REFUSALS:

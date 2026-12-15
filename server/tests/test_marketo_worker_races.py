@@ -90,7 +90,7 @@ async def test_a_delete_that_commits_first_leaves_the_checkpoint_nothing_to_bind
     stub.calls.clear()
     await _run(stub)
     assert stub.calls == ["lookup", "upsert_by_email", "set_program_status"]
-    _assert_synced(await _row(second), outcome="updated", membership="already_at_or_past")
+    _assert_synced(await _row(second), outcome="updated", membership="applied")  # its own program
     assert (await _person_of(second)).marketo_lead_id == person.marketo_lead_id
     assert len(stub.people) == 1
 
@@ -121,7 +121,7 @@ async def test_a_checkpoint_that_commits_first_keeps_the_person_for_its_row(
     release.set()
     await asyncio.wait_for(worker, timeout=20)
     await asyncio.wait_for(deleting, timeout=20)
-    _assert_synced(await _row(second), outcome="updated", membership="already_at_or_past")
+    _assert_synced(await _row(second), outcome="updated", membership="applied")  # its own program
     assert (await _row(second)).person_id == person.id
     async with SessionLocal() as db:
         assert await db.get(MarketoPerson, person.id) is not None  # its row still points at it

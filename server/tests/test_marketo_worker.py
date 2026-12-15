@@ -849,7 +849,7 @@ async def test_the_lease_defers_a_second_events_first_write_and_both_end_bound_t
     stub.calls.clear()
     await _run(stub)
     assert stub.calls == ["lookup", "update_by_id", "set_program_status"]
-    _assert_synced(await _row(second), outcome="updated", membership="already_at_or_past")
+    _assert_synced(await _row(second), outcome="updated", membership="applied")  # its own program
     assert (await _row(first)).person_id == (await _row(second)).person_id
     assert await _count(MarketoPerson) == 1 and len(stub.people) == 1
 
@@ -884,7 +884,7 @@ async def test_a_lease_lost_during_a_slow_call_refuses_the_late_checkpoint(stub)
     stub.calls.clear()
     await _run(stub)  # the requeued row re-resolves by lookup and finds the bound person
     assert stub.calls == ["lookup", "update_by_id", "set_program_status"]
-    _assert_synced(await _row(first), outcome="updated", membership="already_at_or_past")
+    _assert_synced(await _row(first), outcome="updated", membership="applied")  # its own program
     assert await _count(MarketoPerson) == 1 and len(stub.people) == 1
 
 
@@ -989,7 +989,7 @@ async def test_a_person_collision_holds_and_use_existing_person_resolves_it(stub
 
     await _run(stub)
     assert stub.calls == ["lookup", "update_by_id", "set_program_status"]
-    _assert_synced(await _row(mover), outcome="updated", membership="already_at_or_past")
+    _assert_synced(await _row(mover), outcome="updated", membership="applied")  # its own program
     assert len(stub.people) == 2  # no person was created
     assert stub.people[left.marketo_lead_id]["email"] == "mover@example.com"  # never touched
 
@@ -1098,11 +1098,13 @@ async def test_a_decline_during_one_partition_stops_the_next_partitions_send(stu
 async def _change_status(stub, lead_id):
     """The lead's event moves to another member status, checked: only the membership is
     stale (a new generation alone is not, when the status sent is still the event's)."""
+    async with SessionLocal() as db:  # one program per event: each event has its own
+        event_id = (await db.get(Lead, lead_id)).event_id
+        program = (await db.get(Event, event_id)).marketo_program_id
     await _sql(
         "UPDATE event SET marketo_config_generation = marketo_config_generation + 1, "
-        "marketo_member_status = 'Attended', marketo_check_digest = :d "
-        "WHERE id = (SELECT event_id FROM lead WHERE id = :id)",
-        id=lead_id, d=marketo_sync.check_digest(stub.fingerprint, PROGRAM, "Attended"),
+        "marketo_member_status = 'Attended', marketo_check_digest = :d WHERE id = :id",
+        id=event_id, d=marketo_sync.check_digest(stub.fingerprint, program, "Attended"),
     )
 
 

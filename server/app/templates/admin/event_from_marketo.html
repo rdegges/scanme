@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}New from Marketo{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/events">Events</a> › New from Marketo</nav>
+<h1>New from Marketo</h1>
+<p class="intro">Choose a Marketo program to create its event. The New event form opens with the program’s name and the program. You enter the dates, then save, then run Check on the event’s Marketo page. One program belongs to one event, so programs that an event already has are not listed.</p>
+{% include "_marketo_simulated.html" %}
+<section class="card" aria-labelledby="programs-title">
+  <h2 id="programs-title" class="card-title">Programs</h2>
+  {% if programs.folders_changed %}<p>The program list was read from other folders than the server’s setting. The next hourly run rebuilds it, then the programs show here.</p>
+  {% elif not programs.cached and programs.running %}<p>A refresh of the program list is under way. Programs show here as the refresh reads them.</p>
+  {% elif not programs.cached %}<p>The program list is empty until its first refresh, every night or from Refresh list on the <a href="/admin/company">Company page</a>.</p>
+  {% else %}
+  <form action="/admin/events/new/marketo" method="get" class="search-form">
+    <div class="field">
+      <label for="q">Find the program</label>
+      <input id="q" name="q" type="search" maxlength="100" autocomplete="off" value="{{ q }}">
+    </div>
+    <button class="secondary" type="submit">Search</button>
+  </form>
+  <p class="field-help">{% if programs.more %}The {{ limit }} newest matches. Search to narrow the list.{% elif programs.programs %}{{ programs.programs|length }} program{{ "s" if programs.programs|length != 1 }}, newest first.{% elif q %}No program without an event matches.{% else %}Every program in the list already has an event.{% endif %} List as of {{ as_of or "—" }}.{% if programs.running %} A refresh is under way, so only the programs that it has read so far show.{% endif %}</p>
+  {% if programs.programs %}
+  <div class="table-scroll">
+  <table class="data-table">
+    <thead><tr><th scope="col">Program</th><th scope="col">Type</th><th scope="col">Channel</th><th scope="col">Actions</th></tr></thead>
+    <tbody>
+    {% for p in programs.programs %}
+    <tr>
+      <td data-label="Program">{{ p.name }}<span class="person-email">{{ p.program_id }}</span></td>
+      <td data-label="Type">{{ p.type }}</td>
+      <td data-label="Channel">{{ p.channel }}</td>
+      <td data-label="Actions" class="row-actions"><a class="secondary small button-link" href="/admin/events/new?program={{ p.program_id }}" aria-label="Create the event for {{ p.name }}">Create event</a></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

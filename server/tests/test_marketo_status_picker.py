@@ -220,12 +220,14 @@ def _live_channel(*statuses) -> dict:
 
 
 async def _live_check(owner, fp, channel_answer, member=STATUS, hot=None):
+    event_id = await _unchecked(owner, fp, member, hot)
+    # One program per event: a test's second event has its own program id.
+    program = (await _get(event_id)).marketo_program_id
     ledger = Ledger()
     ledger.expect(TOKEN, token())
-    ledger.expect(PROGRAM_ROUTE, ok([program_entry(PROGRAM)]), program_id=PROGRAM)
+    ledger.expect(PROGRAM_ROUTE, ok([program_entry(program)]), program_id=program)
     ledger.expect(CHANNEL, channel_answer)
     live, _ = build(ledger)
-    event_id = await _unchecked(owner, fp, member, hot)
     try:
         await _check(live, owner, event_id)
         return None, event_id

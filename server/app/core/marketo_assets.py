@@ -41,7 +41,7 @@ from typing import Literal
 
 from arq import create_pool
 from arq.connections import RedisSettings
-from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy import case, delete, exists, false, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -577,10 +577,21 @@ class Picker:
     channels: list[str]  # every channel in the list, for the filter
     cached: int  # programs in the list at all
     refreshed_at: datetime | None  # when the last complete refresh started
+    folders_changed: bool = False  # the list is for other folders than the setting's
+    running: bool = False  # a refresh has started and not read every page
 
 
 def _like(text: str) -> str:
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _matches(q: str):
+    """A name that contains `q` (any case), or the id `q`."""
+    p = MarketoProgram
+    match = p.name.ilike(_like(q), escape="\\")
+    if q.isascii() and q.isdigit() and int(q) <= _MAX_PROGRAM_ID:
+        match = or_(match, p.program_id == int(q))
+    return match
 
 
 async def picker(
@@ -610,10 +621,7 @@ async def picker(
         p.connection_id == connection_id
     )
     if q:
-        match = p.name.ilike(_like(q), escape="\\")
-        if q.isascii() and q.isdigit() and int(q) <= _MAX_PROGRAM_ID:
-            match = or_(match, p.program_id == int(q))
-        stmt = stmt.where(match)
+        stmt = stmt.where(_matches(q))
     if channel:
         stmt = stmt.where(p.channel == channel)
     rows = (
@@ -635,6 +643,82 @@ async def picker(
         cached=cached,
         refreshed_at=state and state.refreshed_at,
     )
+
+
+# --- New from Marketo (create an event from a program) ------------------------------------- #
+
+
+async def _offered(db: AsyncSession) -> tuple[tuple, MarketoProgramRefresh | None] | None:
+    """What New from Marketo may offer: the conditions on `marketo_program`, and the refresh
+    state; None while the folder setting differs from the list's.
+
+    Only programs a refresh listed, never one that only a Check stored (it can be outside the
+    folders). While a run is under way, or stopped before its end, only the programs it has
+    listed: the older rows can be from other folders, because a run that starts on new folders
+    deletes the old rows only at its end. With no run under way, the last complete run deleted
+    every row it did not list, so every listed row is from the current folders."""
+    fp = connection_fingerprint(settings)
+    connection_id = (
+        await db.execute(select(MarketoConnection.id).where(MarketoConnection.connection_fp == fp))
+    ).scalar_one_or_none()
+    if connection_id is None:
+        return (false(),), None
+    state = await db.get(MarketoProgramRefresh, connection_id)
+    if state is not None and state.folders != _folders_key(settings.marketo_program_folders):
+        return None
+    p = MarketoProgram
+    conditions = (p.connection_id == connection_id, p.listed_at.is_not(None))
+    if state is not None and state.run_started_at is not None:
+        conditions += (p.listed_at >= state.run_started_at,)
+    return conditions, state
+
+
+async def new_event_programs(db: AsyncSession, *, q: str = "") -> Picker | None:
+    """Read-only, for New from Marketo; None with Marketo disabled. The programs it may offer
+    (`_offered`) that no event has, archived events included, matching `q` as the picker does,
+    newest first."""
+    if connection_fingerprint(settings) is None:
+        return None
+    offered = await _offered(db)
+    if offered is None:
+        return Picker([], False, [], 0, None, folders_changed=True)
+    conditions, state = offered
+    p = MarketoProgram
+    stmt = select(p.program_id, p.name, p.type, p.channel).where(
+        *conditions, ~exists().where(Event.marketo_program_id == p.program_id)
+    )
+    if q:
+        stmt = stmt.where(_matches(q))
+    rows = (
+        await db.execute(stmt.order_by(p.program_id.desc()).limit(PICKER_LIMIT + 1))
+    ).all()
+    cached = (await db.execute(select(func.count()).where(*conditions))).scalar_one()
+    return Picker(
+        programs=[PickerProgram(*row, None) for row in rows[:PICKER_LIMIT]],
+        more=len(rows) > PICKER_LIMIT,
+        channels=[],
+        cached=cached,
+        refreshed_at=state and state.refreshed_at,
+        running=state is not None and state.run_started_at is not None,
+    )
+
+
+async def new_event_program(db: AsyncSession, program_id: int) -> PickerProgram | None:
+    """One program New from Marketo may offer, linked or not; None when it may not."""
+    if connection_fingerprint(settings) is None or not 1 <= program_id <= _MAX_PROGRAM_ID:
+        return None
+    offered = await _offered(db)
+    if offered is None:
+        return None
+    p = MarketoProgram
+    row = (
+        await db.execute(
+            select(p.program_id, p.name, p.type, p.channel).where(
+                *offered[0], p.program_id == program_id
+            )
+        )
+    ).first()
+    return None if row is None else PickerProgram(*row, None)
 
 
 # --- the event Marketo page's status lists ------------------------------------------------- #

@@ -728,10 +728,33 @@ class MarketoUnavailable(Exception):
     """Marketo is disabled in this deployment (`MARKETO_PROVIDER=disabled`)."""
 
 
+class ProgramLinked(MarketoSettingsInvalid):
+    """The program belongs to another event (one program, one event): names that event."""
+
+    def __init__(self, program_id: int, event_id: uuid.UUID | None, event_name: str | None):
+        other = f"the event “{event_name}”" if event_name is not None else "another event"
+        super().__init__(
+            f"Program {program_id} is already linked to {other}. One Marketo program belongs "
+            "to one event."
+        )
+        self.program_id, self.event_id, self.event_name = program_id, event_id, event_name
+
+
 _MAX_PROGRAM_ID = 2**31 - 1  # INTEGER
-# pg_advisory_xact_lock(space, program id): two saves that pick one program take turns, so the
-# second sees the first's link. Two-key locks never meet the one-key locks used elsewhere.
-_PROGRAM_LOCK_SPACE = int.from_bytes(b"mkpg", "big")
+# The partial unique index on event.marketo_program_id (migration 0028): every event, archived
+# ones included, whatever the connection.
+PROGRAM_INDEX = "uq_event_marketo_program_id"
+
+
+async def linked_event(
+    db: AsyncSession, program_id: int, *, other_than: uuid.UUID | None = None
+) -> tuple[uuid.UUID, str] | None:
+    """The event that has the program, as (id, name), or None."""
+    query = select(Event.id, Event.name).where(Event.marketo_program_id == program_id)
+    if other_than is not None:
+        query = query.where(Event.id != other_than)
+    row = (await db.execute(query.order_by(Event.created_at).limit(1))).first()
+    return None if row is None else (row.id, row.name)
 
 
 def _clean(
@@ -795,11 +818,13 @@ async def set_marketo_settings(
     clears the stored Check and disables the event, whatever the form asked, because the Check
     proved the old target only. `enabled` can become true only with a stored Check for this
     connection, program, and statuses. A new program id clears what the last Check saw of the
-    old one, and is refused while another event has it. A hot status equal to the member status
-    is refused. Every change bumps `marketo_config_generation` and marks the event's sync rows
-    for the sweep, in the same transaction.
+    old one, and is refused while another event has it: a read names that event, and when two
+    saves race, the unique index refuses the second, which then names the first. A hot status
+    equal to the member status is refused. Every change bumps `marketo_config_generation` and
+    marks the event's sync rows for the sweep, in the same transaction.
 
-    Raises MarketoSettingsInvalid, MarketoCheckRequired, events.EventNotFound / EventChanged."""
+    Raises MarketoSettingsInvalid (ProgramLinked), MarketoCheckRequired,
+    events.EventNotFound / EventChanged."""
     program_id, member_status, hot_status = _clean(program_id, member_status, hot_member_status)
     if enabled and (program_id is None or member_status is None):
         raise MarketoSettingsInvalid("Set the program and the member status first.")
@@ -807,25 +832,10 @@ async def set_marketo_settings(
     changed = []
     if program_id != event.marketo_program_id:
         changed.append("marketo_program_id")
-        linked = None
-        if program_id is not None:
-            await db.execute(
-                text("SELECT pg_advisory_xact_lock(:space, :program)"),
-                {"space": _PROGRAM_LOCK_SPACE, "program": program_id},
-            )
-            linked = (
-                await db.execute(
-                    select(Event.name)
-                    .where(Event.marketo_program_id == program_id, Event.id != event.id)
-                    .order_by(Event.created_at)
-                    .limit(1)
-                )
-            ).scalar()
-        if linked is not None:
-            raise MarketoSettingsInvalid(
-                f"Program {program_id} is already linked to the event “{linked}”. One Marketo "
-                "program belongs to one event."
-            )
+        if program_id is not None and (
+            linked := await linked_event(db, program_id, other_than=event.id)
+        ):
+            raise ProgramLinked(program_id, *linked)
     if member_status != event.marketo_member_status:
         changed.append("marketo_member_status")
     if hot_status != event.marketo_hot_member_status:
@@ -857,16 +867,26 @@ async def set_marketo_settings(
         changed.append("marketo_enabled")
     if not changed:
         return event
-    if retarget:
-        event.marketo_checked_at = event.marketo_check_digest = None
-    if "marketo_program_id" in changed:
-        _set_snapshot(event, None)
-    event.marketo_program_id, event.marketo_member_status = program_id, member_status
-    event.marketo_hot_member_status = hot_status
-    event.marketo_dry_run, event.marketo_enabled = bool(dry_run), bool(enabled)
-    event.marketo_config_generation += 1
-    event_ops.bump(event)
-    await db.flush()
+    try:
+        # A savepoint, so that a refusal by the index leaves the transaction usable to name
+        # the other event; its rollback also expires what was assigned here.
+        async with db.begin_nested():
+            if retarget:
+                event.marketo_checked_at = event.marketo_check_digest = None
+            if "marketo_program_id" in changed:
+                _set_snapshot(event, None)
+            event.marketo_program_id, event.marketo_member_status = program_id, member_status
+            event.marketo_hot_member_status = hot_status
+            event.marketo_dry_run, event.marketo_enabled = bool(dry_run), bool(enabled)
+            event.marketo_config_generation += 1
+            event_ops.bump(event)
+            await db.flush()
+    except IntegrityError as exc:
+        if PROGRAM_INDEX not in str(exc.orig):
+            raise
+        await db.refresh(event)  # as stored: callers still read it after the refusal
+        linked = await linked_event(db, program_id, other_than=event_id)
+        raise ProgramLinked(program_id, *(linked or (None, None))) from None
     await _mark_event(db, event.id)
     await activity.record(
         db,
