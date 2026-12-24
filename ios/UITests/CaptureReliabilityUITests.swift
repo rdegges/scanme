@@ -22,9 +22,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Reliability Show")
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts["Reliability Show"]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent("Reliability Show")
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 
@@ -64,7 +62,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         let done = app.buttons["capture.keyboardDone"]
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         done.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         let draft = XCTAttachment(screenshot: app.screenshot())
         draft.name = "manual-draft-with-labels"
         draft.lifetime = .keepAlways
@@ -167,7 +165,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         XCTAssertTrue(label.waitForExistence(timeout: 5))
         label.tap()
         label.typeOnceFocused("Product interest\n")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         let required = app.switches["fields.required"]
         XCTAssertTrue(required.waitUntil(XCUIElement.hittable, "become hittable", file: #filePath, line: #line))
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
@@ -192,15 +190,15 @@ final class CaptureReliabilityUITests: XCTestCase {
         name.typeOnceFocused("Ada")
         let save = app.buttons["capture.save"]
         XCTAssertFalse(save.isEnabled, "required questions must not disappear offline")
-        app.buttons["capture.keyboardDone"].tap()
+        app.buttons["capture.keyboardDone"].tapWhenHittable()
         let answer = app.textFields["custom.product_interest"]
         var scrolls = 0
         while !answer.isHittable, scrolls < 5 { app.swipeUp(); scrolls += 1 }
         XCTAssertTrue(answer.waitForExistence(timeout: 5))
         answer.tap()
         answer.typeOnceFocused("Platform")
-        app.buttons["capture.keyboardDone"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Done also dismisses event-question keyboards")
+        app.buttons["capture.keyboardDone"].tapWhenHittable()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition), "Done also dismisses event-question keyboards")
         XCTAssertTrue(save.isEnabled)
         save.tap()
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))

@@ -33,7 +33,7 @@ final class StatsHourLabelUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Hours Booth", file: file, line: line)
         app.buttons["createEvent.submit"].tap()
-        app.staticTexts["Hours Booth"].tapWhenHittable()
+        app.openCreatedEvent("Hours Booth")
 
         let stats = app.buttons["event.stats"]
         XCTAssertTrue(stats.waitForExistence(timeout: 5), "Stats action missing.", file: file, line: line)

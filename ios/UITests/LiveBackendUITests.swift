@@ -79,7 +79,7 @@ final class LiveBackendUITests: XCTestCase {
             field.typeOnceFocused(value)
             // With the keyboard up, the next row can be missing from the tree. Hide it first.
             app.buttons["capture.keyboardDone"].tapWhenHittable()
-            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         }
         app.buttons["capture.save"].tap()
         XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5))

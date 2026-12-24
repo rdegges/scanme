@@ -27,9 +27,7 @@ final class EventsAdminUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Admin Show")
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts["Admin Show"]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent("Admin Show")
 
         // Custom fields live on their own screen, reached from the edit sheet.
         let edit = app.buttons["event.edit"]

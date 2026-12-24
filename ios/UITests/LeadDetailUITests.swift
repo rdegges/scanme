@@ -23,9 +23,7 @@ final class LeadDetailUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Card Show")
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts["Card Show"]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent("Card Show")
         let viewLeads = app.buttons["event.viewLeads"]
         XCTAssertTrue(viewLeads.waitForExistence(timeout: 5))
         viewLeads.tap()

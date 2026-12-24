@@ -26,9 +26,7 @@ final class ExportUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts[eventName]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent(eventName)
 
         app.buttons["event.capture"].tapWhenHittable()
         let first = app.textFields["capture.firstName"]

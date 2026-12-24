@@ -41,7 +41,7 @@ final class MidExtractionReviewUITests: XCTestCase {
         let company = app.textFields["lead.company"]
         company.tap()
         company.typeOnceFocused("Northwind")
-        app.buttons["lead.keyboardDone"].tap()
+        app.buttons["lead.keyboardDone"].tapWhenHittable()
         XCTAssertNotEqual(firstName.value as? String, "Ada",
                           "The rep's typing must finish before extraction lands, or this test proves nothing.")
         XCTAssertEqual(app.buttons["lead.close"].label, "Cancel", "A typed field is an unsaved change.")
@@ -73,7 +73,7 @@ final class MidExtractionReviewUITests: XCTestCase {
         let company = app.textFields["lead.company"]
         company.tap()
         company.typeOnceFocused("Northwind")
-        app.buttons["lead.keyboardDone"].tap()
+        app.buttons["lead.keyboardDone"].tapWhenHittable()
         XCTAssertNotEqual(firstName.value as? String, "Ada", "Save must happen before extraction lands.")
         app.buttons["lead.save"].tap()
         XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Save should close the review sheet.")
@@ -105,9 +105,7 @@ final class MidExtractionReviewUITests: XCTestCase {
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
-        eventRow.tapWhenHittable()  // the create sheet may still cover the row on a slow runner
+        app.openCreatedEvent(eventName)
         XCTAssertTrue(app.navigationBars[eventName].waitForExistence(timeout: .screenTransition), "Event detail did not appear.")
 
         app.buttons["event.scan"].tap()

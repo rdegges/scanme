@@ -74,7 +74,7 @@ final class ContactActionsUITests: XCTestCase {
         reveal(phone)
         phone.tap()
         phone.typeOnceFocused("+14155550100")
-        app.buttons["lead.keyboardDone"].tap()
+        app.buttons["lead.keyboardDone"].tapWhenHittable()
         app.buttons["lead.save"].tap()
         XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 5))
         app.staticTexts["Grace Hopper"].tap()
@@ -110,8 +110,7 @@ final class ContactActionsUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Contact Actions QA")
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts["Contact Actions QA"].waitForExistence(timeout: .screenTransition))
-        app.staticTexts["Contact Actions QA"].tapWhenHittable()
+        app.openCreatedEvent("Contact Actions QA")
         let leads = app.buttons["event.viewLeads"]
         XCTAssertTrue(leads.waitForExistence(timeout: 5))
         reveal(leads)

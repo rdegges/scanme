@@ -10,6 +10,13 @@ extension TimeInterval {
     /// usual (snyk-internal/scanme runs 41773314802 and 41782054069), and waits of 5 s on these
     /// steps failed there. A wait for something that should not appear stays short.
     static let screenTransition: TimeInterval = 10
+
+    /// How long to wait for a count, tile, or standing to read its expected value after a pull from
+    /// the fake API. Hosted macos-26 runners ran 1.6 to 1.9 times slower than the shard budget
+    /// (snyk-internal/scanme runs 49636228527, 47655531103, 45360352690, 41925315626 and 49501977900),
+    /// and fixed waits of 5 s on these reads ran out with the label already correct. Waits that assert
+    /// something does not happen, or that a result is prompt, keep their own short windows.
+    static let dataSettled: TimeInterval = 15
 }
 
 extension XCUIElement {
@@ -29,5 +36,17 @@ extension XCUIElement {
         if predicate.evaluate(with: self) { return true }
         let met = XCTNSPredicateExpectation(predicate: predicate, object: self)
         return XCTWaiter().wait(for: [met], timeout: timeout) == .completed
+    }
+}
+
+extension XCUIApplication {
+    /// Opens the event the create-event sheet just made. It waits for the event's name in the list
+    /// and taps it only once it is hittable, so the tap cannot land while the sheet dismissal and
+    /// the list update are still settling and the sheet covers the row.
+    func openCreatedEvent(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
+        let row = staticTexts[name]
+        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition),
+                      "Created event did not appear in the list.", file: file, line: line)
+        row.tapWhenHittable(timeout: .screenTransition, file: file, line: line)
     }
 }

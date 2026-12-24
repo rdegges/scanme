@@ -28,15 +28,14 @@ final class ScreenshotTourUITests: XCTestCase {
         let name = app.textFields["createEvent.name"]
         _ = name.waitForExistence(timeout: 5)
         name.tap(); name.typeOnceFocused("KubeCon 2026")
-        app.buttons["createEvent.keyboardDone"].tap()
+        app.buttons["createEvent.keyboardDone"].tapWhenHittable()
         shot("01b-new-event")
         app.buttons["createEvent.submit"].tap()
-
-        app.staticTexts["KubeCon 2026"].tapWhenHittable()
+        app.openCreatedEvent("KubeCon 2026")
         _ = app.navigationBars["KubeCon 2026"].waitForExistence(timeout: 5)
         shot("02-event-detail")
 
-        app.buttons["event.scan"].tap()
+        app.buttons["event.scan"].tapWhenHittable(timeout: .screenTransition)
         let shutter = app.buttons["capture.shutter"]
         _ = shutter.waitForExistence(timeout: 5)
         wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
@@ -59,20 +58,20 @@ final class ScreenshotTourUITests: XCTestCase {
         XCTAssertEqual(close.label, "Done")
         close.tap()
         XCTAssertTrue(app.buttons["capture.shutter"].waitForExistence(timeout: 5))
-        app.buttons["capture.done"].tap()
+        app.buttons["capture.done"].tapWhenHittable(timeout: .screenTransition)
 
         _ = app.navigationBars["KubeCon 2026"].waitForExistence(timeout: 5)
         shot("05-event-detail-with-leads")
 
-        app.buttons["event.stats"].tap()
+        app.buttons["event.stats"].tapWhenHittable(timeout: .screenTransition)
         _ = app.navigationBars["Stats"].waitForExistence(timeout: 5)
         Thread.sleep(forTimeInterval: 1.5)
         shot("06-stats")
 
         // Leads list.
-        app.navigationBars.buttons.firstMatch.tap()  // back to event detail
+        app.navigationBars.buttons.firstMatch.tapWhenHittable(timeout: .screenTransition)  // back to event detail
         _ = app.navigationBars["KubeCon 2026"].waitForExistence(timeout: 5)
-        app.buttons["event.viewLeads"].tap()
+        app.buttons["event.viewLeads"].tapWhenHittable(timeout: .screenTransition)
         _ = app.navigationBars["Leads"].waitForExistence(timeout: 5)
         shot("07-leads")
 
@@ -87,7 +86,7 @@ final class ScreenshotTourUITests: XCTestCase {
         original.tap()
         XCTAssertTrue(app.buttons["lead.photo.done"].waitForExistence(timeout: 5))
         shot("08b-captured-photo")
-        app.buttons["lead.photo.done"].tap()
+        app.buttons["lead.photo.done"].tapWhenHittable(timeout: .screenTransition)
         app.navigationBars.buttons.firstMatch.tapWhenHittable()
 
         // Back through the event to the events home, where the account menu lives.
@@ -96,7 +95,7 @@ final class ScreenshotTourUITests: XCTestCase {
         let menu = app.buttons["events.accountMenu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         menu.tap()
-        app.buttons["Settings"].tap()
+        app.buttons["Settings"].tapWhenHittable(timeout: .screenTransition)
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         shot("09-settings")
     }

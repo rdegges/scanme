@@ -443,9 +443,7 @@ final class DemoPolishUITests: XCTestCase {
         field.tap()
         field.typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts[name]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition), "New event missing from the list.")
-        row.tapWhenHittable()
+        app.openCreatedEvent(name)
         XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition), "Event screen did not appear.")
     }
 

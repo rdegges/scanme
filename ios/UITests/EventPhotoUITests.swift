@@ -29,8 +29,7 @@ final class EventPhotoUITests: XCTestCase {
         app.textFields["createEvent.name"].tap()
         app.textFields["createEvent.name"].typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: .screenTransition))
-        app.staticTexts[name].tapWhenHittable()
+        app.openCreatedEvent(name)
     }
 
     func testEventOptionalDatesAndMetadataPersistAndClear() {
@@ -45,7 +44,7 @@ final class EventPhotoUITests: XCTestCase {
         reveal(description)
         description.tap()
         description.typeOnceFocused("Meet developers at booth 4.")
-        app.buttons["editEvent.keyboardDone"].tap()
+        app.buttons["editEvent.keyboardDone"].tapWhenHittable()
         let campaign = app.textFields["editEvent.campaignName"]
         reveal(campaign)
         campaign.tap()

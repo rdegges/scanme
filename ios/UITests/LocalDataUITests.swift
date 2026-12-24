@@ -28,9 +28,7 @@ final class LocalDataUITests: XCTestCase {
         field.tap()
         field.typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts[name]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent(name)
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 

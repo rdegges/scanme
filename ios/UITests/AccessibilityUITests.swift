@@ -37,7 +37,7 @@ final class AccessibilityUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
 
         // Event detail.
-        app.staticTexts["A11y Event"].tapWhenHittable()
+        app.openCreatedEvent("A11y Event")
         XCTAssertTrue(app.navigationBars["A11y Event"].waitForExistence(timeout: .screenTransition),
                       "Event detail did not appear.")
         try auditDescriptions()

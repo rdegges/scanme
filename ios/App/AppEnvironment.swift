@@ -142,6 +142,8 @@ final class AppEnvironment {
             // UITEST_ROLE=member exercises the non-admin views (no create/edit, member empty state).
             // UITEST_EXTRACTION=needs_review ends photo extraction in the server's review state.
             // UITEST_EXTRACTION_DELAY=<seconds> keeps photo extraction pending that long after ingest.
+            // UITEST_EXTRACTION_RELEASE_FILE=<path> keeps photo extraction pending until a file
+            // exists at <path>.
             // UITEST_LEADERBOARD_EMPTY=1 serves a leaderboard with no one on any board;
             // UITEST_LEADERBOARD_TIED=1 serves one with two reps tied for first on Best Notes.
             // UITEST_EXTRACTION=non_badge reads every photo as having no contact details;
@@ -150,7 +152,8 @@ final class AppEnvironment {
             // UITEST_LIST_FAILS=<skip>:<fail> fails the lead-list and stats reads after <skip> good
             // ones, <fail> times each, then lets them through (a refresh failure, then recovery).
             // UITEST_ENRICHMENT=written|review runs the server's email lookup on leads without an
-            // email; UITEST_ENRICHMENT_DELAY=<seconds> keeps it running that long.
+            // email; UITEST_ENRICHMENT_DELAY=<seconds> keeps it running that long;
+            // UITEST_ENRICHMENT_RELEASE_FILE=<path> keeps it running until a file exists at <path>.
             let enrichment: FakeAPI.Enrichment = switch uiEnv["UITEST_ENRICHMENT"] {
             case "written": .written
             case "review": .review
@@ -163,6 +166,7 @@ final class AppEnvironment {
                 otherUserOnSignIn: uiEnv["UITEST_OTHER_USER"] == "1",
                 extractionNeedsReview: uiEnv["UITEST_EXTRACTION"] == "needs_review",
                 extractionDelay: .seconds(uiEnv["UITEST_EXTRACTION_DELAY"].flatMap(Double.init) ?? 0),
+                extractionReleasePath: uiEnv["UITEST_EXTRACTION_RELEASE_FILE"],
                 leaderboardEmpty: uiEnv["UITEST_LEADERBOARD_EMPTY"] == "1",
                 leaderboardTied: uiEnv["UITEST_LEADERBOARD_TIED"] == "1",
                 extractionNonBadge: uiEnv["UITEST_EXTRACTION"] == "non_badge",
@@ -170,7 +174,8 @@ final class AppEnvironment {
                 statsMultiDay: uiEnv["UITEST_STATS_MULTIDAY"] == "1",
                 readFaults: Self.readFaults(uiEnv["UITEST_LIST_FAILS"]),
                 enrichment: enrichment,
-                enrichmentDelay: .seconds(uiEnv["UITEST_ENRICHMENT_DELAY"].flatMap(Double.init) ?? 0)
+                enrichmentDelay: .seconds(uiEnv["UITEST_ENRICHMENT_DELAY"].flatMap(Double.init) ?? 0),
+                enrichmentReleasePath: uiEnv["UITEST_ENRICHMENT_RELEASE_FILE"]
             )
             // UITEST_APPEARANCE=dark renders the whole app in dark mode for the screenshot tour.
             forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil

@@ -36,9 +36,7 @@ final class LeadFiltersUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Filter Show")
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts["Filter Show"]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent("Filter Show")
         app.buttons["event.capture"].tapWhenHittable()
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: 8))

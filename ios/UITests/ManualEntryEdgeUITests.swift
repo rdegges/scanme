@@ -26,8 +26,8 @@ final class ManualEntryEdgeUITests: XCTestCase {
         let first = app.textFields["capture.firstName"]
         first.tap()
         first.typeOnceFocused("Grace")
-        app.buttons["capture.keyboardDone"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["capture.keyboardDone"].tapWhenHittable()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         XCTAssertLessThanOrEqual(form.frame.maxY, save.frame.minY + 1, "Form runs under Save: \(form.frame) vs \(save.frame)")
         XCTAssertGreaterThan(form.frame.height, app.frame.height * 0.5, "Without the keyboard the form gets the screen")
 
@@ -82,8 +82,8 @@ final class ManualEntryEdgeUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         first.tap()
         first.typeOnceFocused("Grace")
-        app.buttons["capture.keyboardDone"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["capture.keyboardDone"].tapWhenHittable()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
 
         // Scroll until the question is the lowest visible row: it then sits where the keyboard
         // will rise, the case UIKit does not resolve on its own.
@@ -155,8 +155,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: .screenTransition))
-        app.staticTexts[title].tapWhenHittable()
+        app.openCreatedEvent(title)
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 

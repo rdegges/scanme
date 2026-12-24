@@ -26,9 +26,7 @@ final class SyncStatusUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Retry Show")
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts["Retry Show"]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent("Retry Show")
 
         let capture = app.buttons["event.capture"]
         XCTAssertTrue(capture.waitForExistence(timeout: 5))

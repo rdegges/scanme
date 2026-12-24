@@ -14,9 +14,10 @@ final class EnrichmentUITests: XCTestCase {
         app.launchEnvironment["UITEST_TEAMMATE"] = "present"
     }
 
-    private func launch(enrichment: String, delay: Int) {
+    private func launch(enrichment: String, delay: Int, releaseFile: String? = nil) {
         app.launchEnvironment["UITEST_ENRICHMENT"] = enrichment
         app.launchEnvironment["UITEST_ENRICHMENT_DELAY"] = "\(delay)"
+        if let releaseFile { app.launchEnvironment["UITEST_ENRICHMENT_RELEASE_FILE"] = releaseFile }
         app.launch()
     }
 
@@ -29,9 +30,7 @@ final class EnrichmentUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Lookup Show")
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts["Lookup Show"]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent("Lookup Show")
         let viewLeads = app.buttons["event.viewLeads"]
         XCTAssertTrue(viewLeads.waitForExistence(timeout: 5))
         viewLeads.tap()
@@ -63,7 +62,9 @@ final class EnrichmentUITests: XCTestCase {
     }
 
     func testWrittenEmailAppearsInTheOpenLeadScreen() {
-        launch(enrichment: "written", delay: 12)
+        let releaseFile = NSTemporaryDirectory() + "enrichment-release-\(UUID().uuidString)"
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: releaseFile) }
+        launch(enrichment: "written", delay: 0, releaseFile: releaseFile)
         openGrace()
         let email = app.textFields["lead.email"]
         XCTAssertTrue(email.waitForExistence(timeout: 5))
@@ -71,6 +72,7 @@ final class EnrichmentUITests: XCTestCase {
 
         let title = lookupTitle()
         XCTAssertEqual(title.label, "Looking up a work email", "the lookup shows as running")
+        XCTAssertTrue(FileManager.default.createFile(atPath: releaseFile, contents: Data()), "Could not release the lookup.")
         XCTAssertTrue(waitForLabel(title, "Found by Sumble and Claude, 93 percent confidence", timeout: 40),
                       "the result lands with no refresh; got \(title.label)")
         XCTAssertEqual(app.staticTexts["lead.enrichment.email"].label, "Email grace.hopper@usnavy.example")
@@ -175,7 +177,7 @@ final class EnrichmentLayoutUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Lookup Show")
         app.buttons["createEvent.submit"].tap()
-        app.staticTexts["Lookup Show"].tapWhenHittable()
+        app.openCreatedEvent("Lookup Show")
         let viewLeads = app.buttons["event.viewLeads"]
         for _ in 0..<6 where !viewLeads.isHittable { app.swipeUp() }
         viewLeads.tapWhenHittable()

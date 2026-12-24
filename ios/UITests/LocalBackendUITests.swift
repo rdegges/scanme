@@ -55,7 +55,7 @@ final class LocalBackendUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
         name.typeOnceFocused(title)
-        app.buttons["createEvent.keyboardDone"].tap()
+        app.buttons["createEvent.keyboardDone"].tapWhenHittable()
         app.buttons["createEvent.submit"].tap()
         openEvent(title)
         let events = try JSONSerialization.jsonObject(with: await request("/v1/events")) as? [[String: Any]]

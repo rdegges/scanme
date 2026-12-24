@@ -35,8 +35,7 @@ final class ManualEntryLayoutUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Layout Expo")
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts["Layout Expo"].waitForExistence(timeout: .screenTransition))
-        app.staticTexts["Layout Expo"].tapWhenHittable()
+        app.openCreatedEvent("Layout Expo")
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.capture"].tap()
 

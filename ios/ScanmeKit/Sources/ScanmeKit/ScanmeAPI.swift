@@ -106,6 +106,9 @@ public actor FakeAPI: ScanmeAPI {
     private let extractionNeedsReview: Bool
     /// How long after ingest the simulated extraction lands, so a test can open a lead mid-extraction.
     private let extractionDelay: Duration
+    /// While set, simulated extraction stays pending until a file exists at this path, so a test
+    /// can open a lead mid-extraction and then release the extraction itself.
+    private let extractionReleasePath: String?
     /// The leaderboard has no one on any board, as before an event's first lead.
     private let leaderboardEmpty: Bool
     /// A fourth rep ties Grace on Best Notes, which the server ranks 1, 1, 3, 4.
@@ -138,6 +141,8 @@ public actor FakeAPI: ScanmeAPI {
     public enum Enrichment: Sendable, Equatable { case none, written, review }
     private let enrichment: Enrichment
     private let enrichmentDelay: Duration
+    /// While set, a lookup stays running until a file exists at this path.
+    private let enrichmentReleasePath: String?
     /// When each looked-up lead's result lands; the entry goes once the result is stored.
     private var enrichmentLandsAt: [UUID: ContinuousClock.Instant] = [:]
     private var signedInAsOther = false
@@ -147,10 +152,11 @@ public actor FakeAPI: ScanmeAPI {
         authMethods: Set<String> = ["otp"], teammate: Teammate = .none, role: String = "owner",
         authFault: AuthFault = .none, eventsOffline: Bool = false, ingestFault: IngestFault = .none,
         otherUserOnSignIn: Bool = false, expirePhotoUpload: Bool = false, extractionNeedsReview: Bool = false,
-        extractionDelay: Duration = .zero, leaderboardEmpty: Bool = false, leaderboardTied: Bool = false,
-        extractionNonBadge: Bool = false, dedupByEmail: Bool = false, statsMultiDay: Bool = false,
+        extractionDelay: Duration = .zero, extractionReleasePath: String? = nil,
+        leaderboardEmpty: Bool = false, leaderboardTied: Bool = false, extractionNonBadge: Bool = false, dedupByEmail: Bool = false, statsMultiDay: Bool = false,
         readFaults: ReadFaults? = nil,
-        enrichment: Enrichment = .none, enrichmentDelay: Duration = .zero
+        enrichment: Enrichment = .none, enrichmentDelay: Duration = .zero,
+        enrichmentReleasePath: String? = nil
     ) {
         self.authMethods = authMethods
         self.teammate = teammate
@@ -173,6 +179,7 @@ public actor FakeAPI: ScanmeAPI {
         self.otherUserOnSignIn = otherUserOnSignIn
         self.extractionNeedsReview = extractionNeedsReview
         self.extractionDelay = extractionDelay
+        self.extractionReleasePath = extractionReleasePath
         self.leaderboardEmpty = leaderboardEmpty
         self.leaderboardTied = leaderboardTied
         self.extractionNonBadge = extractionNonBadge
@@ -181,6 +188,7 @@ public actor FakeAPI: ScanmeAPI {
         self.readFaults = readFaults
         self.enrichment = enrichment
         self.enrichmentDelay = enrichmentDelay
+        self.enrichmentReleasePath = enrichmentReleasePath
     }
 
     private var onUnauthorized: (@Sendable (APIError) -> Void)?
@@ -580,6 +588,7 @@ public actor FakeAPI: ScanmeAPI {
     /// lead still has none (a rep's email wins, as on the server); otherwise it is a candidate.
     private func landEnrichment(_ id: UUID) {
         guard let landsAt = enrichmentLandsAt[id], landsAt <= .now, let base = leadsById[id] else { return }
+        if let enrichmentReleasePath, !FileManager.default.fileExists(atPath: enrichmentReleasePath) { return }
         enrichmentLandsAt[id] = nil
         let slug: (String?) -> String = { ($0 ?? "").lowercased().filter { $0.isLetter || $0.isNumber } }
         let candidate = "\(slug(base.firstName)).\(slug(base.lastName))@\(slug(base.company)).example"
@@ -611,7 +620,8 @@ public actor FakeAPI: ScanmeAPI {
     }
 
     private func hasExtracted(_ id: UUID) -> Bool {
-        extractionLandsAt[id].map { $0 <= .now } ?? true
+        if let extractionReleasePath, !FileManager.default.fileExists(atPath: extractionReleasePath) { return false }
+        return extractionLandsAt[id].map { $0 <= .now } ?? true
     }
 
     /// The server's terminal `extraction_state` for a simulated extraction.

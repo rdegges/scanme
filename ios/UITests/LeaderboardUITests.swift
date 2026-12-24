@@ -140,7 +140,7 @@ final class LeaderboardUITests: XCTestCase {
 
     private func expectGone(_ element: XCUIElement, _ message: String) {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
-        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 5), .completed, message)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: .dataSettled), .completed, message)
     }
 
     private func launch(emptyBoard: Bool = false, tiedBoard: Bool = false, largestText: Bool = false,
@@ -167,9 +167,7 @@ final class LeaderboardUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Leaderboard Booth")
         app.buttons["createEvent.submit"].tap()
-        let event = app.staticTexts["Leaderboard Booth"]
-        XCTAssertTrue(event.waitForExistence(timeout: .screenTransition), "New event missing from the list.")
-        event.tapWhenHittable()
+        app.openCreatedEvent("Leaderboard Booth")
         let stats = app.buttons["event.stats"]
         reveal(stats)
         stats.tap()
@@ -186,14 +184,14 @@ final class LeaderboardUITests: XCTestCase {
         let empty = anyElement("leaderboard.empty")
         let shown = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", title, message)
         let match = XCTNSPredicateExpectation(predicate: shown, object: empty)
-        XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: 5), .completed,
+        XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: .dataSettled), .completed,
                        "Expected the empty board message “\(title) \(message)”; got “\(empty.label)”.")
     }
 
     private func expectStanding(_ rank: Int, _ label: String) {
         let standing = anyElement("standing.\(rank)")
         let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: standing)
-        XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: 5), .completed,
+        XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: .dataSettled), .completed,
                        "Expected standing.\(rank) to read “\(label)”; got “\(standing.label)”.")
     }
 
@@ -202,7 +200,7 @@ final class LeaderboardUITests: XCTestCase {
         let query = app.descendants(matching: .any).matching(identifier: "standing.\(rank)")
         let counted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", labels.count),
                                                 object: query)
-        XCTAssertEqual(XCTWaiter().wait(for: [counted], timeout: 5), .completed,
+        XCTAssertEqual(XCTWaiter().wait(for: [counted], timeout: .dataSettled), .completed,
                        "Expected \(labels.count) standing.\(rank) elements; got \(query.count).")
         XCTAssertEqual(Set(query.allElementsBoundByIndex.map(\.label)), labels)
     }

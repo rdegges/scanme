@@ -16,7 +16,8 @@ final class CaptureFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchApp(offline: Bool = false, extraction: String? = nil, extractionDelay: Int? = nil) {
+    private func launchApp(offline: Bool = false, extraction: String? = nil, extractionDelay: Int? = nil,
+                           extractionReleaseFile: String? = nil) {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         if offline {
@@ -27,6 +28,9 @@ final class CaptureFlowUITests: XCTestCase {
         }
         if let extractionDelay {
             app.launchEnvironment["UITEST_EXTRACTION_DELAY"] = String(extractionDelay)
+        }
+        if let extractionReleaseFile {
+            app.launchEnvironment["UITEST_EXTRACTION_RELEASE_FILE"] = extractionReleaseFile
         }
         app.launch()
     }
@@ -62,9 +66,7 @@ final class CaptureFlowUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
 
         // 2. The new event appears in the list; open it.
-        let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear in the list.")
-        eventRow.tapWhenHittable()
+        app.openCreatedEvent(eventName)
         expectScreen(app.navigationBars[eventName], "event detail (after tapping the event row)")
 
         // 3. Open the capture form.
@@ -87,7 +89,7 @@ final class CaptureFlowUITests: XCTestCase {
         let saveBar = app.buttons["capture.save"]
         for (key, value) in [("lastName", "Lovelace"), ("company", "Analytical Engines")] {
             app.buttons["capture.keyboardDone"].tapWhenHittable()
-            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Keyboard did not hide before \(key).")
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition), "Keyboard did not hide before \(key).")
             let field = app.textFields["capture." + key]
             XCTAssertTrue(field.waitForExistence(timeout: 5), "Text field capture.\(key) not found.")
             var scrolls = 0
@@ -106,7 +108,7 @@ final class CaptureFlowUITests: XCTestCase {
 
         // Hide the keyboard before scrolling: a whole-screen swipe can otherwise land on
         // the keyboard instead of the form. Then flag the lead in the follow-up section.
-        app.buttons["capture.keyboardDone"].tap()
+        app.buttons["capture.keyboardDone"].tapWhenHittable()
         let hotToggle = app.buttons["capture.hot"]
         var scrolls = 0
         while !hotToggle.isHittable, scrolls < 8 {
@@ -163,10 +165,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-
-        let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
-        eventRow.tapWhenHittable()
+        app.openCreatedEvent(eventName)
         expectScreen(app.navigationBars[eventName], "event detail")
 
         let scan = app.buttons["event.scan"]
@@ -214,10 +213,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-
-        let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
-        eventRow.tapWhenHittable()
+        app.openCreatedEvent(eventName)
         expectScreen(app.navigationBars[eventName], "event detail")
 
         let scan = app.buttons["event.scan"]
@@ -251,9 +247,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
-        eventRow.tapWhenHittable()
+        app.openCreatedEvent(eventName)
         expectScreen(app.navigationBars[eventName], "event detail")
 
         app.buttons["event.scan"].tap()
@@ -282,7 +276,9 @@ final class CaptureFlowUITests: XCTestCase {
     /// extracted contact must survive on the phone and on the server: Save may write only what the
     /// rep changed, and the open form takes in the extracted values (rdegges/scanme#136).
     func testSavingALeadOpenedMidExtractionKeepsTheExtractedContact() {
-        launchApp(extractionDelay: 8)
+        let releaseFile = NSTemporaryDirectory() + "extraction-release-\(UUID().uuidString)"
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: releaseFile) }
+        launchApp(extractionReleaseFile: releaseFile)
         let eventName = "Mid Extraction"
 
         let createButton = app.buttons["events.empty.create"]
@@ -293,9 +289,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        let eventRow = app.staticTexts[eventName]
-        XCTAssertTrue(eventRow.waitForExistence(timeout: .screenTransition), "Created event did not appear.")
-        eventRow.tapWhenHittable()
+        app.openCreatedEvent(eventName)
         expectScreen(app.navigationBars[eventName], "event detail")
 
         // A required question, so Save needs an answer the rep types in the review sheet.
@@ -309,7 +303,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(label.waitForExistence(timeout: 5), "Custom fields screen did not appear.")
         label.tap()
         label.typeOnceFocused("Product interest\n")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         let required = app.switches["fields.required"]
         XCTAssertTrue(required.waitUntil(XCUIElement.hittable, "become hittable", file: #filePath, line: #line))
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
@@ -335,6 +329,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertNotEqual(firstName.value as? String, "Ada", "The sheet must open before extraction lands.")
 
         // Extraction lands on the record while the sheet is open: the card offers the extracted email.
+        XCTAssertTrue(FileManager.default.createFile(atPath: releaseFile, contents: Data()), "Could not release the extraction.")
         XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: 20),
                       "The extraction should land while the review sheet is open.")
         let filled = expectation(for: NSPredicate(format: "value == 'Ada'"), evaluatedWith: firstName)
@@ -348,7 +343,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(answer.waitForExistence(timeout: 5), "Required question missing in the review sheet.")
         answer.tapWhenHittable()
         answer.typeOnceFocused("Platform")
-        app.buttons["lead.keyboardDone"].tap()
+        app.buttons["lead.keyboardDone"].tapWhenHittable()
         app.buttons["lead.save"].tapWhenHittable()
         XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Save should close the review sheet.")
         app.buttons["capture.done"].tapWhenHittable()
@@ -406,7 +401,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        app.staticTexts[eventName].tapWhenHittable()
+        app.openCreatedEvent(eventName)
         expectScreen(app.navigationBars[eventName], "event detail")
 
         // Scan a badge -> FakeAPI fills the lead's fields (Ada Lovelace / Analytical Engines).
@@ -453,7 +448,7 @@ final class CaptureFlowUITests: XCTestCase {
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        app.staticTexts[eventName].tapWhenHittable()
+        app.openCreatedEvent(eventName)
         expectScreen(app.navigationBars[eventName], "event detail")
 
         let statsLink = app.buttons["event.stats"]
@@ -509,7 +504,7 @@ final class CaptureFlowUITests: XCTestCase {
 
     /// Assert we reached an expected screen, dumping the live hierarchy if we didn't.
     private func expectScreen(_ element: XCUIElement, _ description: String) {
-        if !element.waitForExistence(timeout: 5) {
+        if !element.waitForExistence(timeout: .screenTransition) {
             print("=== UI HIERARCHY (missing: \(description)) ===\n\(app.debugDescription)")
         }
         XCTAssertTrue(element.exists, "Did not reach \(description).")

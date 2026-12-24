@@ -28,9 +28,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts[eventName]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent(eventName)
     }
 
     /// Create an event and open its lead list (the list pulls from the server on appear).
@@ -42,7 +40,7 @@ final class SharedLeadSyncUITests: XCTestCase {
     }
 
     /// Waits until the At a glance "Captured" tile reads `count`.
-    private func waitForCaptured(_ count: Int, timeout: TimeInterval = 5) -> Bool {
+    private func waitForCaptured(_ count: Int, timeout: TimeInterval = .dataSettled) -> Bool {
         let tile = app.descendants(matching: .any).matching(identifier: "event.count").firstMatch
         let reads = NSPredicate(format: "label == %@", "Captured: \(count)")
         let expectation = XCTNSPredicateExpectation(predicate: reads, object: tile)
@@ -50,7 +48,7 @@ final class SharedLeadSyncUITests: XCTestCase {
     }
 
     /// Waits until the At a glance tile with this accessibility label exists ("Hot: 1").
-    private func waitForTile(_ label: String, timeout: TimeInterval = 5) -> Bool {
+    private func waitForTile(_ label: String, timeout: TimeInterval = .dataSettled) -> Bool {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
             .waitForExistence(timeout: timeout)
     }

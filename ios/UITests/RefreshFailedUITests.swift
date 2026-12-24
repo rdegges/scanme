@@ -33,9 +33,7 @@ final class RefreshFailedUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
-        let row = app.staticTexts[eventName]
-        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
-        row.tapWhenHittable()
+        app.openCreatedEvent(eventName)
     }
 
     private func notice(_ id: String) -> XCUIElement {

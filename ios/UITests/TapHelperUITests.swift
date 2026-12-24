@@ -18,7 +18,7 @@ final class TapHelperUITests: XCTestCase {
     func testTapsOnceWhenHittable() {
         openCapture(event: "Tap Expo")
         app.buttons["capture.keyboardDone"].tapWhenHittable()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         let optedIn = app.switches["Attendee opted in"]
         let control = optedIn.switches.firstMatch
         for _ in 0..<8 where !(control.exists && control.isHittable) { app.swipeUp() }
@@ -115,8 +115,7 @@ final class TapHelperUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused("Tap Copy")
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts["Tap Copy"].waitForExistence(timeout: .screenTransition))
-        app.staticTexts["Tap Copy"].tapWhenHittable()
+        app.openCreatedEvent("Tap Copy")
         XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.viewLeads"].tapWhenHittable()
         let grace = app.staticTexts["Grace Hopper"]
@@ -137,8 +136,7 @@ final class TapHelperUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(event)
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts[event].waitForExistence(timeout: .screenTransition))
-        app.staticTexts[event].tapWhenHittable()
+        app.openCreatedEvent(event)
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.capture"].tapWhenHittable()
         XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))

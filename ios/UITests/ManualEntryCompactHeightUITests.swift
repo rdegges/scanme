@@ -95,8 +95,8 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         first.tap()
         first.typeOnceFocused("Ada")
-        app.buttons["capture.keyboardDone"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["capture.keyboardDone"].tapWhenHittable()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
 
         XCTAssertFalse(save.isEnabled, "A missing required answer must block portrait Save")
         XCTAssertEqual(message.count, 1, "Portrait shows the required message once, in the Save bar")
@@ -119,8 +119,8 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
 
         budget.tap()
         budget.typeOnceFocused("50000")
-        app.buttons["capture.keyboardDone"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["capture.keyboardDone"].tapWhenHittable()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         XCTAssertTrue(message.firstMatch.waitForNonExistence(timeout: 5), "The message must go once the question is answered")
         XCTAssertTrue(save.isEnabled, "Answering the question must enable landscape Save")
 
@@ -161,8 +161,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         name.tap()
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
-        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: .screenTransition))
-        app.staticTexts[title].tapWhenHittable()
+        app.openCreatedEvent(title)
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 
@@ -175,7 +174,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeOnceFocused(label + "\n")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         let required = app.switches["fields.required"]
         XCTAssertTrue(required.waitUntil(XCUIElement.hittable, "become hittable", file: #filePath, line: #line))
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
