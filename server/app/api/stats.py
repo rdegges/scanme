@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import export, stats
 from app.core.request_id import get_request_id
-from app.database import get_db
+from app.database import DbSession
 from app.deps import CurrentUser, get_current_user, require_role
 from app.models import Event
 from app.schemas import EventDashboard, EventStats, LeaderboardResponse, PersonalStats
@@ -24,8 +24,8 @@ async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
 @router.get("/{event_id}/stats", response_model=EventStats)
 async def event_stats(
     event_id: uuid.UUID,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     event = await _get_event(db, event_id)
     return await stats.event_stats(db, event, stats.weights_from_settings())
@@ -34,8 +34,8 @@ async def event_stats(
 @router.get("/{event_id}/stats/me", response_model=PersonalStats)
 async def my_stats(
     event_id: uuid.UUID,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     event = await _get_event(db, event_id)
     return await stats.personal_stats(db, event, user.id)
@@ -44,14 +44,14 @@ async def my_stats(
 @router.get("/{event_id}/leaderboard", response_model=LeaderboardResponse)
 async def leaderboard(
     event_id: uuid.UUID,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     event = await _get_event(db, event_id)
     return await stats.leaderboard(db, event, stats.weights_from_settings(), caller_id=user.id)
 
 
-async def _snapshot(db: AsyncSession = Depends(get_db, scope="function")) -> None:
+async def _snapshot(db: DbSession) -> None:
     # A path-operation dependency, so FastAPI runs it before the auth query starts the
     # request transaction; `begin_snapshot` refuses to run any later.
     await stats.begin_snapshot(db)
@@ -62,8 +62,8 @@ async def _snapshot(db: AsyncSession = Depends(get_db, scope="function")) -> Non
 )
 async def event_dashboard(
     event_id: uuid.UUID,
+    db: DbSession,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """The event overview (portal spec DASH-1). Admin/owner only: hot leads carry attendee
     contact details. Members keep `/stats`."""
@@ -74,9 +74,9 @@ async def event_dashboard(
 @router.get("/{event_id}/dashboard/export", dependencies=[Depends(_snapshot)])
 async def export_dashboard(
     event_id: uuid.UUID,
+    db: DbSession,
     fmt: str = Query(default="csv", alias="format"),
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """The dashboard as one flat `section,label,value,detail` CSV. The lead export is

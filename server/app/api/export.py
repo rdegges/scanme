@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import export
 from app.core.request_id import get_request_id
-from app.database import get_db
+from app.database import DbSession
 from app.deps import CurrentUser, require_role
 from app.models import Event
 
@@ -23,9 +23,9 @@ async def _get_event(db: AsyncSession, event_id: uuid.UUID) -> Event:
 @router.get("/{event_id}/export")
 async def export_leads(
     event_id: uuid.UUID,
+    db: DbSession,
     fmt: str = Query(default="csv", alias="format"),
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Export an event's leads (BUILD_PLAN §19/§20). `format=csv` → Marketo-template CSV

@@ -10,11 +10,10 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import users as team
 from app.core.request_id import get_request_id
-from app.database import get_db
+from app.database import DbSession
 from app.deps import CurrentUser, require_role
 from app.models import User
 from app.schemas import UserCreate, UserOut, UserPatch
@@ -30,8 +29,8 @@ def _refused(exc: team.UserError):
 
 @router.get("", response_model=list[UserOut])
 async def list_users(
+    db: DbSession,
     user: CurrentUser = Depends(require_role(*team.ADMINS)),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     rows = (await db.execute(select(User).order_by(User.created_at))).scalars().all()
     return [UserOut.model_validate(u) for u in rows]
@@ -40,8 +39,8 @@ async def list_users(
 @router.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 async def create_user(
     body: UserCreate,
+    db: DbSession,
     actor: CurrentUser = Depends(require_role(*team.ADMINS)),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Pre-create a teammate with a name and role. They still prove identity through the
@@ -65,8 +64,8 @@ async def create_user(
 async def patch_user(
     user_id: uuid.UUID,
     body: UserPatch,
+    db: DbSession,
     actor: CurrentUser = Depends(require_role(*team.ADMINS)),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     data = body.model_dump(exclude_unset=True)

@@ -1,6 +1,8 @@
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Annotated
 
+from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -40,10 +42,11 @@ async def get_db() -> AsyncIterator[AsyncSession]:
     One request = one transaction: committed on success, rolled back on error.
     Handlers never commit/rollback themselves.
 
-    Always depend on it with ``scope="function"`` so the commit runs after the handler returns
-    and BEFORE the response is sent. With FastAPI's default dependency scope the commit would run
-    after the response, and a commit-time failure would answer 200 for a change that was rolled
-    back — a phone would then believe a queued edit had synced.
+    Inject via ``DbSession`` (never raw ``Depends(get_db)``) so ``scope="function"`` runs the
+    commit after the handler returns and BEFORE the response is sent. With FastAPI's default
+    dependency scope the commit would run after the response, and a commit-time failure would
+    answer 200 for a change that was rolled back — a phone would then believe a queued edit
+    had synced.
     """
     async with SessionLocal() as session:
         async with session.begin():
@@ -53,3 +56,6 @@ async def get_db() -> AsyncIterator[AsyncSession]:
                 await hook()
             except Exception:  # noqa: BLE001 — logged; the committed row is the durable record
                 logger.warning("post-commit hook %s failed", getattr(hook, "__name__", hook))
+
+
+DbSession = Annotated[AsyncSession, Depends(get_db, scope="function")]

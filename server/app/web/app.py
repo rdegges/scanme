@@ -47,7 +47,7 @@ from app.core import web_sessions as sessions
 from app.core.marketo import MarketoError
 from app.core.qualifiers import answered
 from app.core.request_id import get_request_id
-from app.database import SessionLocal, get_db
+from app.database import DbSession, SessionLocal
 from app.deps import CurrentUser
 from app.models import Event, EventCustomField, ExtractionJob, Lead, PhotoCleanup, User
 from app.schemas import EmailStartRequest, LeadEnrichmentOut
@@ -199,7 +199,7 @@ def login_page(request: Request, secret: str, *, status_code=200, error=None, no
 
 
 @web.get("/auth/sign-in")
-async def sign_in(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def sign_in(request: Request, db: DbSession):
     # A code this browser already asked for rides along, so "start again" cannot strand it.
     pending = await sessions.take_pending_email(db, transaction_secret(request))
     secret = await sessions.create_transaction(db, pending)
@@ -212,14 +212,14 @@ async def sign_in(request: Request, db: AsyncSession = Depends(get_db, scope="fu
 
 
 @web.get("/")
-async def home(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def home(request: Request, db: DbSession):
     """Events is the default landing page (spec §4); `/admin/` renders it in place so a
     bookmark, an expiry probe, and the sign-in redirect all land on the same page."""
     return await events_page(request, db)
 
 
 @web.post("/auth/email/start")
-async def email_start(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def email_start(request: Request, db: DbSession):
     secret = transaction_secret(request)
     data = await checked_form(request, secret)
     # A double submit, or a repeat request from a browser already on the code step, must not
@@ -281,7 +281,7 @@ async def _resume_pending_code(db: AsyncSession, transaction, email: str) -> boo
 
 
 @web.get("/auth/email/code")
-async def email_code(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def email_code(request: Request, db: DbSession):
     secret = transaction_secret(request)
     await sessions.get_transaction(db, secret, "email")
     if not settings.email_otp_enabled:
@@ -322,7 +322,7 @@ async def complete_sign_in(request: Request, db: AsyncSession, user: User):
 
 
 @web.post("/auth/email/verify")
-async def email_verify(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def email_verify(request: Request, db: DbSession):
     secret = transaction_secret(request)
     data = await checked_form(request, secret)
     transaction = await sessions.get_transaction(db, secret, "email")
@@ -355,7 +355,7 @@ async def email_verify(request: Request, db: AsyncSession = Depends(get_db, scop
 
 
 @web.post("/auth/oidc/start")
-async def oidc_start(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def oidc_start(request: Request, db: DbSession):
     secret = transaction_secret(request)
     await checked_form(request, secret)
     transaction = await sessions.get_transaction(db, secret, "login")
@@ -404,7 +404,7 @@ async def oidc_start(request: Request, db: AsyncSession = Depends(get_db, scope=
 
 
 @web.get("/auth/oidc/callback")
-async def oidc_callback(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def oidc_callback(request: Request, db: DbSession):
     transaction = await sessions.get_transaction(db, transaction_secret(request), "oidc")
     if not settings.web_oidc_enabled:
         raise HTTPException(404)
@@ -550,7 +550,7 @@ def _company_values(current: company.Company) -> dict:
 
 
 @web.get("/company")
-async def company_page(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def company_page(request: Request, db: DbSession):
     if not session_secret(request):  # a bookmarked page after expiry goes to sign-in, like home
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
     _, user = await sessions.current_session(db, session_secret(request))
@@ -573,7 +573,7 @@ async def company_page(request: Request, db: AsyncSession = Depends(get_db, scop
 @web.post("/company")
 async def company_save(
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -826,7 +826,7 @@ def _event_values(event: Event) -> dict:
 
 
 @web.get("/events")
-async def events_page(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def events_page(request: Request, db: DbSession):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
     user = await _manager(request, db)
@@ -853,7 +853,7 @@ async def events_page(request: Request, db: AsyncSession = Depends(get_db, scope
 
 
 @web.get("/events/new")
-async def event_new(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def event_new(request: Request, db: DbSession):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
     user = await _manager(request, db)
@@ -908,7 +908,7 @@ _NOT_LISTED = "That program is not in the Marketo program list. Choose one from 
 
 @web.get("/events/new/marketo")
 async def event_new_from_marketo(
-    request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    request: Request, db: DbSession
 ):
     """New from Marketo: the listed programs no event has yet. Read-only; no Marketo call."""
     if not session_secret(request):
@@ -934,7 +934,7 @@ async def event_new_from_marketo(
 @web.post("/events/new")
 async def event_create(
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -1034,7 +1034,7 @@ async def _shown_program(db: AsyncSession, values: dict):
 
 @web.get("/events/{event_id}")
 async def event_overview(
-    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    event_id: uuid.UUID, request: Request, db: DbSession
 ):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
@@ -1060,7 +1060,7 @@ async def event_overview(
 
 @web.get("/events/{event_id}/settings")
 async def event_settings(
-    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    event_id: uuid.UUID, request: Request, db: DbSession
 ):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
@@ -1081,7 +1081,7 @@ async def event_settings(
 async def event_settings_save(
     event_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -1154,7 +1154,7 @@ async def event_settings_save(
 
 @web.get("/events/{event_id}/duplicate")
 async def event_duplicate_form(
-    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    event_id: uuid.UUID, request: Request, db: DbSession
 ):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
@@ -1185,7 +1185,7 @@ async def event_duplicate_form(
 async def event_duplicate(
     event_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -1336,7 +1336,7 @@ async def _questions_page(
 
 @web.get("/events/{event_id}/questions")
 async def event_questions(
-    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    event_id: uuid.UUID, request: Request, db: DbSession
 ):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
@@ -1369,7 +1369,7 @@ async def event_questions(
 async def event_questions_save(
     event_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -1633,7 +1633,7 @@ def _page_limit(params) -> int:
 
 @web.get("/events/{event_id}/leads")
 async def event_leads(
-    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    event_id: uuid.UUID, request: Request, db: DbSession
 ):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
@@ -1689,7 +1689,7 @@ async def event_leads(
 
 @web.post("/events/{event_id}/leads/search")
 async def event_leads_search(
-    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    event_id: uuid.UUID, request: Request, db: DbSession
 ):
     """The search term is posted, held in the server session, and never placed in a URL or an
     access log (spec §4). The other filters ride along in the redirect."""
@@ -2030,7 +2030,7 @@ async def _lead_page(
 
 @web.get("/leads/{lead_id}")
 async def lead_detail(
-    lead_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    lead_id: uuid.UUID, request: Request, db: DbSession
 ):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
@@ -2049,7 +2049,7 @@ async def lead_detail(
 async def lead_save(
     lead_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -2153,7 +2153,7 @@ async def lead_save(
 async def lead_delete(
     lead_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -2216,7 +2216,7 @@ async def _photo_state(lead: Lead) -> str | None:
 
 @web.get("/leads/{lead_id}/photo")
 async def lead_photo(
-    lead_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    lead_id: uuid.UUID, request: Request, db: DbSession
 ):
     """Download the original photo through the same bounded reader the API uses, or with
     `?inline=1` show it on the lead page. Distinct messages for a missing original, an
@@ -2274,7 +2274,7 @@ async def lead_photo(
 
 @web.get("/events/{event_id}/export")
 async def event_export_page(
-    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    event_id: uuid.UUID, request: Request, db: DbSession
 ):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
@@ -2296,7 +2296,7 @@ async def event_export_page(
 async def event_export(
     event_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     """Generate the whole event's export (never the filtered list) with the fixed contract; the
@@ -2323,7 +2323,7 @@ async def event_export(
 
 
 @web.get("/storage")
-async def storage_page(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def storage_page(request: Request, db: DbSession):
     """Measured photo storage for the company and each event. Read-only: the worker measures;
     this page reports counts, known bytes, what is still unmeasured, and the last failure."""
     if not session_secret(request):
@@ -2404,7 +2404,7 @@ async def _cleanup_page(
 
 @web.get("/events/{event_id}/cleanup")
 async def event_cleanup(
-    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    event_id: uuid.UUID, request: Request, db: DbSession
 ):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
@@ -2417,7 +2417,7 @@ async def event_cleanup(
 async def event_cleanup_preview(
     event_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     """Preview: record the exact eligible set (cutoff, revision, digest) and show it with the
@@ -2444,7 +2444,7 @@ async def event_cleanup_confirm(
     event_id: uuid.UUID,
     op_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     """Confirmation: the typed event name plus the explicit action, rechecked against the
@@ -2779,7 +2779,7 @@ async def _marketo_page(
 
 @web.get("/events/{event_id}/marketo")
 async def event_marketo(
-    event_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    event_id: uuid.UUID, request: Request, db: DbSession
 ):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
@@ -2891,7 +2891,7 @@ def _program_id(raw: str) -> int | str | None:
 async def event_marketo_save(
     event_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -3049,7 +3049,7 @@ async def event_marketo_check(
 async def event_marketo_retry(
     event_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     """Retry one failed lead, or every failed lead of the event when no lead is named."""
@@ -3080,7 +3080,7 @@ async def event_marketo_preview(
     event_id: uuid.UUID,
     lead_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
 ):
     """The payload a push of this lead would send now: rendered live, never stored, and
     never recorded in the activity history (spec MKT-5, §7)."""
@@ -3123,7 +3123,7 @@ async def event_marketo_preview(
 
 
 @web.get("/marketo")
-async def marketo_status(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def marketo_status(request: Request, db: DbSession):
     """Every event's Marketo sync: failed, retrying, paused, held by reason, and the oldest
     unsynced lead's wait, from Postgres. Read-only, and it never registers the connection."""
     if not session_secret(request):
@@ -3165,7 +3165,7 @@ async def marketo_status(request: Request, db: AsyncSession = Depends(get_db, sc
 @web.post("/marketo/retry")
 async def marketo_retry_all(
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     """Retry every failed lead of every event."""
@@ -3243,7 +3243,7 @@ def _activity_href(r, names, fields, event_names, live_leads) -> str | None:
 
 @web.get("/activity")
 async def activity_page(
-    request: Request, db: AsyncSession = Depends(get_db, scope="function")
+    request: Request, db: DbSession
 ):
     """Administration actions, newest first: who did what to which record, which fields
     changed, and counts. Never attendee data (spec AUDIT-1)."""
@@ -3357,7 +3357,7 @@ async def _team_page(
 
 
 @web.get("/team")
-async def team_page(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def team_page(request: Request, db: DbSession):
     if not session_secret(request):
         return RedirectResponse("/admin/auth/sign-in", status_code=303)
     _, user = await sessions.current_session(db, session_secret(request))
@@ -3369,7 +3369,7 @@ async def team_page(request: Request, db: AsyncSession = Depends(get_db, scope="
 @web.post("/team")
 async def team_create(
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -3432,7 +3432,7 @@ _TEAM_SAVED = {
 async def team_action(
     user_id: uuid.UUID,
     request: Request,
-    db: AsyncSession = Depends(get_db, scope="function"),
+    db: DbSession,
     request_id: str = Depends(get_request_id),
 ):
     secret = session_secret(request)
@@ -3490,7 +3490,7 @@ async def team_action(
 
 
 @web.post("/auth/logout")
-async def logout(request: Request, db: AsyncSession = Depends(get_db, scope="function")):
+async def logout(request: Request, db: DbSession):
     secret = session_secret(request)
     await checked_form(request, secret)
     session, _ = await sessions.current_session(db, secret)

@@ -284,7 +284,7 @@ async def test_an_event_patch_takes_the_notice_lock_before_the_event_lock(client
         async def patch(db):
             body = EventPatch(consent_mode="attendee_opt_in", consent_notice_ids=[notice_id],
                               name="Renamed Booth")
-            return await events_api.patch_event(ev, body, owner, db, "t")
+            return await events_api.patch_event(ev, body, user=owner, db=db, request_id="t")
 
         blocked = asyncio.create_task(_in_own_transaction(patch))
         for _ in range(200):

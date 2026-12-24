@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core import auth as identity
 from app.core import company, oidc, security
-from app.database import get_db
+from app.database import DbSession
 from app.deps import ACCOUNT_DISABLED, CurrentUser, get_current_user
 from app.models import RefreshToken, User, WebSession
 from app.schemas import (
@@ -28,7 +28,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @router.get("/config", response_model=AuthConfigResponse)
-async def auth_config(db: AsyncSession = Depends(get_db, scope="function")) -> AuthConfigResponse:
+async def auth_config(db: DbSession) -> AuthConfigResponse:
     """Public: the sign-in methods this deployment offers, so the app renders its sign-in
     screen from server config instead of a baked-in build."""
     oidc_cfg = None
@@ -65,7 +65,7 @@ def require_dev_bypass() -> None:
     dependencies=[Depends(require_dev_bypass)],
     include_in_schema=settings.dev_bypass_enabled,
 )
-async def dev_auth(body: DevAuthRequest, db: AsyncSession = Depends(get_db, scope="function")):
+async def dev_auth(body: DevAuthRequest, db: DbSession):
     """Local development only: sign in as any allowlisted email with no code and no identity
     provider. Exists only when AUTH_DEV_BYPASS is on AND ENVIRONMENT is development or test;
     the production boot check refuses to start with it on."""
@@ -79,7 +79,7 @@ def require_oidc() -> None:
 
 
 @router.post("/oidc", response_model=TokenResponse, dependencies=[Depends(require_oidc)])
-async def oidc_auth(body: OIDCAuthRequest, db: AsyncSession = Depends(get_db, scope="function")):
+async def oidc_auth(body: OIDCAuthRequest, db: DbSession):
     """Finish an OIDC authorization-code + PKCE flow started from /auth/config."""
     try:
         ident = await oidc.sign_in(body.code, body.code_verifier)
@@ -128,7 +128,7 @@ async def issue_tokens(db: AsyncSession, user: User, device_id: str | None) -> T
     "/email/start", response_model=EmailStartResponse, dependencies=[Depends(require_email_otp)]
 )
 async def email_start(
-    body: EmailStartRequest, db: AsyncSession = Depends(get_db, scope="function")
+    body: EmailStartRequest, db: DbSession
 ):
     req = await identity.start_email_code(db, str(body.email))
     return EmailStartResponse(auth_request_id=req.id)
@@ -138,7 +138,7 @@ async def email_start(
     "/email/verify", response_model=TokenResponse, dependencies=[Depends(require_email_otp)]
 )
 async def email_verify(
-    body: EmailVerifyRequest, db: AsyncSession = Depends(get_db, scope="function")
+    body: EmailVerifyRequest, db: DbSession
 ):
     result = await identity.verify_email_code(db, body.auth_request_id, body.code)
     if not isinstance(result, HTTPException):
@@ -150,7 +150,7 @@ async def email_verify(
 
 
 @router.post("/refresh", response_model=TokenResponse)
-async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db, scope="function")):
+async def refresh(body: RefreshRequest, db: DbSession):
     token_hash = security.hash_token(body.refresh_token)
     row = (
         await db.execute(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
@@ -199,8 +199,8 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db, scope
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
     body: LogoutRequest,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     now = security.now()
     if body.all_devices:

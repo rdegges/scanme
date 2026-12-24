@@ -152,7 +152,7 @@ async def test_a_mode_only_patch_racing_the_retirement_of_its_only_notice_never_
 
     async def patch(db):
         return await events_api.patch_event(
-            ev, EventPatch(consent_mode="attendee_opt_in"), owner, db, "t"
+            ev, EventPatch(consent_mode="attendee_opt_in"), user=owner, db=db, request_id="t"
         )
 
     async def retire(db):
@@ -190,7 +190,7 @@ async def test_a_batch_flush_and_a_notice_change_on_its_event_both_complete(clie
     async def admin_change(db):
         if change == "assign":
             return await events_api.patch_event(
-                ev, EventPatch(consent_notice_ids=[notice_id]), owner, db, "t"
+                ev, EventPatch(consent_notice_ids=[notice_id]), user=owner, db=db, request_id="t"
             )
         return await consent.retire_notice(db, actor=owner, request_id="t", notice_id=notice_id)
 

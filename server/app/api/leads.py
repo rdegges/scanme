@@ -17,7 +17,7 @@ from app.core.lead_views import lead_out, lead_outs
 from app.core.qualifiers import missing_required
 from app.core.request_id import get_request_id
 from app.core.security import now
-from app.database import after_commit, get_db
+from app.database import DbSession, after_commit
 from app.deps import CurrentUser, get_current_user
 from app.models import Event, EventCustomField, ExtractionJob, Lead, LeadCustomValue
 from app.schemas import (
@@ -419,9 +419,9 @@ async def ingest(
     event_id: uuid.UUID,
     body: LeadCreate,
     request: Request,
+    db: DbSession,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     if not idempotency_key:
@@ -441,8 +441,8 @@ async def ingest_batch(
     event_id: uuid.UUID,
     items: list[LeadCreate],
     request: Request,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     event = await _get_event(db, event_id)
@@ -460,9 +460,9 @@ async def ingest_batch(
 @router.get("/events/{event_id}/leads", response_model=LeadListResponse)
 async def list_leads(
     event_id: uuid.UUID,
+    db: DbSession,
     needs_review: bool | None = None,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await _get_event(db, event_id)
     # Primary leads only, like stats and export: the phone's list, its totals, and the CSV must
@@ -501,8 +501,8 @@ async def _load_lead_for_delete(db: AsyncSession, lead_id: uuid.UUID, user: Curr
 @router.get("/leads/{lead_id}", response_model=LeadOut)
 async def get_lead(
     lead_id: uuid.UUID,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     return await lead_out(db, await _load_lead(db, lead_id))
 
@@ -510,8 +510,8 @@ async def get_lead(
 @router.get("/leads/{lead_id}/image")
 async def get_lead_image(
     lead_id: uuid.UUID,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """The original, behind the same active-account checks as the shared lead record.
 
@@ -541,8 +541,8 @@ async def get_lead_image(
 @router.get("/leads/{lead_id}/extraction", response_model=ExtractionStatusOut)
 async def get_extraction_status(
     lead_id: uuid.UUID,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Poll the lead's extraction status — the lead's own state/confidence plus the latest
     ExtractionJob's progress (clients poll this after capture until it leaves 'pending')."""
@@ -578,8 +578,8 @@ async def get_extraction_status(
 async def patch_lead(
     lead_id: uuid.UUID,
     body: LeadPatch,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Field-level correction (spec LEAD-1) through the operation the portal shares. An optional
@@ -645,8 +645,8 @@ async def patch_lead(
 @router.delete("/leads/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_lead(
     lead_id: uuid.UUID,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     lead = await _load_lead_for_delete(db, lead_id, user)

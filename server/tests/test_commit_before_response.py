@@ -66,23 +66,106 @@ async def test_a_failed_commit_on_a_lead_edit_is_a_500_and_changes_nothing(quiet
     assert r.status_code == 200 and r.json()["notes"] == "kept"
 
 
+def _walk_routes(routes, prefix: str = ""):
+    from fastapi.routing import APIRoute
+    from starlette.routing import Mount
+
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield prefix + route.path, route
+        elif hasattr(route, "original_router"):
+            yield from _walk_routes(route.original_router.routes, prefix)
+        elif isinstance(route, Mount) and hasattr(route.app, "routes"):
+            yield from _walk_routes(route.app.routes, prefix + route.path)
+
+
+def _walk_dependants(dependant):
+    for dep in dependant.dependencies:
+        yield dep
+        yield from _walk_dependants(dep)
+
+
+def _check_route_db_dependants(routes) -> tuple[int, list[str]]:
+    from app.database import get_db
+
+    checked = 0
+    offenders: list[str] = []
+    for full_path, route in _walk_routes(routes):
+        for dep in _walk_dependants(route.dependant):
+            if dep.call is get_db:
+                checked += 1
+                if dep.scope != "function" or not dep.use_cache:
+                    offenders.append(
+                        f"{full_path} ({route.name}): scope={dep.scope!r}, "
+                        f"use_cache={dep.use_cache!r} — use `db: DbSession` from app.database"
+                    )
+    return checked, offenders
+
+
+def _find_direct_get_db_depends(app_root) -> list[str]:
+    import ast
+
+    offenders: list[str] = []
+    for path in sorted(app_root.rglob("*.py")):
+        rel = path.relative_to(app_root)
+        if rel.as_posix() == "database.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(rel))
+        db_aliases = {"get_db"}
+        module_aliases = {"database"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "app.database":
+                for alias in node.names:
+                    if alias.name == "get_db":
+                        db_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "app":
+                for alias in node.names:
+                    if alias.name == "database":
+                        module_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "app.database":
+                        module_aliases.add(alias.asname or alias.name)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            is_depends = (isinstance(func, ast.Name) and func.id == "Depends") or (
+                isinstance(func, ast.Attribute) and func.attr == "Depends"
+            )
+            if not is_depends:
+                continue
+            target = node.args[0] if node.args else next(
+                (kw.value for kw in node.keywords if kw.arg == "dependency"), None
+            )
+            if target is None:
+                continue
+            refs_get_db = (isinstance(target, ast.Name) and target.id in db_aliases) or (
+                isinstance(target, ast.Attribute)
+                and target.attr == "get_db"
+                and isinstance(target.value, ast.Name)
+                and target.value.id in module_aliases
+            )
+            if refs_get_db:
+                offenders.append(f"{rel}:{node.lineno} — use `db: DbSession` from app.database")
+    return offenders
+
+
 def test_every_native_database_dependency_is_function_scoped():
-    """Guard the convention in every spelling: any `Depends(... get_db ...)` anywhere under
-    app/ must carry scope="function" and must not opt out of the per-request cache (which
-    would open a second session that commits on its own)."""
-    import re
+    """Every live route (native API and mounted portal) and every sub-dependency must obtain its
+    session via `DbSession` (function-scoped, cached per request) rather than calling
+    `Depends(get_db, ...)` directly."""
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1] / "app"
-    offenders = []
-    for path in root.rglob("*.py"):
-        text = path.read_text()
-        for m in re.finditer(r"Depends\(\s*(?:dependency\s*=\s*)?get_db\b([^)]*)\)", text, re.S):
-            args = m.group(1)
-            if 'scope="function"' not in args or "use_cache" in args:
-                line = text.count("\n", 0, m.start()) + 1
-                offenders.append(f"{path.relative_to(root)}:{line}")
-    assert offenders == []
+    from app.main import app
+
+    checked, runtime_offenders = _check_route_db_dependants(app.routes)
+    assert checked > 0, "expected to inspect live get_db dependants on app.main.app"
+    assert runtime_offenders == [], "\n".join(runtime_offenders)
+
+    app_root = Path(__file__).resolve().parents[1] / "app"
+    ast_offenders = _find_direct_get_db_depends(app_root)
+    assert ast_offenders == [], "\n".join(ast_offenders)
 
 
 class _RecordingPool:

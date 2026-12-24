@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import consent, idempotency
 from app.core import events as configuration
 from app.core.request_id import get_request_id
-from app.database import get_db
+from app.database import DbSession
 from app.deps import CurrentUser, get_current_user, require_role
 from app.models import Event, EventCustomField
 from app.schemas import (
@@ -49,9 +49,9 @@ def _configuration_changed(exc: configuration.EventChanged) -> JSONResponse:
 
 @router.get("", response_model=list[EventOut])
 async def list_events(
+    db: DbSession,
     status_filter: Literal["active", "archived"] | None = Query(default=None, alias="status"),
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """All events, newest first. `?status=active` (the booth list) or `?status=archived` (Past)."""
     q = select(Event).order_by(Event.starts_at.desc())
@@ -63,8 +63,8 @@ async def list_events(
 @router.post("", response_model=EventOut, status_code=status.HTTP_201_CREATED)
 async def create_event(
     body: EventCreate,
+    db: DbSession,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     try:
@@ -93,8 +93,8 @@ async def create_event(
 @router.get("/{event_id}", response_model=EventDetail)
 async def get_event(
     event_id: uuid.UUID,
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     event = await _get_event(db, event_id)
     fields = (
@@ -123,8 +123,8 @@ async def get_event(
 async def patch_event(
     event_id: uuid.UUID,
     body: EventPatch,
+    db: DbSession,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     data = body.model_dump(exclude_unset=True)
@@ -170,8 +170,8 @@ async def patch_event(
 async def order_custom_fields(
     event_id: uuid.UUID,
     body: CustomFieldOrder,
+    db: DbSession,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Save the order of every active question at once (spec FORM-1). `field_ids` must list
@@ -208,8 +208,8 @@ async def patch_custom_field(
     event_id: uuid.UUID,
     field_id: uuid.UUID,
     body: CustomFieldPatch,
+    db: DbSession,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Edit a question within the immutable-definition rules (spec FORM-1): label and required
@@ -245,9 +245,9 @@ async def patch_custom_field(
 async def delete_custom_field(
     event_id: uuid.UUID,
     field_id: uuid.UUID,
+    db: DbSession,
     expected_revision: int | None = Query(default=None, ge=1),
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Soft delete: existing lead values keep their history and the export keeps its column;
@@ -271,9 +271,9 @@ async def delete_custom_field(
 @router.get("/{event_id}/custom-fields", response_model=list[CustomFieldOut])
 async def list_custom_fields(
     event_id: uuid.UUID,
+    db: DbSession,
     include_retired: bool = Query(default=False),
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """The capture form's questions. `include_retired=true` (owner/admin only) also returns
     retired definitions with `deleted_at`, for the question editor; the default is unchanged."""
@@ -308,8 +308,8 @@ async def list_custom_fields(
 async def add_custom_field(
     event_id: uuid.UUID,
     body: CustomFieldCreate,
+    db: DbSession,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Add a question, or restore a retired one by the same key (spec FORM-1). Removed fields
@@ -353,9 +353,9 @@ async def add_custom_field(
 async def duplicate_event(
     event_id: uuid.UUID,
     body: EventDuplicate,
+    db: DbSession,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """New event from this one's setup (spec EVT-2): location, description, time zone,

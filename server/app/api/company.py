@@ -2,11 +2,10 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import company
 from app.core.request_id import get_request_id
-from app.database import get_db
+from app.database import DbSession
 from app.deps import CurrentUser, get_current_user, require_role
 from app.schemas import CompanyOut, CompanyPatch
 
@@ -19,8 +18,8 @@ def _out(value: company.Company) -> CompanyOut:
 
 @router.get("", response_model=CompanyOut)
 async def get_company(
+    db: DbSession,
     user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Every teammate may read the effective settings; the app shows them in Settings."""
     return _out(await company.effective(db))
@@ -29,8 +28,8 @@ async def get_company(
 @router.patch("", response_model=CompanyOut)
 async def patch_company(
     body: CompanyPatch,
+    db: DbSession,
     user: CurrentUser = Depends(require_role("admin", "owner")),
-    db: AsyncSession = Depends(get_db, scope="function"),
     request_id: str = Depends(get_request_id),
 ):
     """Only submitted fields change; an explicit null clears an optional field. A stale
