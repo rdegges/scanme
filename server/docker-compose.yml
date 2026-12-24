@@ -33,7 +33,7 @@ services:
   # whose images can no longer be pulled anonymously. The root keys stay minioadmin so they
   # match the S3_* defaults in app/config.py.
   s3:
-    image: rustfs/rustfs:1.0.7
+    image: rustfs/rustfs:1.1.0
     environment:
       RUSTFS_ACCESS_KEY: minioadmin
       RUSTFS_SECRET_KEY: minioadmin
