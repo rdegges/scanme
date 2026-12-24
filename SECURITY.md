@@ -14,7 +14,7 @@ or an event-by-event access-control system.
 Use HTTPS, a private image bucket, a strong JWT secret, and a list of allowed email domains. Use
 company SSO in production when you can. Never expose the local developer sign-in or the console
 email provider to the internet. The API refuses to start with those settings in staging and
-production, and on Render.
+production.
 
 Sign-in uses PKCE for OIDC, short-lived access tokens, and opaque refresh tokens that you can
 revoke. A refresh token has a fixed expiry, and scanme does not rotate it on each use. If you

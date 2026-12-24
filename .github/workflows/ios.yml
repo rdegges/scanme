@@ -47,7 +47,7 @@ jobs:
     # Build with an Xcode 26-capable runner. The app deploys back to iOS 18, but testing an
     # installed iOS 26 simulator does not replace the minimum-version physical-device gate.
     runs-on: macos-26
-    # One runner took 44.4 min for the tests (snyk-internal run 37494812936), and two shards later
+    # One runner took 44.4 min for the tests, and two shards later
     # hit the 45 min timeout (run 37729138908), so the suite is split by test class into four
     # shards. Shards 1 to 3 run only the classes in SHARD1_CLASSES to SHARD3_CLASSES. Shard 4
     # skips exactly those, so it also runs the unit tests and any new or renamed test class. A new
@@ -82,7 +82,7 @@ jobs:
         ManualEntryCompactHeightUITests ManualEntryLayoutUITests MidExtractionReviewUITests
         TapHelperUITests TypingHelperUITests
       # Settings-app-driven UI tests are unreliable on hosted runners:
-      # https://snyksec.atlassian.net/browse/AI-3961. All shards skip these; they must pass in
+      # https://github.com/rdegges/scanme/issues/183. All shards skip these; they must pass in
       # the local full-suite run before a release (docs/testing.md).
       HOSTED_QUARANTINE: >-
         NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast

@@ -1,4 +1,3 @@
-import os
 import re
 from functools import lru_cache
 
@@ -21,7 +20,7 @@ class Settings(BaseSettings):
     # Database / cache
     database_url: str = "postgresql+asyncpg://scanme:scanme@localhost:5432/scanme"
     # Admin/migration role (a superuser locally; the owner role). Falls back to
-    # database_url when unset (e.g. Render, where one role owns + runs the app).
+    # database_url when unset (managed Postgres where one role owns + runs the app).
     admin_database_url: str = ""
     redis_url: str = "redis://localhost:6379/0"
 
@@ -220,7 +219,7 @@ class Settings(BaseSettings):
     @field_validator("marketo_provider")
     @classmethod
     def _known_marketo_provider(cls, v: str) -> str:
-        # Empty is disabled: a blueprint or compose file passes an unset variable through as "".
+        # Empty is disabled: a compose file passes an unset variable through as "".
         v = v.strip().lower() or "disabled"
         if v not in MARKETO_PROVIDERS:
             raise ValueError(
@@ -329,7 +328,7 @@ class Settings(BaseSettings):
     @field_validator("marketo_daily_call_budget", mode="before")
     @classmethod
     def _blank_budget_is_unset(cls, v):
-        # Compose and the blueprint pass an unset variable through as "": no daily budget.
+        # Compose passes an unset variable through as "": no daily budget.
         return None if isinstance(v, str) and not v.strip() else v
 
     @field_validator("marketo_daily_call_budget")
@@ -394,15 +393,12 @@ class Settings(BaseSettings):
 
     @property
     def dev_bypass_enabled(self) -> bool:
-        """On only in development/test, and never on a managed platform: Render sets RENDER=true
-        on every service, so a deploy that forgot ENVIRONMENT still cannot expose the bypass."""
-        if os.environ.get("RENDER"):
-            return False
+        """On only in development/test; the production boot check also refuses it."""
         return self.auth_dev_bypass and self.environment in {"development", "test"}
 
     @staticmethod
     def _to_asyncpg(url: str) -> str:
-        """Render hands out `postgresql://` / `postgres://`; asyncpg needs the +asyncpg driver."""
+        """Managed Postgres hands out `postgresql://` / `postgres://`; asyncpg needs +asyncpg."""
         if url.startswith(("postgresql+asyncpg://", "postgres+asyncpg://")):
             return url.replace("postgres+asyncpg://", "postgresql+asyncpg://", 1)
         if url.startswith("postgresql://"):

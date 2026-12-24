@@ -1,5 +1,5 @@
 """The two arq workers: `WorkerSettings` (extraction, enrichment, storage) and
-`MarketoWorkerSettings` (the Marketo crons and client, its own queue and Render service), and
+`MarketoWorkerSettings` (the Marketo crons and client, its own queue and container), and
 the Marketo worker's wait for the database migrations at startup (BDFL M2).
 """
 
@@ -67,7 +67,6 @@ def fast_poll(monkeypatch):
 
 @pytest.fixture
 def marketo_stub(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
     monkeypatch.setattr(settings, "marketo_provider", "stub")
     monkeypatch.setattr(settings, "marketo_base_url", "https://mkto.example")
 
@@ -132,8 +131,8 @@ async def test_the_marketo_worker_holds_the_client(marketo_stub):
 
 async def test_a_disabled_marketo_worker_starts_idle_without_a_statement(fast_poll):
     """Even with the database behind: a disabled worker does not wait for migrations, reads
-    nothing, and its sync cron is a no-op. It stays up (startup returns), so Render does not
-    restart it in a loop."""
+    nothing, and its sync cron is a no-op. It stays up (startup returns), so its restart policy
+    does not restart it in a loop."""
     assert settings.marketo_provider == "disabled"
     statements: list[str] = []
 
@@ -174,7 +173,7 @@ async def test_the_wait_loops_on_an_ancestor_revision_until_the_migration_lands(
             lines = [r for r in caplog.records if "waiting for migrations" in r.getMessage()]
             assert len(lines) >= 3  # one line per poll
             assert f"database at {ANCESTOR}, code at {HEAD}" in lines[0].getMessage()
-            await _set_revisions(HEAD)  # the API's preDeployCommand finishes
+            await _set_revisions(HEAD)  # the migrations finish
             await asyncio.wait_for(task, timeout=5)
         finally:
             task.cancel()

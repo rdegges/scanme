@@ -19,7 +19,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 # `uv sync` can reach PyPI on networks that MITM outbound HTTPS. Drop PEM-encoded roots
 # into docker/certs/ with a `.crt` extension (update-ca-certificates ignores other
 # extensions). The directory is git-ignored apart from its .gitkeep and empty by default,
-# so this is a no-op for CI, Render, and other contributors. See docs/self-hosting.md
+# so this is a no-op for CI, production builds, and other contributors. See docs/self-hosting.md
 # "Corporate networks".
 COPY docker/certs/ /usr/local/share/ca-certificates/extra/
 RUN update-ca-certificates

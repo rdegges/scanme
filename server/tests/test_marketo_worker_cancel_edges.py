@@ -31,7 +31,6 @@ ANCESTOR = _SCRIPT.get_revision(HEAD).down_revision
 
 @pytest.fixture
 def stub(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
     monkeypatch.setattr(settings, "marketo_provider", "stub")
     monkeypatch.setattr(settings, "marketo_base_url", "https://mkto.example")
     monkeypatch.setattr(settings, "marketo_client_id", "scanme-tests")

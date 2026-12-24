@@ -29,9 +29,9 @@ services:
       timeout: 3s
       retries: 20
 
-  # Local S3 stand-in. Production uses a real bucket (render.yaml). RustFS replaced MinIO,
-  # whose images can no longer be pulled anonymously. The root keys stay minioadmin so they
-  # match the S3_* defaults in app/config.py.
+  # Local S3 stand-in. Production uses deploy/compose.storage.yaml or a real bucket. RustFS
+  # replaced MinIO, whose images can no longer be pulled anonymously. The root keys stay
+  # minioadmin so they match the S3_* defaults in app/config.py.
   s3:
     image: rustfs/rustfs:1.1.0
     environment:
@@ -185,8 +185,8 @@ services:
       api:
         condition: service_healthy
 
-  # The Marketo crons on their own queue (app.worker.MarketoWorkerSettings), like
-  # scanme-marketo-worker on Render. With MARKETO_PROVIDER off it stays up and does nothing.
+  # The Marketo crons on their own queue (app.worker.MarketoWorkerSettings), like the
+  # marketo-worker of deploy/compose.yaml. With MARKETO_PROVIDER off it stays up and does nothing.
   marketo-worker:
     build:
       context: .

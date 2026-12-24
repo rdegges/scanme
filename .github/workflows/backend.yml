@@ -6,14 +6,18 @@ on:
       - "server/**"
       - "README.md"
       - "docs/**"
+      - "deploy/**"
       - ".github/workflows/backend.yml"
+      - ".github/scripts/deploy-smoke.sh"
   push:
     branches: [main]
     paths:
       - "server/**"
       - "README.md"
       - "docs/**"
+      - "deploy/**"
       - ".github/workflows/backend.yml"
+      - ".github/scripts/deploy-smoke.sh"
 
 permissions:
   contents: read
@@ -46,7 +50,7 @@ jobs:
           --health-retries 20
 
     env:
-      # App connects as a least-privilege non-superuser role (mirrors Docker/Render);
+      # App connects as a least-privilege non-superuser role (mirrors Docker and deploy/);
       # migrations + test-DB creation use the superuser via ADMIN_DATABASE_URL.
       DATABASE_URL: postgresql+asyncpg://scanme_app:scanme_app@localhost:5432/scanme
       ADMIN_DATABASE_URL: postgresql+asyncpg://scanme:scanme@localhost:5432/scanme
@@ -117,3 +121,20 @@ jobs:
           path: output/playwright/*.png
           if-no-files-found: error
           retention-days: 7
+
+  deploy-smoke:
+    name: production deploy smoke (deploy/)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the compose files
+        working-directory: server
+        run: make deploy-check
+
+      # Boots compose.yaml + compose.storage.yaml as production with SCANME_DOMAIN=localhost and
+      # generated secrets, checks it through Caddy, dumps the logs on failure, and always runs
+      # `docker compose down -v`.
+      - name: Boot and check the production stack
+        run: .github/scripts/deploy-smoke.sh

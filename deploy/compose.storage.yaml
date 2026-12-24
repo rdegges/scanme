@@ -1,0 +1,78 @@
+# Optional overlay: bundled S3-compatible storage (RustFS), so a self-hoster needs no external
+# bucket. Use it with compose.yaml (the COMPOSE_FILE line in .env.example does that):
+#
+#   docker compose -f compose.yaml -f compose.storage.yaml up -d --build
+#
+# Phones upload badge photos straight to https://STORAGE_DOMAIN through presigned URLs, so
+# STORAGE_DOMAIN needs its own DNS record that points at this VM. Caddy gets its certificate.
+# S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY from .env become the store's root credentials, and
+# the app uses the same pair.
+
+services:
+  s3:
+    # The same RustFS as the local dev stack (server/docker-compose.yml).
+    image: rustfs/rustfs:1.1.0
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in deploy/.env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in deploy/.env}
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes:
+      - s3_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  # One-shot: creates the bucket. head-bucket first, so a later `up` with the bucket already
+  # there still exits 0.
+  s3-init:
+    image: amazon/aws-cli:2.44.6
+    restart: "no"
+    depends_on:
+      s3:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in deploy/.env}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in deploy/.env}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      BUCKET: ${S3_BUCKET:?set S3_BUCKET in deploy/.env}
+    entrypoint: ["/bin/sh", "-c", "aws --endpoint-url http://s3:9000 s3api head-bucket --bucket \"$$BUCKET\" 2>/dev/null || aws --endpoint-url http://s3:9000 s3api create-bucket --bucket \"$$BUCKET\" && echo 'bucket ready'"]
+
+  caddy:
+    environment:
+      STORAGE_DOMAIN: ${STORAGE_DOMAIN:?set STORAGE_DOMAIN in deploy/.env, or leave compose.storage.yaml out of COMPOSE_FILE}
+    volumes:
+      - ./caddy/storage.caddy:/etc/caddy/sites/storage.caddy:ro
+    depends_on:
+      s3:
+        condition: service_healthy
+
+  # The app reads and deletes objects inside the Docker network and signs upload URLs for the
+  # public HTTPS name.
+  api:
+    environment:
+      S3_ENDPOINT_URL: http://s3:9000
+      S3_PUBLIC_ENDPOINT_URL: https://${STORAGE_DOMAIN:?set STORAGE_DOMAIN in deploy/.env}
+    depends_on:
+      # The bucket must exist before the first presigned upload, or it 404s (NoSuchBucket).
+      s3-init:
+        condition: service_completed_successfully
+
+  worker:
+    environment:
+      S3_ENDPOINT_URL: http://s3:9000
+      S3_PUBLIC_ENDPOINT_URL: https://${STORAGE_DOMAIN:?set STORAGE_DOMAIN in deploy/.env}
+    depends_on:
+      s3-init:
+        condition: service_completed_successfully
+
+volumes:
+  s3_data:

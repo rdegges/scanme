@@ -5,8 +5,8 @@ The worker, Alembic env, and seed script import `settings` too; a check that ran
 would crash-loop them for a misconfiguration only the API can act on. Here a failing check
 refuses to start the API, the platform's health check never turns green, and the deploy is
 rolled back before it serves a request. The worker check covers only the integrations both
-processes use (`integration_violations`): Render gives the worker no JWT secret and no sign-in
-settings, so the API's checks would refuse every hosted worker.
+processes use (`integration_violations`): the deployment gives the worker no JWT secret and no
+sign-in settings, so the API's checks would refuse every hosted worker.
 
 What green proves: the values below are set to non-default, non-development values, no
 hosted process runs the Marketo stub or any enrichment provider, a live Marketo client has its
@@ -17,8 +17,6 @@ Sumble, the identity provider, or the alert webhook work.
 """
 
 from __future__ import annotations
-
-import os
 
 import httpx
 
@@ -50,9 +48,8 @@ def production_violations(s: Settings) -> list[str]:
 
 
 def is_hosted(s: Settings) -> bool:
-    """A hosted deployment that forgot ENVIRONMENT must not quietly use local defaults: Render
-    sets RENDER on every service."""
-    return s.is_production or s.environment == "staging" or bool(os.environ.get("RENDER"))
+    """Hosted means ENVIRONMENT is production or staging, and nothing else."""
+    return s.is_production or s.environment == "staging"
 
 
 def live_marketo_problems(s: Settings) -> list[str]:

@@ -1,0 +1,241 @@
+# scanme: production deployment on one Linux VM with Docker (docs/self-hosting.md).
+#
+# Caddy is the only service with published ports. It gets a certificate for SCANME_DOMAIN and
+# proxies to the API. `migrate` runs the database migrations once per `up`, as the owner role;
+# the API and the workers start only after it exits 0 and connect as the least-privilege
+# scanme_app role. Copy .env.example to .env, fill it in, then run `docker compose up -d --build`.
+#
+# compose.storage.yaml adds bundled S3-compatible storage. The COMPOSE_FILE line in .env selects it.
+# Check this file and the overlay without a real .env: `make deploy-check` in server/.
+
+# Not `scanme`: the local dev stack (server/docker-compose.yml) uses that name and its volumes.
+name: scanme-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+# Every app service runs the production image (no dev dependency group) and refuses to start in
+# production with development defaults (app/core/guardrails.py).
+x-server: &server
+  build:
+    context: ../server
+    args:
+      UV_SYNC_GROUPS: --no-dev
+  restart: unless-stopped
+  logging: *logging
+
+x-base-env: &base-env
+  DATABASE_URL: postgresql+asyncpg://scanme_app:${SCANME_APP_DB_PASSWORD:?set SCANME_APP_DB_PASSWORD in deploy/.env}@db:5432/scanme
+  REDIS_URL: redis://redis:6379/0
+  ENVIRONMENT: production
+
+# The bucket that holds badge photos. Leave both endpoints empty for AWS S3; compose.storage.yaml
+# sets them for the bundled store.
+x-s3-env: &s3-env
+  S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+  S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-}
+  S3_REGION: ${S3_REGION:-us-east-1}
+  S3_BUCKET: ${S3_BUCKET:?set S3_BUCKET in deploy/.env}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in deploy/.env}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in deploy/.env}
+
+x-extraction-env: &extraction-env
+  EXTRACTION_PROVIDER: ${EXTRACTION_PROVIDER:-claude}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  EXTRACTION_MODEL_ID: ${EXTRACTION_MODEL_ID:-claude-sonnet-4-6}
+
+# Marketo push (docs/self-hosting.md). The API and the Marketo worker get the same values.
+x-marketo-env: &marketo-env
+  MARKETO_PROVIDER: ${MARKETO_PROVIDER:-disabled}
+  MARKETO_BASE_URL: ${MARKETO_BASE_URL:-}
+  MARKETO_CLIENT_ID: ${MARKETO_CLIENT_ID:-}
+  MARKETO_CLIENT_SECRET: ${MARKETO_CLIENT_SECRET:-}
+  MARKETO_FIELD_CONFERENCE_NOTES: ${MARKETO_FIELD_CONFERENCE_NOTES:-}
+  MARKETO_FIELD_LIST_UPLOAD_OPT_IN: ${MARKETO_FIELD_LIST_UPLOAD_OPT_IN:-}
+  MARKETO_CONFERENCE_NOTES_MAX_BYTES: ${MARKETO_CONFERENCE_NOTES_MAX_BYTES:-30000}
+  MARKETO_MAX_TRIES: ${MARKETO_MAX_TRIES:-5}
+  MARKETO_MAX_BACKOFF_SECONDS: ${MARKETO_MAX_BACKOFF_SECONDS:-3600}
+  MARKETO_LEASE_SECONDS: ${MARKETO_LEASE_SECONDS:-120}
+  MARKETO_CALLS_PER_20S: ${MARKETO_CALLS_PER_20S:-80}
+  MARKETO_DAILY_CALL_BUDGET: ${MARKETO_DAILY_CALL_BUDGET:-}
+  MARKETO_PROGRAM_FOLDER_IDS: ${MARKETO_PROGRAM_FOLDER_IDS:-}
+  MARKETO_SYNC_INTERVAL_SECONDS: ${MARKETO_SYNC_INTERVAL_SECONDS:-10}
+
+x-after-migrate: &after-migrate
+  migrate:
+    condition: service_completed_successfully
+  redis:
+    condition: service_healthy
+
+services:
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    logging: *logging
+    # Keep 80 and 443 in production: the certificate challenge and the phones use them. The
+    # deploy smoke test moves them when the host already uses those ports.
+    ports:
+      - "${SCANME_HTTP_PORT:-80}:80"
+      - "${SCANME_HTTPS_PORT:-443}:443"
+      - "${SCANME_HTTPS_PORT:-443}:443/udp"
+    environment:
+      SCANME_DOMAIN: ${SCANME_DOMAIN:?set SCANME_DOMAIN in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # One-shot: exits after `alembic upgrade head`. It runs as the owner role, because migrations
+  # create the tables (migrations/env.py reads ADMIN_DATABASE_URL).
+  migrate:
+    <<: *server
+    restart: "no"
+    command: alembic upgrade head
+    environment:
+      <<: *base-env
+      ADMIN_DATABASE_URL: postgresql+asyncpg://scanme:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}@db:5432/scanme
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *server
+    command: python -m app.serve
+    environment:
+      <<: [*base-env, *s3-env, *extraction-env, *marketo-env]
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in deploy/.env (openssl rand -hex 32)}
+      ORGANIZATION_NAME: ${ORGANIZATION_NAME:?set ORGANIZATION_NAME in deploy/.env}
+      ALLOWED_EMAIL_DOMAINS: ${ALLOWED_EMAIL_DOMAINS:?set ALLOWED_EMAIL_DOMAINS in deploy/.env}
+      PRIVACY_POLICY_URL: ${PRIVACY_POLICY_URL:-}
+      REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-604800}
+      # Email sign-in codes: smtp, or disabled for SSO only.
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-disabled}
+      EMAIL_FROM: ${EMAIL_FROM:-scanme <no-reply@${SCANME_DOMAIN}>}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      # Single sign-on for the app (native OIDC client).
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-scanme://oidc/callback}
+      # The management portal at /admin and its browser OIDC client (docs/portal-auth.md).
+      ADMIN_PORTAL_ENABLED: ${ADMIN_PORTAL_ENABLED:-true}
+      ADMIN_BASE_URL: https://${SCANME_DOMAIN}
+      WEB_OIDC_CLIENT_ID: ${WEB_OIDC_CLIENT_ID:-}
+      WEB_OIDC_REDIRECT_URI: ${WEB_OIDC_REDIRECT_URI:-}
+      WEB_OIDC_TOKEN_AUTH_METHOD: ${WEB_OIDC_TOKEN_AUTH_METHOD:-none}
+      WEB_OIDC_CLIENT_SECRET: ${WEB_OIDC_CLIENT_SECRET:-}
+      # Read only to say "No alert target is configured" on the portal; the worker posts.
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      # The API only queues lookups, but its boot check refuses a provider without its keys.
+      ENRICHMENT_PROVIDER: ${ENRICHMENT_PROVIDER:-disabled}
+      ENRICHMENT_DAILY_CAP: ${ENRICHMENT_DAILY_CAP:-}
+      SUMBLE_API_KEY: ${SUMBLE_API_KEY:-}
+    # The image has no curl, so probe with the stdlib.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    depends_on: *after-migrate
+
+  # Extraction, the sweeps, and the Marketo health alert. It never mints tokens, so it gets no
+  # JWT secret, and it gets no MARKETO_* settings.
+  worker:
+    <<: *server
+    command: arq app.worker.WorkerSettings
+    environment:
+      <<: [*base-env, *s3-env, *extraction-env]
+      ENRICHMENT_PROVIDER: ${ENRICHMENT_PROVIDER:-disabled}
+      ENRICHMENT_DAILY_CAP: ${ENRICHMENT_DAILY_CAP:-}
+      ENRICHMENT_MODEL_ID: ${ENRICHMENT_MODEL_ID:-claude-opus-5-5}
+      ENRICHMENT_CONFIDENCE_THRESHOLD: ${ENRICHMENT_CONFIDENCE_THRESHOLD:-0.90}
+      ENRICHMENT_MAX_TRIES: ${ENRICHMENT_MAX_TRIES:-3}
+      ENRICHMENT_CONCURRENCY: ${ENRICHMENT_CONCURRENCY:-2}
+      SUMBLE_API_KEY: ${SUMBLE_API_KEY:-}
+      SUMBLE_BASE_URL: ${SUMBLE_BASE_URL:-https://api.sumble.com/v9}
+      # The Marketo health alert runs here, not on the Marketo worker it watches.
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    # arq writes a health key to Redis while the worker runs.
+    healthcheck:
+      test: ["CMD", "arq", "--check", "app.worker.WorkerSettings"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 30s
+    depends_on: *after-migrate
+
+  # The Marketo push. Run exactly one: two would race for the same claims and call budget. With
+  # MARKETO_PROVIDER=disabled it stays up and only purges retired connections.
+  marketo-worker:
+    <<: *server
+    command: arq app.worker.MarketoWorkerSettings
+    deploy:
+      replicas: 1
+    # On SIGTERM the running sync gives its unsent rows back before the process exits.
+    stop_grace_period: 60s
+    environment:
+      <<: [*base-env, *marketo-env]
+    healthcheck:
+      test: ["CMD", "arq", "--check", "app.worker.MarketoWorkerSettings"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 30s
+    depends_on: *after-migrate
+
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: scanme
+      POSTGRES_DB: scanme
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      # Read by initdb/001-app-role.sh on the first start of an empty volume only.
+      SCANME_APP_DB_PASSWORD: ${SCANME_APP_DB_PASSWORD:?set SCANME_APP_DB_PASSWORD in deploy/.env}
+    volumes:
+      # Postgres 18+ images store data in a major-version subdir; mount the parent.
+      - db_data:/var/lib/postgresql
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    # TCP, not the socket: the first-start init server listens on the socket only, so the
+    # check turns green only once the real server accepts the app's connections.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U scanme -d scanme"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    logging: *logging
+    # The queue must not drop jobs under memory pressure, and must survive a restart.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  caddy_data:
+  caddy_config:
+  db_data:
+  redis_data:

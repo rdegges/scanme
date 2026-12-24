@@ -68,12 +68,6 @@ def test_checks_are_skipped_outside_production():
     check_production_runtime(s)  # does not raise
 
 
-def test_render_missing_environment_still_fails_closed(monkeypatch):
-    monkeypatch.setenv("RENDER", "true")
-    with pytest.raises(RuntimeError, match="JWT_SECRET"):
-        check_production_runtime(Settings(_env_file=None, jwt_secret="dev-secret-change-me"))
-
-
 def test_staging_uses_production_guardrails():
     with pytest.raises(RuntimeError, match="JWT_SECRET"):
         check_production_runtime(_prod(environment="staging", jwt_secret="short"))
@@ -91,12 +85,6 @@ def test_bypass_is_off_by_default_without_any_env(monkeypatch):
     monkeypatch.delenv("ENVIRONMENT", raising=False)
     s = Settings(_env_file=None)
     assert s.auth_dev_bypass is False
-    assert s.dev_bypass_enabled is False
-
-
-def test_bypass_never_enabled_on_a_managed_platform(monkeypatch):
-    monkeypatch.setenv("RENDER", "true")
-    s = Settings(_env_file=None, environment="development", auth_dev_bypass=True)
     assert s.dev_bypass_enabled is False
 
 
@@ -194,7 +182,6 @@ def test_the_shipped_env_example_states_the_same_default():
 
 
 def test_a_hosted_deployment_with_an_http_admin_base_url_refuses_to_start(monkeypatch):
-    monkeypatch.setenv("RENDER", "true")
     s = _portal_default(
         monkeypatch,
         environment="production",
@@ -214,7 +201,6 @@ def test_a_hosted_deployment_with_an_http_admin_base_url_refuses_to_start(monkey
 def test_a_hosted_deployment_that_forgot_admin_base_url_refuses_to_start(monkeypatch):
     """The default is localhost. With the portal on by default, forgetting the setting is now
     a boot failure rather than a portal that quotes the wrong origin in every redirect."""
-    monkeypatch.setenv("RENDER", "true")
     s = _portal_default(
         monkeypatch,
         environment="production",
@@ -229,7 +215,6 @@ def test_a_hosted_deployment_that_forgot_admin_base_url_refuses_to_start(monkeyp
 
 def test_a_hosted_https_deployment_with_the_default_on_starts(monkeypatch):
     """The control: without it, a checker that always objected would pass the two cases above."""
-    monkeypatch.setenv("RENDER", "true")
     s = _portal_default(
         monkeypatch,
         environment="production",

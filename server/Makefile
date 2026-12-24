@@ -1,7 +1,7 @@
 # scanme — local dev shortcuts. Run from server/.
 # Quickstart:  make dev   (bring the whole stack up)  ->  make seed  ->  make ios
 .DEFAULT_GOAL := help
-.PHONY: help dev up down reset seed demo-seed demo-teammates otp logs test test-web docs-check audit eval marketo-live marketo-live-probe enrichment-live validate ios ps
+.PHONY: help dev up down reset seed demo-seed demo-teammates otp logs test test-web docs-check audit eval marketo-live marketo-live-probe enrichment-live deploy-check ios ps
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -57,7 +57,7 @@ test-web: ## Run the Playwright browser scenarios in Docker (Chromium image) aga
 	docker compose up -d --wait db
 	docker compose --profile test run --rm --build browser-tests
 
-audit: ## Audit the frozen production dependency graph (no Snyk credentials required)
+audit: ## Audit the frozen production dependency graph (no credentials required)
 	docker compose run --rm --no-deps api sh -c "uv export --frozen --no-hashes --no-emit-project --no-dev -o /tmp/scanme-requirements.txt > /dev/null && uv tool run pip-audit==2.10.1 --disable-pip --no-deps -r /tmp/scanme-requirements.txt"
 
 eval: ## Run the extraction eval against the labeled corpus (uses ANTHROPIC_API_KEY from the stack)
@@ -72,11 +72,12 @@ marketo-live-probe: ## Read-only live probe of Marketo programs, folders, channe
 enrichment-live: ## Live enrichment check on the owner's own badge (exports SUMBLE_API_KEY, ANTHROPIC_API_KEY; paid; never run by CI)
 	docker compose run --rm --no-deps -e SUMBLE_API_KEY -e ANTHROPIC_API_KEY -e SUMBLE_BASE_URL -e ENRICHMENT_MODEL_ID api uv run python eval/enrichment_live.py
 
-validate: ## Check ../render.yaml with the Render CLI (fails closed: needs `render` signed in to a workspace)
-	@command -v render >/dev/null || { echo "!! render CLI not found — https://render.com/docs/cli"; exit 1; }
-	@command -v jq >/dev/null || { echo "!! jq not found"; exit 1; }
-	@out=$$(render blueprints validate ../render.yaml -o json 2>&1) || { echo "$$out"; exit 1; }; \
-	  echo "$$out" | jq -e '.valid == true' >/dev/null && echo "render.yaml is valid" || { echo "$$out"; exit 1; }
+# .env.example leaves the secrets empty, so the check fills them with placeholders here.
+deploy-check: ## Check ../deploy/compose.yaml + compose.storage.yaml (no real deploy/.env needed)
+	JWT_SECRET=deploy-check POSTGRES_PASSWORD=deploy-check SCANME_APP_DB_PASSWORD=deploy-check \
+	  S3_ACCESS_KEY_ID=deploy-check S3_SECRET_ACCESS_KEY=deploy-check \
+	  docker compose --env-file ../deploy/.env.example -f ../deploy/compose.yaml -f ../deploy/compose.storage.yaml config -q
+	@echo "deploy/ compose files are valid"
 
 ios: ## Regenerate the Xcode project and open it (build/run the app in the Simulator from Xcode)
 	cd ../ios && xcodegen generate && open Scanme.xcodeproj

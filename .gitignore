@@ -58,3 +58,7 @@ ios/fastlane/test_output/
 ios/fastlane/screenshots/
 ios/fastlane/build/
 ios/fastlane/README.md
+
+# ---- Self-hosted production deployment ----
+# Real secrets; deploy/.env.example is the committed template.
+deploy/.env

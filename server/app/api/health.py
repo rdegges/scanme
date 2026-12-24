@@ -9,8 +9,8 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health")
 async def health() -> JSONResponse:
-    """Liveness + readiness in one probe. Render's health check and the compose
-    `healthcheck` both gate on this, so a lost database must fail it, not report ok."""
+    """Liveness + readiness in one probe. The compose `healthcheck` of the dev and production
+    stacks gates on this, so a lost database must fail it, not report ok."""
     try:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))

@@ -24,7 +24,7 @@ from app import worker
 from app.config import MARKETO_SYNC_INTERVALS, Settings
 from app.core import marketo_sync
 from app.database import engine
-from tests.test_guardrails_worker import RENDER_MARKETO_WORKER_ENV
+from tests.test_guardrails_worker import DEPLOY_MARKETO_WORKER_ENV
 from tests.test_marketo_sync import _lead, _owner, _row, _state
 from tests.test_marketo_worker import _assert_synced, _due, _Gate, _queued
 
@@ -159,9 +159,9 @@ print(json.dumps({"second": sorted(job.second), "minute": job.minute, "timeout":
 
 
 def _registered_tick(tmp_path, interval: str | None) -> subprocess.CompletedProcess:
-    """The tick's cron as a fresh Marketo worker process registers it under its Render env,
+    """The tick's cron as a fresh Marketo worker process registers it under its deployed env,
     with MARKETO_SYNC_INTERVAL_SECONDS set to `interval`, or unset."""
-    env = dict(RENDER_MARKETO_WORKER_ENV)
+    env = dict(DEPLOY_MARKETO_WORKER_ENV)
     del env["MARKETO_SYNC_INTERVAL_SECONDS"]
     if interval is not None:
         env["MARKETO_SYNC_INTERVAL_SECONDS"] = interval
@@ -183,7 +183,7 @@ def _second_set(result: subprocess.CompletedProcess) -> set[int]:
 
 
 def test_the_shipped_default_ticks_every_ten_seconds(tmp_path):
-    assert RENDER_MARKETO_WORKER_ENV["MARKETO_SYNC_INTERVAL_SECONDS"] == "10"
+    assert DEPLOY_MARKETO_WORKER_ENV["MARKETO_SYNC_INTERVAL_SECONDS"] == "10"
     assert _second_set(_registered_tick(tmp_path, None)) == {0, 10, 20, 30, 40, 50}
     assert _second_set(_registered_tick(tmp_path, "10")) == {0, 10, 20, 30, 40, 50}
 

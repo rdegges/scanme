@@ -1266,7 +1266,6 @@ async def test_startup_registers_the_connection_and_a_disabled_start_writes_noth
 ):
     from app.worker import MarketoWorkerSettings
 
-    monkeypatch.delenv("RENDER", raising=False)
     ctx: dict = {}
     await MarketoWorkerSettings.on_startup(ctx)
     assert ctx["marketo"] is None and await _count_connections() == 0

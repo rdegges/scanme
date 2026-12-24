@@ -71,19 +71,27 @@ def test_the_python_version_satisfies_the_project_floor():
 
 
 @needs_repo
-@pytest.mark.parametrize("workflow", ["backend.yml", "snyk.yml"])
-def test_ci_installs_the_uv_of_the_image(workflow):
-    path = REPO / ".github" / "workflows" / workflow
+def test_ci_installs_the_uv_of_the_image():
+    path = REPO / ".github" / "workflows" / "backend.yml"
     ci = _one(r"^\s+version: \"(\d+\.\d+\.\d+)\"$", path)
-    assert ci == _uv_in(SERVER / "Dockerfile"), workflow
+    assert ci == _uv_in(SERVER / "Dockerfile")
 
 
 @needs_repo
-def test_local_ci_and_render_run_one_postgres_major():
+def test_local_ci_and_deploy_run_one_postgres_major():
+    # A major bump of the deployed Postgres needs a dump and restore of the data volume
+    # (.github/dependabot.yml), so all three move together, by hand.
     compose = _one(r"^\s+image: postgres:(\d+)$", SERVER / "docker-compose.yml")
     ci = _one(r"^\s+image: postgres:(\d+)$", REPO / ".github" / "workflows" / "backend.yml")
-    render = _one(r'^\s+postgresMajorVersion: "(\d+)"', REPO / "render.yaml")
-    assert compose == ci == render
+    deploy = _one(r"^\s+image: postgres:(\d+)$", REPO / "deploy" / "compose.yaml")
+    assert compose == ci == deploy
+
+
+@needs_repo
+def test_the_storage_overlay_runs_the_rustfs_of_local_dev():
+    pattern = r"^\s+image: rustfs/rustfs:(\S+)$"
+    dev = _one(pattern, SERVER / "docker-compose.yml")
+    assert _one(pattern, REPO / "deploy" / "compose.storage.yaml") == dev
 
 
 @needs_repo

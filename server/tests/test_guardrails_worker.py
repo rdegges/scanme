@@ -1,9 +1,9 @@
 """The workers' boot check and the Marketo provider guards (spec MKT-1).
 
-The workers get no JWT secret on Render, so they must not run the API's checks. They run only
-the integration checks, with the same hosted-environment detection. These tests start a fresh
-interpreter with the exact Render environment of each worker: an in-process run would inherit
-the suite's forced test settings and prove nothing about a deploy.
+The workers get no JWT secret in the production deployment, so they must not run the API's
+checks. They run only the integration checks, with the same hosted-environment detection. These
+tests start a fresh interpreter with the exact deployed environment of each worker: an in-process
+run would inherit the suite's forced test settings and prove nothing about a deploy.
 """
 
 import os
@@ -23,25 +23,37 @@ from app.core.guardrails import (
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# render.yaml's scanme-worker and scanme-marketo-worker envVars, key for key (the suite's
-# container mounts only server/, so the blueprint is copied, not read: change both together).
-# Values are placeholders; Render also sets RENDER=true on every service. Absent: JWT_SECRET,
-# EMAIL_PROVIDER, the portal and sign-in settings, and MARKETO_* on scanme-worker.
-RENDER_WORKER_ENV = {
-    "DATABASE_URL": "postgresql://scanme:placeholder@scanme-db:5432/scanme",
-    "REDIS_URL": "redis://scanme-redis:6379",
+# deploy/compose.yaml's worker and marketo-worker environments, key for key (the suite's
+# container mounts only server/, so the compose file is copied, not read: change both together;
+# test_worker_split_deploy.py compares them). Values are placeholders, with hosts that do not
+# resolve here. ENVIRONMENT=production alone makes them hosted. Absent: JWT_SECRET,
+# EMAIL_PROVIDER, the portal and sign-in settings, and MARKETO_* on the worker.
+DEPLOY_WORKER_ENV = {
+    "DATABASE_URL": "postgresql+asyncpg://scanme_app:placeholder@scanme-db:5432/scanme",
+    "REDIS_URL": "redis://scanme-redis:6379/0",
     "ENVIRONMENT": "production",
-    "ANTHROPIC_API_KEY": "",
-    "EXTRACTION_MODEL_ID": "claude-sonnet-4-6",
+    "S3_ENDPOINT_URL": "",
+    "S3_PUBLIC_ENDPOINT_URL": "",
     "S3_REGION": "us-east-1",
     "S3_BUCKET": "scanme-uploads",
     "S3_ACCESS_KEY_ID": "placeholder",
     "S3_SECRET_ACCESS_KEY": "placeholder",
+    "EXTRACTION_PROVIDER": "claude",
+    "ANTHROPIC_API_KEY": "",
+    "EXTRACTION_MODEL_ID": "claude-sonnet-4-6",
+    "ENRICHMENT_PROVIDER": "disabled",
+    "ENRICHMENT_DAILY_CAP": "",
+    "ENRICHMENT_MODEL_ID": "claude-opus-5-5",
+    "ENRICHMENT_CONFIDENCE_THRESHOLD": "0.90",
+    "ENRICHMENT_MAX_TRIES": "3",
+    "ENRICHMENT_CONCURRENCY": "2",
+    "SUMBLE_API_KEY": "",
+    "SUMBLE_BASE_URL": "https://api.sumble.com/v9",
     "ALERT_WEBHOOK_URL": "",
 }
-RENDER_MARKETO_WORKER_ENV = {
-    "DATABASE_URL": "postgresql://scanme:placeholder@scanme-db:5432/scanme",
-    "REDIS_URL": "redis://scanme-redis:6379",
+DEPLOY_MARKETO_WORKER_ENV = {
+    "DATABASE_URL": "postgresql+asyncpg://scanme_app:placeholder@scanme-db:5432/scanme",
+    "REDIS_URL": "redis://scanme-redis:6379/0",
     "ENVIRONMENT": "production",
     "MARKETO_PROVIDER": "disabled",
     "MARKETO_BASE_URL": "",
@@ -71,10 +83,10 @@ if getattr(cls, "on_shutdown", None):
     asyncio.run(cls.on_shutdown(ctx))
 """
 
-# Each worker with its own Render environment.
+# Each worker with its own deployed environment.
 WORKERS = {
-    "WorkerSettings": RENDER_WORKER_ENV,
-    "MarketoWorkerSettings": RENDER_MARKETO_WORKER_ENV,
+    "WorkerSettings": DEPLOY_WORKER_ENV,
+    "MarketoWorkerSettings": DEPLOY_MARKETO_WORKER_ENV,
 }
 
 LIVE_CREDENTIALS = {
@@ -98,12 +110,11 @@ print("api check passed")
 def _run(
     script: str, tmp_path: Path, worker: str = "WorkerSettings", **extra: str
 ) -> subprocess.CompletedProcess:
-    # Only the Render env reaches the child: no suite settings, and a working directory with
+    # Only the deployed env reaches the child: no suite settings, and a working directory with
     # no .env file for pydantic-settings to read.
     env = {
         "PATH": os.environ.get("PATH", ""),
         "PYTHONPATH": str(ROOT),
-        "RENDER": "true",
         **WORKERS[worker],
         **extra,
     }
@@ -118,7 +129,7 @@ def _run(
 
 
 @pytest.mark.parametrize("worker", WORKERS)
-def test_the_worker_starts_under_the_render_worker_env(tmp_path, worker):
+def test_the_worker_starts_under_the_deployed_worker_env(tmp_path, worker):
     """The database in this env is unreachable, so the start also proves that neither worker
     touches it with Marketo disabled: no migration wait, no connection registry write."""
     result = _run(_START_WORKER, tmp_path, worker)
@@ -136,7 +147,7 @@ def test_the_worker_starts_with_an_empty_marketo_provider(tmp_path, worker):
 
 def test_the_api_check_would_refuse_the_same_env(tmp_path):
     """The control for the test above: the env really lacks what the API needs, so a worker
-    that ran the API's checks would crash-loop on Render."""
+    that ran the API's checks would crash-loop in the deployment."""
     result = _run(_START_API_CHECK, tmp_path)
     assert result.returncode != 0
     assert "JWT_SECRET" in result.stderr
@@ -147,7 +158,7 @@ def test_the_api_check_would_refuse_the_same_env(tmp_path):
     ("provider", "needle"),
     [("stub", "MARKETO_PROVIDER=stub"), ("live", NEEDS_CREDENTIALS)],
 )
-def test_the_worker_refuses_marketo_stub_and_live_without_credentials_on_render(
+def test_the_worker_refuses_marketo_stub_and_live_without_credentials_when_deployed(
     tmp_path, worker, provider, needle
 ):
     result = _run(_START_WORKER, tmp_path, worker, MARKETO_PROVIDER=provider)
@@ -156,7 +167,7 @@ def test_the_worker_refuses_marketo_stub_and_live_without_credentials_on_render(
     assert "worker started" not in result.stdout
 
 
-def test_the_marketo_worker_starts_live_with_credentials_on_render(tmp_path):
+def test_the_marketo_worker_starts_live_with_credentials_when_deployed(tmp_path):
     """Startup waits for the migrations (the suite's database is at head), builds the live
     client and sends nothing: the token is fetched on first use. It records the connection
     (spec MKT-3), so this start gets the suite's database."""
@@ -191,7 +202,7 @@ asyncio.run(main())
 
 
 def test_the_extraction_worker_starts_live_with_credentials_and_holds_no_client(tmp_path):
-    """scanme-worker no longer pushes to Marketo: it neither builds a client nor reads the
+    """The extraction worker no longer pushes to Marketo: it neither builds a client nor reads the
     database at startup, whatever the Marketo settings."""
     result = _run(_START_WORKER, tmp_path, MARKETO_PROVIDER="live", **LIVE_CREDENTIALS)
     assert result.returncode == 0, result.stderr
@@ -214,16 +225,12 @@ def test_arq_is_given_the_startup_and_shutdown_hooks(name):
 # --- the provider matrix, in process --------------------------------------------------------- #
 
 
-def _settings(monkeypatch, environment: str, provider: str, render: bool = False) -> Settings:
-    if render:
-        monkeypatch.setenv("RENDER", "true")
-    else:
-        monkeypatch.delenv("RENDER", raising=False)
+def _settings(environment: str, provider: str) -> Settings:
     return Settings(_env_file=None, environment=environment, marketo_provider=provider)
 
 
-HOSTED = [("production", False), ("staging", False), ("development", True), ("test", True)]
-LOCAL = [("development", False), ("test", False)]
+HOSTED = ["production", "staging"]
+LOCAL = ["development", "test"]
 
 
 def test_disabled_is_the_default(monkeypatch):
@@ -243,25 +250,25 @@ def test_an_unknown_provider_is_rejected():
         Settings(_env_file=None, marketo_provider="sandbox")
 
 
-@pytest.mark.parametrize(("environment", "render"), HOSTED + LOCAL)
-def test_disabled_passes_everywhere(monkeypatch, environment, render):
-    s = _settings(monkeypatch, environment, "disabled", render)
+@pytest.mark.parametrize("environment", HOSTED + LOCAL)
+def test_disabled_passes_everywhere(environment):
+    s = _settings(environment, "disabled")
     assert integration_violations(s) == []
     check_worker_runtime(s)  # does not raise
 
 
-@pytest.mark.parametrize(("environment", "render"), HOSTED)
-def test_stub_is_refused_in_every_hosted_environment(monkeypatch, environment, render):
-    s = _settings(monkeypatch, environment, "stub", render)
+@pytest.mark.parametrize("environment", HOSTED)
+def test_stub_is_refused_in_every_hosted_environment(environment):
+    s = _settings(environment, "stub")
     assert is_hosted(s)
     assert any("MARKETO_PROVIDER=stub" in p for p in integration_violations(s))
     with pytest.raises(RuntimeError, match="MARKETO_PROVIDER=stub"):
         check_worker_runtime(s)
 
 
-@pytest.mark.parametrize(("environment", "render"), LOCAL)
-def test_stub_is_allowed_locally(monkeypatch, environment, render):
-    s = _settings(monkeypatch, environment, "stub", render)
+@pytest.mark.parametrize("environment", LOCAL)
+def test_stub_is_allowed_locally(environment):
+    s = _settings(environment, "stub")
     assert not is_hosted(s)
     assert integration_violations(s) == []
     check_worker_runtime(s)
@@ -272,21 +279,19 @@ def _live(s: Settings, **over: str) -> Settings:
     return s.model_copy(update={**values, **over})
 
 
-@pytest.mark.parametrize(("environment", "render"), HOSTED + LOCAL)
-def test_live_with_credentials_passes_everywhere(monkeypatch, environment, render):
-    s = _live(_settings(monkeypatch, environment, "live", render))
+@pytest.mark.parametrize("environment", HOSTED + LOCAL)
+def test_live_with_credentials_passes_everywhere(environment):
+    s = _live(_settings(environment, "live"))
     assert integration_violations(s) == []
     check_worker_runtime(s)
 
 
-@pytest.mark.parametrize(("environment", "render"), HOSTED + LOCAL)
+@pytest.mark.parametrize("environment", HOSTED + LOCAL)
 @pytest.mark.parametrize(
     "missing", ["marketo_base_url", "marketo_client_id", "marketo_client_secret"]
 )
-def test_live_without_each_credential_is_refused_everywhere(
-    monkeypatch, environment, render, missing
-):
-    s = _live(_settings(monkeypatch, environment, "live", render), **{missing: "  "})
+def test_live_without_each_credential_is_refused_everywhere(environment, missing):
+    s = _live(_settings(environment, "live"), **{missing: "  "})
     (problem,) = integration_violations(s)
     assert problem == f"MARKETO_PROVIDER=live needs {missing.upper()}"
     with pytest.raises(RuntimeError, match=missing.upper()):
@@ -295,8 +300,8 @@ def test_live_without_each_credential_is_refused_everywhere(
         check_production_runtime(s)
 
 
-def test_live_needs_an_https_base_url(monkeypatch):
-    s = _live(_settings(monkeypatch, "development", "live"), marketo_base_url="http://x.example")
+def test_live_needs_an_https_base_url():
+    s = _live(_settings("development", "live"), marketo_base_url="http://x.example")
     assert integration_violations(s) == [
         "MARKETO_BASE_URL must be an https:// URL with a host and no credentials, query or "
         "fragment"
@@ -331,10 +336,9 @@ def test_the_api_refuses_live_without_credentials_in_development_too():
         check_production_runtime(s)
 
 
-def test_the_worker_check_skips_the_api_only_checks(monkeypatch):
+def test_the_worker_check_skips_the_api_only_checks():
     """No JWT secret, a console email provider, and a localhost portal URL are API problems; the
     worker check must not see them."""
-    monkeypatch.setenv("RENDER", "true")
     s = Settings(
         _env_file=None,
         environment="production",

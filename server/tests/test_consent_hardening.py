@@ -93,7 +93,7 @@ async def _csv_opt_ins(client, tok, ev) -> dict[str, str]:
 
 # ASCII is the control: Python and Postgres agree, so this case proves the setup is right.
 # The others are real addresses an internationalized EmailStr accepts, where Python's
-# str.lower() and Postgres lower() (libc, en_US.UTF-8 here and on Render) disagree:
+# str.lower() and Postgres lower() (libc, en_US.UTF-8 here and in the postgres image) disagree:
 # - final sigma: Python lowers a word-final 'Σ' to 'ς', Postgres to 'σ'.
 # - dotted capital I: Python lowers 'İ' to 'i' + U+0307 (two code points), Postgres to 'i'.
 GROUP_EMAILS = {

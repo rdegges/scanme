@@ -1,0 +1,6 @@
+# The bundled object store (compose.storage.yaml). Phones PUT badge photos straight to presigned
+# URLs signed for this host. reverse_proxy passes the original Host header through unchanged,
+# so the signature still matches when the store checks it.
+{$STORAGE_DOMAIN} {
+	reverse_proxy s3:9000
+}

@@ -63,25 +63,17 @@ def test_live_without_credentials_refuses(monkeypatch):
         get_marketo_client()
 
 
-@pytest.mark.parametrize(
-    ("environment", "render"),
-    [("production", False), ("staging", False), ("development", True), ("test", True)],
-)
-def test_the_stub_itself_refuses_a_hosted_environment(monkeypatch, environment, render):
+@pytest.mark.parametrize("environment", ["production", "staging"])
+def test_the_stub_itself_refuses_a_hosted_environment(monkeypatch, environment):
     """The boot checks refuse MARKETO_PROVIDER=stub; this is the backstop for any code path that
     builds the stub directly."""
     monkeypatch.setattr(settings, "environment", environment)
-    if render:
-        monkeypatch.setenv("RENDER", "true")
-    else:
-        monkeypatch.delenv("RENDER", raising=False)
     with pytest.raises(RuntimeError, match="tests and local development"):
         StubMarketoClient()
 
 
 def test_the_stub_builds_in_development(monkeypatch):
     monkeypatch.setattr(settings, "environment", "development")
-    monkeypatch.delenv("RENDER", raising=False)
     assert StubMarketoClient().name == "stub"
 
 
@@ -220,8 +212,7 @@ def test_chunking_edges():
 
 
 @pytest.fixture
-def stub(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
+def stub():
     return StubMarketoClient()
 
 

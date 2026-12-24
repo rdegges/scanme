@@ -561,21 +561,16 @@ def test_shipped_default_is_disabled():
 
 
 @pytest.mark.parametrize("provider", ["stub", "waterfall", "sumble"])
-def test_hosted_refuses_every_enrichment_provider(provider, monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
+def test_hosted_refuses_every_enrichment_provider(provider):
     for env in ("production", "staging"):
         s = Settings(environment=env, enrichment_provider=provider, _env_file=None)
         assert any("ENRICHMENT_PROVIDER" in p for p in integration_violations(s))
         with pytest.raises(RuntimeError, match="ENRICHMENT_PROVIDER"):
             check_worker_runtime(s)
-    monkeypatch.setenv("RENDER", "true")
-    s = Settings(environment="development", enrichment_provider=provider, _env_file=None)
-    assert any("ENRICHMENT_PROVIDER" in p for p in integration_violations(s))
 
 
 @pytest.mark.parametrize("provider", ["disabled", "stub", "waterfall", "sumble"])
-def test_local_allows_every_enrichment_provider(provider, monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
+def test_local_allows_every_enrichment_provider(provider):
     # A set provider also needs a daily cap (spec ENR-2); that check is not this one.
     s = Settings(
         environment="development", enrichment_provider=provider, sumble_api_key="k",
@@ -597,11 +592,9 @@ def test_local_allows_every_enrichment_provider(provider, monkeypatch):
     ],
 )  # fmt: skip
 @pytest.mark.parametrize("environment", ["development", "test", "production"])
-def test_real_provider_without_its_keys_refuses_boot(provider, keys, message, environment,
-                                                     monkeypatch):  # fmt: skip
+def test_real_provider_without_its_keys_refuses_boot(provider, keys, message, environment):
     from app.core.guardrails import check_production_runtime
 
-    monkeypatch.delenv("RENDER", raising=False)
     s = Settings(environment=environment, enrichment_provider=provider, **keys, _env_file=None)
     assert message in integration_violations(s)
     with pytest.raises(RuntimeError, match=re.escape(message)):
@@ -615,8 +608,7 @@ def test_real_provider_without_its_keys_refuses_boot(provider, keys, message, en
     [("waterfall", {"sumble_api_key": "k", "anthropic_api_key": "a"}),
      ("sumble", {"sumble_api_key": "k"}), ("stub", {}), ("disabled", {})],
 )  # fmt: skip
-def test_provider_with_its_keys_passes_the_key_check(provider, keys, monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
+def test_provider_with_its_keys_passes_the_key_check(provider, keys):
     # A set provider also needs a daily cap (spec ENR-2); that check is not this one.
     s = Settings(
         environment="development",
@@ -629,8 +621,7 @@ def test_provider_with_its_keys_passes_the_key_check(provider, keys, monkeypatch
     check_worker_runtime(s)
 
 
-def test_hosted_allows_disabled(monkeypatch):
-    monkeypatch.setenv("RENDER", "true")
+def test_hosted_allows_disabled():
     s = Settings(environment="production", enrichment_provider="disabled", _env_file=None)
     assert not [p for p in integration_violations(s) if "ENRICHMENT" in p]
 
@@ -711,10 +702,9 @@ def test_waterfall_provider_is_reusable_and_deterministic():
 
 
 @pytest.mark.parametrize("provider", ["stub", "waterfall", "sumble"])
-def test_hosted_api_boot_refuses_every_enrichment_provider(provider, monkeypatch):
+def test_hosted_api_boot_refuses_every_enrichment_provider(provider):
     from app.core.guardrails import check_production_runtime
 
-    monkeypatch.delenv("RENDER", raising=False)
     with pytest.raises(RuntimeError, match=f"ENRICHMENT_PROVIDER={provider}"):
         check_production_runtime(
             Settings(environment="production", enrichment_provider=provider, _env_file=None)

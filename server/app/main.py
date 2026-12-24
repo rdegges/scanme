@@ -29,7 +29,7 @@ from app.web.app import web
 from app.web.security import ApiOnlyCORS, browser_boundary
 
 # INFO everywhere: locally that includes the console-email OTP; in production the console
-# provider is refused at boot, so no code is ever logged there. Render captures stdout.
+# provider is refused at boot, so no code is ever logged there. Docker captures stdout.
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
 )

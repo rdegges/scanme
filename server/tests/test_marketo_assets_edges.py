@@ -281,8 +281,7 @@ async def test_a_channel_name_reaches_marketo_as_exactly_one_name_param(client, 
 
 
 @pytest.fixture
-def stub(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
+def stub():
     return StubMarketoClient()
 
 

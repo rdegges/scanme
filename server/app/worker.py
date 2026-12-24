@@ -725,7 +725,7 @@ async def startup(ctx: dict) -> None:
     check_worker_runtime(settings)
 
 
-# The Marketo worker can start before the API's preDeployCommand has migrated the database.
+# The Marketo worker can start before the migrations have run (an upgrade, or a manual start).
 MIGRATION_POLL_SECONDS = 5
 _MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 
@@ -737,8 +737,8 @@ async def _database_revisions() -> set[str]:
 
 async def wait_for_migrations() -> None:
     """Wait until the database is at this code's migration head, checking every
-    MIGRATION_POLL_SECONDS with a log line. It never exits: a worker that exits at startup can
-    fail its Render deploy. A revision this code does not know means the database is ahead (a
+    MIGRATION_POLL_SECONDS with a log line. It never exits: a worker that exits at startup is
+    restarted in a loop. A revision this code does not know means the database is ahead (a
     newer API migrated it): the worker runs, with a warning."""
     script = ScriptDirectory(str(_MIGRATIONS))
     heads = set(script.get_heads())
@@ -769,8 +769,8 @@ async def wait_for_migrations() -> None:
 async def marketo_startup(ctx: dict) -> None:
     """The same checks, then hold one client for the worker's lifetime and record its
     connection as the current one (MKT-3), once the database is migrated. With Marketo
-    disabled it reads nothing and stays up, idle: a worker that exits is restarted by Render
-    in a loop."""
+    disabled it reads nothing and stays up, idle: a worker that exits is restarted by its
+    container restart policy in a loop."""
     await startup(ctx)
     arq_worker = logging.getLogger("arq.worker")
     if not any(isinstance(f, _QuietTicks) for f in arq_worker.filters):

@@ -1,0 +1,8 @@
+# Caddy terminates HTTPS for the API and gets the certificate itself (Let's Encrypt or ZeroSSL;
+# an internal certificate for localhost). SCANME_DOMAIN comes from deploy/.env.
+{$SCANME_DOMAIN} {
+	reverse_proxy api:8000
+}
+
+# Sites that an overlay mounts, for example compose.storage.yaml's storage.caddy.
+import /etc/caddy/sites/*.caddy

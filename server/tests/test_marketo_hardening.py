@@ -118,7 +118,6 @@ def test_the_separator_keeps_base_and_client_apart():
 
 
 def test_a_stub_instance_never_carries_the_live_fingerprint(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
     monkeypatch.setattr(settings, "marketo_base_url", "https://123-abc-456.mktorest.com")
     monkeypatch.setattr(settings, "marketo_client_id", "id")
     assert StubMarketoClient().fingerprint == _fp("stub")
@@ -212,8 +211,7 @@ def test_the_record_cap_and_byte_cap_interact():
 
 
 @pytest.fixture
-def stub(monkeypatch):
-    monkeypatch.delenv("RENDER", raising=False)
+def stub():
     return StubMarketoClient()
 
 
@@ -369,7 +367,6 @@ def test_out_of_scope_records_keep_lazy_arguments():
 async def test_the_worker_holds_one_stub_and_closes_it(monkeypatch):
     from app.worker import MarketoWorkerSettings
 
-    monkeypatch.delenv("RENDER", raising=False)
     monkeypatch.setattr(settings, "marketo_provider", "stub")
     ctx: dict = {}
     await MarketoWorkerSettings.on_startup(ctx)
@@ -385,7 +382,7 @@ async def test_shutdown_after_a_refused_startup_does_not_raise(monkeypatch):
     """arq's Worker.run calls close() (and so on_shutdown) even when on_startup raised."""
     from app.worker import MarketoWorkerSettings
 
-    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setattr(settings, "environment", "production")
     monkeypatch.setattr(settings, "marketo_provider", "stub")
     ctx: dict = {}
     with pytest.raises(RuntimeError, match="MARKETO_PROVIDER=stub"):
@@ -401,7 +398,6 @@ async def test_the_arq_handler_is_filtered_before_the_refusal(monkeypatch):
     handler = logging.StreamHandler()
     arq_logger = logging.getLogger("arq")
     arq_logger.addHandler(handler)
-    monkeypatch.setenv("RENDER", "true")
     monkeypatch.setattr(settings, "marketo_provider", "live")
     try:
         with pytest.raises(RuntimeError, match="MARKETO_PROVIDER=live needs"):
@@ -413,8 +409,8 @@ async def test_the_arq_handler_is_filtered_before_the_refusal(monkeypatch):
 
 # --- the API's real start order -------------------------------------------------------------- #
 
-# `python -m app.serve` (render.yaml) calls uvicorn.run: uvicorn's Config applies its logging
-# dictConfig, then imports app.main. The redaction must survive that order.
+# `python -m app.serve` (deploy/compose.yaml) calls uvicorn.run: uvicorn's Config applies its
+# logging dictConfig, then imports app.main. The redaction must survive that order.
 _UVICORN_PROBE = r"""
 import logging
 import uvicorn

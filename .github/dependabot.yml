@@ -26,13 +26,21 @@ updates:
       uv-image:
         patterns: ["astral-sh/uv"]
   - package-ecosystem: docker-compose
-    directory: /server
+    # server/ is the local dev stack; deploy/ is the self-hosted production stack.
+    # tests/test_toolchain_pins.py fails when the shared Postgres or RustFS pins drift apart.
+    directories:
+      - /server
+      - /deploy
     schedule:
       interval: weekly
+    groups:
+      rustfs-image:
+        patterns: ["rustfs/rustfs"]
     ignore:
-      # Every Render deployment runs Postgres 18: render.yaml cannot change postgresMajorVersion on an
-      # existing database, and Render upgrades in place only to 18. Local dev and CI stay on the same
-      # major. Drop this once Render upgrades existing databases to 19.
+      # A Postgres major bump cannot start on an existing data volume: every self-hosted
+      # deployment must dump its database, upgrade, and restore. That is a deliberate manual
+      # upgrade, so move the major by hand in server/docker-compose.yml, deploy/compose.yaml,
+      # and .github/workflows/backend.yml together.
       - dependency-name: postgres
         update-types: ["version-update:semver-major"]
   - package-ecosystem: bundler
