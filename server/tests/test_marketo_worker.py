@@ -1290,5 +1290,5 @@ async def _count_connections() -> int:
 
 @pytest.mark.parametrize("value", ["", "   ", "Disabled"])
 def test_an_empty_provider_means_disabled(value):
-    assert Settings(marketo_provider=value).marketo_provider == "disabled"
+    assert Settings(marketo_provider=value, _env_file=None).marketo_provider == "disabled"
 

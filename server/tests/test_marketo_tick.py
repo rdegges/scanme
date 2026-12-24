@@ -142,10 +142,11 @@ def test_the_interval_is_one_of_the_divisors_of_a_minute():
     assert Settings.model_fields["marketo_sync_interval_seconds"].default == 10
     for interval in MARKETO_SYNC_INTERVALS:
         assert 60 % interval == 0
-        assert Settings(marketo_sync_interval_seconds=interval).marketo_sync_interval_seconds
+        configured = Settings(marketo_sync_interval_seconds=interval, _env_file=None)
+        assert configured.marketo_sync_interval_seconds
     for interval in (0, 1, 7, 45, 90, 120):
         with pytest.raises(ValueError, match="MARKETO_SYNC_INTERVAL_SECONDS must be one of"):
-            Settings(marketo_sync_interval_seconds=interval)
+            Settings(marketo_sync_interval_seconds=interval, _env_file=None)
 
 
 _PRINT_TICK = """

@@ -558,5 +558,8 @@ def test_retention_must_be_positive():
     from app.config import Settings
 
     with pytest.raises(ValidationError):
-        Settings(admin_activity_retention_days=0)
-    assert Settings(admin_activity_retention_days=30).admin_activity_retention_days == 30
+        Settings(_env_file=None, admin_activity_retention_days=0)
+    assert (
+        Settings(_env_file=None, admin_activity_retention_days=30).admin_activity_retention_days
+        == 30
+    )

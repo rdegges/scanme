@@ -865,5 +865,5 @@ def test_both_processes_refuse_a_provider_without_a_cap(provider, cap, refused):
 def test_a_blank_cap_from_compose_is_a_missing_cap():
     from app.config import Settings
 
-    assert Settings(enrichment_daily_cap="").enrichment_daily_cap is None
-    assert Settings(enrichment_daily_cap="40").enrichment_daily_cap == 40
+    assert Settings(enrichment_daily_cap="", _env_file=None).enrichment_daily_cap is None
+    assert Settings(enrichment_daily_cap="40", _env_file=None).enrichment_daily_cap == 40

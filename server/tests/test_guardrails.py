@@ -273,3 +273,33 @@ def test_the_default_on_portal_is_checked_even_in_development(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="portal needs an enabled email or browser OIDC"):
         check_production_runtime(s)
+
+
+def test_every_test_settings_construction_ignores_local_dotenv():
+    """Every `Settings(...)` call in tests/ must pass `_env_file=None` so a developer's local
+    `server/.env` never leaks into test assertions (see PR #79)."""
+    import ast
+    from pathlib import Path
+
+    tests_root = Path(__file__).resolve().parent
+    offenders: list[str] = []
+    for path in sorted(tests_root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            is_settings = (isinstance(func, ast.Name) and func.id == "Settings") or (
+                isinstance(func, ast.Attribute) and func.attr == "Settings"
+            )
+            if not is_settings:
+                continue
+            env_file_kw = next((kw for kw in node.keywords if kw.arg == "_env_file"), None)
+            if env_file_kw is None or not (
+                isinstance(env_file_kw.value, ast.Constant) and env_file_kw.value.value is None
+            ):
+                rel = path.relative_to(tests_root)
+                offenders.append(
+                    f"tests/{rel}:{node.lineno} — pass `_env_file=None` to Settings(...)"
+                )
+    assert offenders == [], "\n".join(offenders)

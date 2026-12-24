@@ -91,12 +91,13 @@ class _Answer:
 def test_a_threshold_below_the_090_floor_or_above_one_is_refused(bad):
     """The setting may raise the approved 0.90 agreed-write bar, never lower it."""
     with pytest.raises(ValidationError, match="ENRICHMENT_CONFIDENCE_THRESHOLD"):
-        Settings(enrichment_confidence_threshold=bad)
+        Settings(enrichment_confidence_threshold=bad, _env_file=None)
 
 
 @pytest.mark.parametrize("good", [0.9, 0.95, 1])
 def test_a_threshold_from_the_090_floor_to_one_is_kept(good):
-    assert Settings(enrichment_confidence_threshold=good).enrichment_confidence_threshold == good
+    configured = Settings(enrichment_confidence_threshold=good, _env_file=None)
+    assert configured.enrichment_confidence_threshold == good
 
 
 @pytest.mark.parametrize("raw", ["0.89", "0.5", ".1"])
@@ -104,29 +105,29 @@ def test_a_threshold_below_the_floor_from_the_environment_stops_startup(raw, mon
     """The operator path: the variable arrives as a string, and the process must not start."""
     monkeypatch.setenv("ENRICHMENT_CONFIDENCE_THRESHOLD", raw)
     with pytest.raises(ValidationError, match="at least 0.90"):
-        Settings()
+        Settings(_env_file=None)
 
 
 @pytest.mark.parametrize("field", ["enrichment_max_tries", "enrichment_concurrency"])
 @pytest.mark.parametrize("bad", [0, -1])
 def test_tries_and_concurrency_below_one_are_refused(field, bad):
     with pytest.raises(ValidationError, match=field.upper()):
-        Settings(**{field: bad})
+        Settings(**{field: bad}, _env_file=None)
 
 
 @pytest.mark.parametrize("field", ["enrichment_max_tries", "enrichment_concurrency"])
 def test_one_try_and_one_slot_are_allowed(field):
-    assert getattr(Settings(**{field: 1}), field) == 1
+    assert getattr(Settings(**{field: 1}, _env_file=None), field) == 1
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\t"])
 def test_a_whitespace_cap_is_a_missing_cap(blank):
-    assert Settings(enrichment_daily_cap=blank).enrichment_daily_cap is None
+    assert Settings(enrichment_daily_cap=blank, _env_file=None).enrichment_daily_cap is None
 
 
 def test_a_cap_that_is_not_a_number_is_a_parse_error():
     with pytest.raises(ValidationError):
-        Settings(enrichment_daily_cap="forty")
+        Settings(enrichment_daily_cap="forty", _env_file=None)
 
 
 # --- the settings, as the job reads them --------------------------------------------------- #
@@ -528,7 +529,7 @@ def test_a_dotenv_in_the_working_directory_never_reaches_a_test(tmp_path, monkey
         "SUMBLE_API_KEY=from-dotenv\nANTHROPIC_API_KEY=from-dotenv\nENRICHMENT_DAILY_CAP=7\n"
     )
     monkeypatch.chdir(tmp_path)
-    built = Settings()
+    built = Settings(_env_file=None)
     assert (built.sumble_api_key, built.anthropic_api_key, built.enrichment_daily_cap) == (
         "", "", None,
     )

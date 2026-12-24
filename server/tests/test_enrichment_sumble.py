@@ -472,13 +472,12 @@ def test_expired_deadline_sends_nothing():
 
 
 def test_sumble_base_url_must_be_https():
-    assert Settings().sumble_base_url == "https://api.sumble.com/v9"
-    assert Settings(sumble_base_url="https://sumble.example/v9/").sumble_base_url == (
-        "https://sumble.example/v9"
-    )
+    assert Settings(_env_file=None).sumble_base_url == "https://api.sumble.com/v9"
+    configured = Settings(sumble_base_url="https://sumble.example/v9/", _env_file=None)
+    assert configured.sumble_base_url == "https://sumble.example/v9"
     for bad in ("http://api.sumble.com/v9", "api.sumble.com", "https://", ""):
         with pytest.raises(ValidationError):
-            Settings(sumble_base_url=bad)
+            Settings(sumble_base_url=bad, _env_file=None)
 
 
 @pytest.mark.parametrize(
@@ -498,22 +497,21 @@ def test_sumble_base_url_must_be_https():
 )
 def test_sumble_base_url_rejects(bad):
     with pytest.raises(ValidationError, match="SUMBLE_BASE_URL"):
-        Settings(sumble_base_url=bad)
+        Settings(sumble_base_url=bad, _env_file=None)
 
 
 def test_sumble_base_url_accepts_a_port_and_a_path():
-    assert Settings(sumble_base_url=" https://sumble.example:8443/v9/ ").sumble_base_url == (
-        "https://sumble.example:8443/v9"
-    )
+    configured = Settings(sumble_base_url=" https://sumble.example:8443/v9/ ", _env_file=None)
+    assert configured.sumble_base_url == "https://sumble.example:8443/v9"
 
 
 def test_enrichment_provider_values():
-    assert Settings().enrichment_provider == "disabled"
+    assert Settings(_env_file=None).enrichment_provider == "disabled"
     for v in ("disabled", "stub", "waterfall", "sumble"):
-        assert Settings(enrichment_provider=v.upper()).enrichment_provider == v
-    assert Settings(enrichment_provider="").enrichment_provider == "disabled"
+        assert Settings(enrichment_provider=v.upper(), _env_file=None).enrichment_provider == v
+    assert Settings(enrichment_provider="", _env_file=None).enrichment_provider == "disabled"
     with pytest.raises(ValidationError):
-        Settings(enrichment_provider="zoominfo")
+        Settings(enrichment_provider="zoominfo", _env_file=None)
 
 
 def test_a_real_connection_is_refused():

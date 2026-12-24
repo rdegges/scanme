@@ -554,7 +554,7 @@ def test_provider_selection_a_b_a(configure):
 
 
 def test_shipped_default_is_disabled():
-    assert Settings().enrichment_provider == "disabled"
+    assert Settings(_env_file=None).enrichment_provider == "disabled"
 
 
 # --- Hosted boot guard ----------------------------------------------------------------------
@@ -564,12 +564,12 @@ def test_shipped_default_is_disabled():
 def test_hosted_refuses_every_enrichment_provider(provider, monkeypatch):
     monkeypatch.delenv("RENDER", raising=False)
     for env in ("production", "staging"):
-        s = Settings(environment=env, enrichment_provider=provider)
+        s = Settings(environment=env, enrichment_provider=provider, _env_file=None)
         assert any("ENRICHMENT_PROVIDER" in p for p in integration_violations(s))
         with pytest.raises(RuntimeError, match="ENRICHMENT_PROVIDER"):
             check_worker_runtime(s)
     monkeypatch.setenv("RENDER", "true")
-    s = Settings(environment="development", enrichment_provider=provider)
+    s = Settings(environment="development", enrichment_provider=provider, _env_file=None)
     assert any("ENRICHMENT_PROVIDER" in p for p in integration_violations(s))
 
 
@@ -579,7 +579,7 @@ def test_local_allows_every_enrichment_provider(provider, monkeypatch):
     # A set provider also needs a daily cap (spec ENR-2); that check is not this one.
     s = Settings(
         environment="development", enrichment_provider=provider, sumble_api_key="k",
-        anthropic_api_key="a", enrichment_daily_cap=10,
+        anthropic_api_key="a", enrichment_daily_cap=10, _env_file=None,
     )  # fmt: skip
     assert not [p for p in integration_violations(s) if "ENRICHMENT" in p]
 
@@ -602,7 +602,7 @@ def test_real_provider_without_its_keys_refuses_boot(provider, keys, message, en
     from app.core.guardrails import check_production_runtime
 
     monkeypatch.delenv("RENDER", raising=False)
-    s = Settings(environment=environment, enrichment_provider=provider, **keys)
+    s = Settings(environment=environment, enrichment_provider=provider, **keys, _env_file=None)
     assert message in integration_violations(s)
     with pytest.raises(RuntimeError, match=re.escape(message)):
         check_worker_runtime(s)
@@ -619,7 +619,11 @@ def test_provider_with_its_keys_passes_the_key_check(provider, keys, monkeypatch
     monkeypatch.delenv("RENDER", raising=False)
     # A set provider also needs a daily cap (spec ENR-2); that check is not this one.
     s = Settings(
-        environment="development", enrichment_provider=provider, enrichment_daily_cap=10, **keys
+        environment="development",
+        enrichment_provider=provider,
+        enrichment_daily_cap=10,
+        **keys,
+        _env_file=None,
     )
     assert not [p for p in integration_violations(s) if "needs" in p]
     check_worker_runtime(s)
@@ -627,7 +631,7 @@ def test_provider_with_its_keys_passes_the_key_check(provider, keys, monkeypatch
 
 def test_hosted_allows_disabled(monkeypatch):
     monkeypatch.setenv("RENDER", "true")
-    s = Settings(environment="production", enrichment_provider="disabled")
+    s = Settings(environment="production", enrichment_provider="disabled", _env_file=None)
     assert not [p for p in integration_violations(s) if "ENRICHMENT" in p]
 
 
@@ -712,12 +716,14 @@ def test_hosted_api_boot_refuses_every_enrichment_provider(provider, monkeypatch
 
     monkeypatch.delenv("RENDER", raising=False)
     with pytest.raises(RuntimeError, match=f"ENRICHMENT_PROVIDER={provider}"):
-        check_production_runtime(Settings(environment="production", enrichment_provider=provider))
+        check_production_runtime(
+            Settings(environment="production", enrichment_provider=provider, _env_file=None)
+        )
     # Locally the API boots with any provider that has its keys.
     check_production_runtime(
         Settings(
             environment="development", enrichment_provider=provider, sumble_api_key="k",
-            anthropic_api_key="a", enrichment_daily_cap=10,
+            anthropic_api_key="a", enrichment_daily_cap=10, _env_file=None,
         )
     )  # fmt: skip
 
