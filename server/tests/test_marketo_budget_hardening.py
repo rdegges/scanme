@@ -26,7 +26,6 @@ from app.database import SessionLocal
 from app.models import MarketoCallUsage
 from tests.test_marketo_sync import PROGRAM, STATUS, _owner, _row, _sql
 from tests.test_marketo_worker import _assert_synced, _queued, _run
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_marketo import SharedStub, _check, _signed_in
 from tests.test_web_marketo import marketo_on as marketo_on  # noqa: PLC0414 — reused fixture
 

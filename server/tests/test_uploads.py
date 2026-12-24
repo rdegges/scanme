@@ -105,7 +105,7 @@ def test_get_object_size_guard(monkeypatch):
 
     class _Client:
         # No ContentLength: exercises the streamed read guard (not the header fast-path).
-        def get_object(self, Bucket, Key):  # noqa: N803 — boto3 kwarg names
+        def get_object(self, Bucket, Key):  # boto3 kwarg names
             return {"Body": _Body(b"x" * 100)}
 
     monkeypatch.setattr(storage, "_client", lambda endpoint: _Client())

@@ -15,9 +15,6 @@ from playwright.async_api import expect
 from app.core.email import get_email_provider
 from tests.browser.test_company_page import assert_focus_is_visible
 from tests.browser.test_sign_in import ARTIFACTS, assert_no_horizontal_overflow, otp_sign_in
-from tests.browser.test_sign_in import browser_page as browser_page  # noqa: PLC0414
-from tests.browser.test_sign_in import javascript_enabled as javascript_enabled  # noqa: PLC0414
-from tests.browser.test_sign_in import portal as portal  # noqa: PLC0414
 
 APPEARANCES = [(1280, "light"), (375, "light"), (1280, "dark"), (375, "dark")]
 

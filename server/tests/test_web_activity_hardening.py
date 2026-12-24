@@ -24,7 +24,6 @@ from app.database import SessionLocal
 from app.models import AdminActivity, Lead, User, WebSession
 from tests.helpers import auth, create_event, otp_login
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 LEAD_EMAIL = "grace.hopper@example.com"
 LEAD_NOTES = "PRIVATE budget conversation about the Mark I"

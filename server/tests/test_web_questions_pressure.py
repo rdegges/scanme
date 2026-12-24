@@ -18,7 +18,6 @@ from app.database import SessionLocal
 from app.models import AdminActivity, Event, EventCustomField, User
 from tests.helpers import auth, create_event, otp_login
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 HOSTILE = '"><script>alert(1)</script>'
 

@@ -43,7 +43,6 @@ from tests.test_marketo_picker import (
     _web_owner,
 )
 from tests.test_marketo_sync import _event, _sql
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 
 @pytest.fixture(autouse=True)

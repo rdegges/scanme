@@ -19,7 +19,6 @@ from app.database import SessionLocal
 from app.models import CaptureImage, Event, User
 from app.web.views import ASSET_ROOT
 from tests.helpers import auth, create_event, otp_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_auth import web_login
 
 # The tabs in document order, and the page each one marks as current. `/admin/` renders the

@@ -39,7 +39,6 @@ from tests.test_marketo_client_assets import channel_entry, folder_entry, progra
 from tests.test_marketo_controls import _actor, _open_transactions, _settings
 from tests.test_marketo_sync import _event
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 # The stub's trees: 2026 - Events (EVT) and its month and meetup folders.
 EVENT_FOLDERS = {STUB_EVENTS_FOLDER, *range(9110, 9123)}

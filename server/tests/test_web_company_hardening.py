@@ -21,7 +21,6 @@ from app.models import AdminActivity, CompanySettings, User, WebSession
 from app.web.views import ASSET_ROOT
 from tests.helpers import auth, otp_login
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_company import FORM
 
 

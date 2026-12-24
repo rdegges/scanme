@@ -14,9 +14,6 @@ from tests.browser.test_event_pages import APPEARANCES, colleague_renames
 from tests.browser.test_marketo_pages import _owner_id
 from tests.browser.test_marketo_pages import stub as stub  # noqa: PLC0414
 from tests.browser.test_sign_in import ARTIFACTS, assert_no_horizontal_overflow, otp_sign_in
-from tests.browser.test_sign_in import browser_page as browser_page  # noqa: PLC0414
-from tests.browser.test_sign_in import javascript_enabled as javascript_enabled  # noqa: PLC0414
-from tests.browser.test_sign_in import portal as portal  # noqa: PLC0414
 from tests.test_marketo_sync import _event, _sql
 
 PROGRAM = "evt_270512_internationale_fachmesse_für_veranstaltungstechnik_düsseldorf_hall7"

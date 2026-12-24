@@ -38,7 +38,6 @@ from tests.test_campaign_from_program import (
 from tests.test_marketo_controls import _settings
 from tests.test_marketo_sync import _sql
 from tests.test_web_auth import ORIGIN, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 HOSTILE = 'Q4 "Launch" <script>alert(1)</script> & <b>co</b>'
 UNICODE = "évènement 東京 – Größe 🎟"

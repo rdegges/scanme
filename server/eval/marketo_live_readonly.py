@@ -41,11 +41,11 @@ from pathlib import Path
 # Make `app` importable however this script is invoked (server/ on the path).
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import httpx  # noqa: E402
+import httpx
 
-from app.config import Settings  # noqa: E402
-from app.core.guardrails import live_marketo_problems  # noqa: E402
-from app.core.marketo import (  # noqa: E402
+from app.config import Settings
+from app.core.guardrails import live_marketo_problems
+from app.core.marketo import (
     _LOOKUP_FIELDS,
     _PROGRAM_PATH,
     CALL_TIMEOUT,
@@ -58,7 +58,7 @@ from app.core.marketo import (  # noqa: E402
     _program,
     install_log_redaction,
 )
-from app.core.marketo_sync import _REST_FIELDS, _STANDARD_TYPES, _TEXT_TYPES  # noqa: E402
+from app.core.marketo_sync import _REST_FIELDS, _STANDARD_TYPES, _TEXT_TYPES
 
 PROBE_EMAIL = "scanme-readonly-probe@example.invalid"  # .invalid: no real person has it
 UNKNOWN_PROGRAM_ID = 2_147_483_647  # the largest 32-bit id; no instance has that many programs

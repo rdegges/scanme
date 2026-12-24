@@ -5,7 +5,6 @@ sync page counts the row as paused. Page views make no Marketo call."""
 from app.worker import sweep_marketo_eligibility
 from tests.test_marketo_sync import _lead, _sql, _state
 from tests.test_web_marketo import _signed_in
-from tests.test_web_marketo import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_marketo import marketo_on as marketo_on  # noqa: PLC0414
 from tests.test_web_marketo import stub as stub  # noqa: PLC0414
 

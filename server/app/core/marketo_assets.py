@@ -779,7 +779,7 @@ async def request_refresh() -> Literal["off", "queued", "cooldown", "unavailable
             return "cooldown"
         try:
             await redis.enqueue_job(REFRESH_JOB, _job_id=REFRESH_JOB_ID, _queue_name=QUEUE)
-        except Exception:  # noqa: BLE001
+        except Exception:
             await redis.delete(COOLDOWN_KEY)  # nothing was queued: the admin may try again
             raise
         return "queued"

@@ -1,36 +1,12 @@
 from pathlib import Path
 
 import pytest
-from playwright.async_api import async_playwright, expect
+from playwright.async_api import expect
 
 from app.config import settings
 from app.core.email import get_email_provider
-from tests.browser.harness import synthetic_portal
 
 ARTIFACTS = Path(__file__).resolve().parents[3] / "output" / "playwright"
-
-
-@pytest.fixture
-def portal(monkeypatch):
-    with synthetic_portal(monkeypatch) as url:
-        yield url
-
-
-@pytest.fixture
-def javascript_enabled():
-    return True
-
-
-@pytest.fixture
-async def browser_page(javascript_enabled):
-    # Missing Playwright/browser installation must fail, never silently skip this suite.
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch()
-        page = await browser.new_page(
-            viewport={"width": 1280, "height": 900}, java_script_enabled=javascript_enabled
-        )
-        yield page
-        await browser.close()
 
 
 async def assert_no_horizontal_overflow(page):

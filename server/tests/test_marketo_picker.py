@@ -36,7 +36,6 @@ from tests.test_marketo_client_assets import channel_entry, passing_describe, pr
 from tests.test_marketo_controls import _actor, _settings
 from tests.test_marketo_sync import _event, _sql
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 SUMMIT = "evt_261027_example_summit"  # the stub's program 1001, linked to an SFDC campaign
 SNAPSHOT = (

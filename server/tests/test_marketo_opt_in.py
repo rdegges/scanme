@@ -16,7 +16,6 @@ from app.database import SessionLocal
 from app.models import Lead, MarketoSync
 from app.worker import sweep_marketo_backstop, sweep_marketo_eligibility
 from tests.test_marketo_sync import _digest, _event, _lead, _owner, _row, _sql, _state, _synced
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_marketo import _signed_in
 
 FIELD = "listUploadOptIn"

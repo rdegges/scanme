@@ -37,7 +37,6 @@ from tests.test_marketo_sync import (
     _synced,
 )
 from tests.test_marketo_sync_races import _until_waiting
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_leads import _ingest, _post
 from tests.test_web_leads import _setup as _web_setup
 

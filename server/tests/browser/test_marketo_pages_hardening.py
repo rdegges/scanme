@@ -20,9 +20,6 @@ from tests.browser.test_company_page import CONTRAST
 from tests.browser.test_marketo_pages import _owner_id, assert_table_fits_its_card
 from tests.browser.test_marketo_pages import stub as stub  # noqa: PLC0414
 from tests.browser.test_sign_in import ARTIFACTS, assert_no_horizontal_overflow, otp_sign_in
-from tests.browser.test_sign_in import browser_page as browser_page  # noqa: PLC0414
-from tests.browser.test_sign_in import javascript_enabled as javascript_enabled  # noqa: PLC0414
-from tests.browser.test_sign_in import portal as portal  # noqa: PLC0414
 from tests.test_marketo_sync import PROGRAM, STATUS, _event, _lead, _sql
 
 LONG_NAME = "Maximiliana" + "x" * 60 + " Ünïcødé-Ōkubo-株式会社"

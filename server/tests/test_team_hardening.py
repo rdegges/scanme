@@ -19,7 +19,6 @@ from app.database import SessionLocal, engine
 from app.models import RefreshToken, User
 from tests.helpers import auth, otp_login
 from tests.test_auth_oidc import ISSUER, VERIFIER
-from tests.test_auth_oidc import idp as idp  # noqa: PLC0414 — reused synthetic-IdP fixture
 
 PREVIOUS_REVISION = "0013"
 

@@ -36,7 +36,7 @@ async def get_current_user(
         generation = claims.get("gen", 0)  # a pre-migration token has no claim: 0
         if isinstance(generation, bool) or not isinstance(generation, int):
             raise ValueError("gen claim must be an integer")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or expired token") from exc
 
     user = (await db.execute(select(User).where(User.id == sub))).scalar_one_or_none()

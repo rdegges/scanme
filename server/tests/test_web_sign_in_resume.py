@@ -22,8 +22,6 @@ from app.main import app
 from app.models import AuthRequest, WebAuthTransaction
 from tests.helpers import otp_login
 from tests.test_web_auth import ORIGIN, csrf, finish_email, start_email, start_oidc
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
-from tests.test_web_auth import browser_idp as browser_idp  # noqa: PLC0414 — reused fixture
 
 THROTTLED = (
     "A code was sent to this address less than a minute ago. Wait a minute, then request another."

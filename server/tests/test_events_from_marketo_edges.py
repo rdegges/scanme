@@ -33,7 +33,6 @@ from tests.test_marketo_controls import _settings
 from tests.test_marketo_picker import _get, _named_event, _web_owner
 from tests.test_marketo_picker import marketo_on as marketo_on  # noqa: PLC0414
 from tests.test_web_auth import HiddenInputs, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 HOSTILE_ID = 4300
 # Quotes, markup, an ampersand, non-Latin text and an emoji, then padding past 200 characters.

@@ -4,7 +4,6 @@ test reaches Marketo."""
 
 from app.worker import sweep_marketo_eligibility
 from tests.test_marketo_sync import _lead, _sql
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_marketo import _signed_in
 from tests.test_web_marketo import marketo_on as marketo_on  # noqa: PLC0414 — reused fixture
 from tests.test_web_marketo import stub as stub  # noqa: PLC0414 — reused fixture

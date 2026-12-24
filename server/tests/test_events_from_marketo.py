@@ -37,7 +37,6 @@ from tests.test_marketo_picker import _get, _named_event, _web_owner, unpaced  #
 from tests.test_marketo_picker import marketo_on as marketo_on  # noqa: PLC0414
 from tests.test_marketo_sync import _sql
 from tests.test_web_auth import ORIGIN, HiddenInputs, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 MEETUP = "evt_261030_partner_meetup"  # STUB_PROGRAM_NO_SFDC, in the events folder
 SUMMIT = "evt_261027_example_summit"  # 1001, in the events folder

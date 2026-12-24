@@ -38,7 +38,6 @@ from tests.test_marketo_health import logs as logs  # noqa: PLC0414 — reused f
 from tests.test_marketo_health import marketo_on as marketo_on  # noqa: PLC0414
 from tests.test_marketo_sync import _event, _lead, _owner, _row, _sql, _synced
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 # --- message text ---------------------------------------------------------------------------- #
 

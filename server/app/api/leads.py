@@ -467,7 +467,7 @@ async def get_lead_image(
         if code in {"NoSuchKey", "NotFound", "404"}:
             raise HTTPException(404, "captured photo is no longer available") from exc
         raise HTTPException(503, "captured photo is temporarily unavailable") from exc
-    except Exception as exc:  # noqa: BLE001 — never expose credentials/storage details
+    except Exception as exc:  # never expose credentials/storage details
         raise HTTPException(503, "captured photo is temporarily unavailable") from exc
     return Response(data, media_type="application/octet-stream", headers={
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",

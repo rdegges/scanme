@@ -102,17 +102,6 @@ class FakeIdP:
         return httpx.Response(404)
 
 
-@pytest.fixture
-def idp(monkeypatch):
-    fake = FakeIdP()
-    monkeypatch.setattr(settings, "oidc_issuer", ISSUER)
-    monkeypatch.setattr(settings, "oidc_client_id", CLIENT_ID)
-    oidc.reset()
-    oidc._client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
-    yield fake
-    oidc.reset()
-
-
 async def _sign_in(client, code="good-code", verifier=VERIFIER):
     return await client.post(
         "/v1/auth/oidc", json={"code": code, "code_verifier": verifier, "device_id": "sim"}

@@ -20,7 +20,6 @@ from app.models import Lead
 from app.worker import sweep_marketo_backstop, sweep_marketo_eligibility
 from tests.test_marketo_opt_in import _push, _sent
 from tests.test_marketo_sync import _digest, _event, _lead, _owner, _row, _state, _synced
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_marketo import _signed_in
 
 FIELD = "conferenceNotes"

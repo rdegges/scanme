@@ -5,7 +5,6 @@ import html
 
 from tests.helpers import auth, create_event, otp_login
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 
 async def _post(browser, path, page, **data):

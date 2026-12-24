@@ -27,7 +27,6 @@ from tests.helpers import otp_login
 from tests.test_marketo_controls import _open_transactions
 from tests.test_marketo_sync import PROGRAM, STATUS, _event, _lead, _person, _row, _sql, _state
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 BANNER = "Simulated Marketo — nothing is sent to Marketo."
 SECRET = "sentinel-client-secret-QZ"

@@ -20,7 +20,6 @@ from app.core.enrichment import (
 from app.schemas import LeadEnrichmentOut
 from app.web.app import _LOOKUP_REASONS, _lookup_card, _providers_phrase
 from tests.helpers import auth, create_event, otp_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_auth import web_login
 from tests.test_web_enrichment import FORM, _card, _checked, _lead, _post, _setup
 

@@ -24,7 +24,6 @@ from tests.test_marketo_client import Ledger, build, ok, token
 from tests.test_marketo_client_assets import channel_entry, describe, field_row, program_entry
 from tests.test_marketo_controls import _actor, _check, _get, _settings
 from tests.test_marketo_sync import PROGRAM, STATUS, _event, _lead, _sql, _state
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_auth import web_login
 from tests.test_web_marketo import SharedStub, _owner_id, _post, _revision
 

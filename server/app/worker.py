@@ -565,7 +565,7 @@ async def _sweep_marketo(backstop: bool) -> int:
         # re-evaluation below, which is what keeps a missed mark from leaving a stale green.
         try:
             await _purge_retired_marketo_persons()
-        except Exception:  # noqa: BLE001 — logged; the next hourly run tries again
+        except Exception:
             logger.exception("marketo purge failed")
     if connection is None:
         return 0  # Marketo is disabled: no registry row and no sync rows

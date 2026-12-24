@@ -18,27 +18,15 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.config import settings
 from app.core import activity
 from app.core.security import now
 from app.database import SessionLocal
 from app.models import AdminActivity
 from tests.helpers import auth, create_event, otp_login
 from tests.test_admin_activity import _dump, _ingest, _lead, _rows
-from tests.test_web_auth import ORIGIN, signed_out, web_login
+from tests.test_web_auth import signed_out, web_login
 
-# --- fixtures / helpers -------------------------------------------------------- #
-
-
-@pytest.fixture
-async def portal(monkeypatch):
-    """A browser client against the management portal (needed to create web_session rows)."""
-    from app.main import app
-
-    monkeypatch.setattr(settings, "admin_portal_enabled", True)
-    monkeypatch.setattr(settings, "admin_base_url", ORIGIN)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as c:
-        yield c
+# --- helpers ------------------------------------------------------------------- #
 
 
 async def _me(client, token) -> str:
@@ -149,7 +137,7 @@ async def test_rows_written_by_one_request_order_by_statement_time(client):
     assert first["occurred_at"] > second["occurred_at"]
 
 
-async def test_deactivation_counts_the_sessions_and_tokens_it_actually_revoked(client, portal):
+async def test_deactivation_counts_the_sessions_and_tokens_it_actually_revoked(client, browser):
     """The existing suite only ever observes `web_sessions_revoked: 0`; this drives a real
     browser session first so a hard-coded zero would fail."""
     owner = await otp_login(client, "owner@example.com")
@@ -159,8 +147,8 @@ async def test_deactivation_counts_the_sessions_and_tokens_it_actually_revoked(c
     assert (
         await client.patch(f"/v1/users/{alice_id}", json={"role": "admin"}, headers=o)
     ).status_code == 200
-    assert (await web_login(portal, "alice@example.com")).status_code == 303
-    assert (await portal.get("/admin/")).status_code == 200
+    assert (await web_login(browser, "alice@example.com")).status_code == 303
+    assert (await browser.get("/admin/")).status_code == 200
 
     assert (
         await client.patch(f"/v1/users/{alice_id}", json={"disabled": True}, headers=o)
@@ -168,7 +156,7 @@ async def test_deactivation_counts_the_sessions_and_tokens_it_actually_revoked(c
     row = (await _rows("user.deactivated"))[0]
     assert row.counts == {"web_sessions_revoked": 1, "refresh_tokens_revoked": 1}
     # The count describes something that happened: the browser session is really gone.
-    assert signed_out(await portal.get("/admin/"))
+    assert signed_out(await browser.get("/admin/"))
 
 
 async def test_ownership_transfer_is_recorded_once_against_the_new_owner(client):
@@ -418,7 +406,7 @@ _OTHER_TABLES = (
 )
 
 
-async def test_expiry_touches_no_other_table(client, portal):
+async def test_expiry_touches_no_other_table(client, browser):
     """AUDIT-1: image tombstones and cleanup records have their own lifecycle and must not
     expire with the activity history. Every neighbour table is populated first, so an
     over-broad delete cannot pass unnoticed."""
@@ -429,7 +417,7 @@ async def test_expiry_touches_no_other_table(client, portal):
     assert (
         await client.patch(f"/v1/users/{alice_id}", json={"role": "admin"}, headers=o)
     ).status_code == 200
-    assert (await web_login(portal, "alice@example.com")).status_code == 303
+    assert (await web_login(browser, "alice@example.com")).status_code == 303
     field = await client.post(
         f"/v1/events/{ev['id']}/custom-fields",
         json={"key": "interest", "label": "Interest", "field_type": "text"},
@@ -579,14 +567,14 @@ async def test_the_table_has_no_free_text_column():
 # --- request ids on the browser surface ---------------------------------------------- #
 
 
-async def test_admin_pages_echo_a_request_id(portal):
+async def test_admin_pages_echo_a_request_id(browser):
     """The portal is mounted inside the same app, so it shares the middleware."""
-    supplied = await portal.get("/admin/auth/sign-in", headers={"X-Request-ID": "portal.1"})
+    supplied = await browser.get("/admin/auth/sign-in", headers={"X-Request-ID": "portal.1"})
     assert supplied.status_code == 200
     assert supplied.headers["x-request-id"] == "portal.1"
-    generated = await portal.get("/admin/auth/sign-in")
+    generated = await browser.get("/admin/auth/sign-in")
     assert len(generated.headers["x-request-id"]) == 32
-    unsafe = await portal.get("/admin/auth/sign-in", headers={"X-Request-ID": "PRIVATE note!"})
+    unsafe = await browser.get("/admin/auth/sign-in", headers={"X-Request-ID": "PRIVATE note!"})
     assert unsafe.headers["x-request-id"] != "PRIVATE note!"
     assert "PRIVATE" not in str(unsafe.headers)
 

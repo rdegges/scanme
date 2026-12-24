@@ -28,7 +28,6 @@ from tests.helpers import auth, create_event, otp_login
 from tests.test_marketo_controls import _settings
 from tests.test_marketo_sync import _sql
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 PROGRAM = "evt_261118_example_summit"
 SFDC_ID = "701000000000004821"

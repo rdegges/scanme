@@ -21,7 +21,6 @@ from app.web.app import _LOOKUP_REASONS, _attempts, _local, _lookup_card, _outco
 from tests.helpers import auth
 from tests.test_marketo_sync import PROGRAM, STATUS, _sql
 from tests.test_web_activity_hardening import _portal, all_pages
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_enrichment_hardening import _view
 from tests.test_web_marketo import _post, _revision, _signed_in
 from tests.test_web_marketo import marketo_on as marketo_on  # noqa: PLC0414 — reused fixture

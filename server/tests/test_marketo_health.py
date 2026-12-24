@@ -26,7 +26,6 @@ from app.models import AdminActivity
 from app.worker import sweep_marketo_eligibility
 from tests.test_marketo_sync import _edit, _event, _lead, _owner, _row, _sql, _synced
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 HOOK = "https://hooks.example/services/T0SENTINEL/B0SENTINEL/sentinel-hook-secret"
 # Sentinels: none of these may reach the webhook body.

@@ -43,7 +43,6 @@ from tests.test_marketo_hot_status import stub as stub  # noqa: PLC0414 — reus
 from tests.test_marketo_picker import _web_owner
 from tests.test_marketo_sync import PROGRAM, STATUS, _event, _lead, _owner, _row, _sql
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 LATER = "Booked Demo"  # step 60 in the stub's Events channel
 EARLIER = "Registered"  # step 20

@@ -13,7 +13,6 @@ from app.core import enrichment_jobs
 from app.core.enrichment import StubEnrichmentProvider
 from tests.helpers import auth, create_event, otp_login
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 FORM = {
     "name": "RSAC 2027",

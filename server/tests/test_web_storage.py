@@ -9,7 +9,6 @@ from sqlalchemy import update
 from app.database import SessionLocal
 from app.models import CaptureImage
 from tests.helpers import auth, create_event, otp_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_auth import web_login
 
 

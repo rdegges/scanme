@@ -14,7 +14,6 @@ from app.database import SessionLocal, engine
 from app.models import EnrichmentJob
 from tests.helpers import auth, create_event, otp_login
 from tests.test_extraction import _ingest_photo, _patch_storage, _run_worker, _use_stub
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_auth import web_login
 from tests.test_web_events import _post
 

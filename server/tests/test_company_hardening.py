@@ -20,7 +20,6 @@ from app.core import company
 from app.database import SessionLocal
 from app.models import CompanySettings
 from tests.helpers import auth, otp_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_auth import start_email, web_login
 
 ENV_NAME = "Environment Co"

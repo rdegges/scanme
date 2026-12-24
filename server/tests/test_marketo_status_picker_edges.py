@@ -33,7 +33,6 @@ from tests.test_marketo_status_picker import (
 )
 from tests.test_marketo_status_picker import portal_stub as portal_stub  # noqa: PLC0414
 from tests.test_marketo_sync import PROGRAM, STATUS, _event, _lead, _owner, _sql
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 QUOTED = 'Booth "VIP" <b>bold</b> & co'
 UNICODE = "Café – Stand ☕ 展位"

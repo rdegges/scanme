@@ -38,8 +38,6 @@ from tests.test_web_auth import (
     start_oidc,
     web_login,
 )
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
-from tests.test_web_auth import browser_idp as browser_idp  # noqa: PLC0414 — reused fixture
 
 FORM = "application/x-www-form-urlencoded"
 ROOT = Path(__file__).resolve().parents[1]

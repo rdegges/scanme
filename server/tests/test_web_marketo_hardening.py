@@ -24,7 +24,6 @@ from app.worker import sweep_marketo_eligibility
 from tests.helpers import auth, otp_login
 from tests.test_marketo_sync import _event, _lead, _row, _sql
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 from tests.test_web_company import _save as _company_save
 from tests.test_web_marketo import (
     BANNER,

@@ -20,9 +20,6 @@ from app.models import Event, MarketoSync, User
 from app.worker import sweep_marketo_eligibility
 from tests.browser.test_company_page import CONTRAST
 from tests.browser.test_sign_in import ARTIFACTS, assert_no_horizontal_overflow, otp_sign_in
-from tests.browser.test_sign_in import browser_page as browser_page  # noqa: PLC0414
-from tests.browser.test_sign_in import javascript_enabled as javascript_enabled  # noqa: PLC0414
-from tests.browser.test_sign_in import portal as portal  # noqa: PLC0414
 from tests.test_marketo_sync import _event, _lead, _sql
 
 BANNER = "Simulated Marketo — nothing is sent to Marketo."

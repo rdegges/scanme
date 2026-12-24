@@ -198,3 +198,48 @@ async def db_session():
 
     async with SessionLocal() as session:
         yield session
+
+
+@pytest.fixture
+async def browser(monkeypatch):
+    from app.config import settings
+    from app.main import app
+    from tests.test_web_auth import ORIGIN
+
+    monkeypatch.setattr(settings, "admin_portal_enabled", True)
+    monkeypatch.setattr(settings, "admin_base_url", ORIGIN)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client:
+        yield client
+
+
+@pytest.fixture
+def idp(monkeypatch):
+    from app.config import settings
+    from app.core import oidc
+    from tests.test_auth_oidc import CLIENT_ID, ISSUER, FakeIdP
+
+    fake = FakeIdP()
+    monkeypatch.setattr(settings, "oidc_issuer", ISSUER)
+    monkeypatch.setattr(settings, "oidc_client_id", CLIENT_ID)
+    oidc.reset()
+    oidc._client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
+    yield fake
+    oidc.reset()
+
+
+@pytest.fixture
+def browser_idp(monkeypatch):
+    from app.config import settings
+    from app.core import oidc
+    from tests.test_auth_oidc import CLIENT_ID, ISSUER
+    from tests.test_web_auth import CALLBACK, WEB_CLIENT, BrowserIdP
+
+    fake = BrowserIdP()
+    monkeypatch.setattr(settings, "oidc_issuer", ISSUER)
+    monkeypatch.setattr(settings, "oidc_client_id", CLIENT_ID)
+    monkeypatch.setattr(settings, "web_oidc_client_id", WEB_CLIENT)
+    monkeypatch.setattr(settings, "web_oidc_redirect_uri", CALLBACK)
+    oidc.reset()
+    oidc._client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
+    yield fake
+    oidc.reset()

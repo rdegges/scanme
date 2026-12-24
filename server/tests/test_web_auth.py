@@ -53,16 +53,6 @@ def signed_out(response) -> bool:
     )
 
 
-@pytest.fixture
-async def browser(monkeypatch):
-    from app.main import app
-
-    monkeypatch.setattr(settings, "admin_portal_enabled", True)
-    monkeypatch.setattr(settings, "admin_base_url", ORIGIN)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN) as client:
-        yield client
-
-
 async def start_email(browser, email="alice@example.com"):
     page = await browser.get("/admin/auth/sign-in")
     token = csrf(page)
@@ -390,19 +380,6 @@ class BrowserIdP(FakeIdP):
             self.claim_overrides = original_overrides
             return httpx.Response(200, json={"id_token": token, "access_token": "at-" + self.sub})
         return super().handler(request)
-
-
-@pytest.fixture
-def browser_idp(monkeypatch):
-    fake = BrowserIdP()
-    monkeypatch.setattr(settings, "oidc_issuer", ISSUER)
-    monkeypatch.setattr(settings, "oidc_client_id", CLIENT_ID)
-    monkeypatch.setattr(settings, "web_oidc_client_id", WEB_CLIENT)
-    monkeypatch.setattr(settings, "web_oidc_redirect_uri", CALLBACK)
-    oidc.reset()
-    oidc._client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
-    yield fake
-    oidc.reset()
 
 
 async def start_oidc(browser, idp):

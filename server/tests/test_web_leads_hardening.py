@@ -24,7 +24,6 @@ from app.models import AdminActivity, CaptureImage, Lead, User
 from app.web.security import RedactAdminQuery
 from tests.helpers import auth, create_event, otp_login
 from tests.test_web_auth import ORIGIN, csrf, web_login
-from tests.test_web_auth import browser as browser  # noqa: PLC0414 — reused fixture
 
 # The live-event Marketo template order (docs/M4_EXPORT.md §20). Pinned independently of
 # app.core.export so a reorder cannot pass by editing the constant it is compared to.
