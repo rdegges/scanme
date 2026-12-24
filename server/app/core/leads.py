@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import activity, consent, marketo_sync
 from app.core.capture_images import lock_image
-from app.core.extraction import review_reasons
+from app.core.extraction import EXTRACTION_FIELD_MAP, review_reasons
 from app.core.lead_views import custom_values_by_lead
 from app.core.qualifiers import missing_required
 from app.core.security import now
@@ -49,19 +49,7 @@ CORE_FIELDS = (
     "needs_review",
 )
 REVIEW_POLICY_FIELDS = frozenset({"email", "last_name", "company"})
-# Lead columns the extraction worker writes (app/worker.py _FIELD_MAP); a test keeps them equal.
-EXTRACTION_FIELDS = frozenset(
-    {
-        "email",
-        "first_name",
-        "last_name",
-        "full_name_raw",
-        "company",
-        "job_title",
-        "country",
-        "phone_raw",
-    }
-)
+EXTRACTION_FIELDS = frozenset(lead_attr for _, lead_attr in EXTRACTION_FIELD_MAP)
 # Column widths (app/models.py Lead); a longer value is a refusal, never a database error.
 LIMITS = {
     "email": 320,

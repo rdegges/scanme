@@ -15,18 +15,20 @@ from typing import Protocol, runtime_checkable
 
 from app.config import settings
 
-# The contact fields a provider may return. `full_name`/`phone` map to the lead's
-# `full_name_raw`/`phone_raw` columns at write-back time.
-CONTACT_FIELDS = (
-    "email",
-    "first_name",
-    "last_name",
-    "full_name",
-    "company",
-    "job_title",
-    "country",
-    "phone",
+# Single source of truth mapping each extraction contact key to the Lead column it writes.
+# `full_name`/`phone` map to `full_name_raw`/`phone_raw`; CONTACT_FIELDS and
+# `app.core.leads.EXTRACTION_FIELDS` derive directly from this table.
+EXTRACTION_FIELD_MAP: tuple[tuple[str, str], ...] = (
+    ("email", "email"),
+    ("first_name", "first_name"),
+    ("last_name", "last_name"),
+    ("full_name", "full_name_raw"),
+    ("company", "company"),
+    ("job_title", "job_title"),
+    ("country", "country"),
+    ("phone", "phone_raw"),
 )
+CONTACT_FIELDS = tuple(contact_key for contact_key, _ in EXTRACTION_FIELD_MAP)
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 

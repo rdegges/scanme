@@ -12,14 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import consent, enrichment_jobs, idempotency, storage
 from app.core import leads as corrections
 from app.core.capture_images import lock_image
-from app.core.extraction import review_reasons
 from app.core.lead_views import lead_out, lead_outs
 from app.core.qualifiers import missing_required
 from app.core.request_id import get_request_id
 from app.core.security import now
 from app.database import DbSession, after_commit
 from app.deps import CurrentUser, get_current_user
-from app.models import Event, EventCustomField, ExtractionJob, Lead, LeadCustomValue
+from app.models import Event, ExtractionJob, Lead, LeadCustomValue
 from app.schemas import (
     ExtractionStatusOut,
     LeadCreate,
@@ -32,8 +31,6 @@ from app.worker import arq_job_id
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["leads"])
-
-_ADMINS = ("admin", "owner")
 
 
 def _enqueue_extraction(db: AsyncSession, request: Request, enqueue: dict | None) -> None:
@@ -63,29 +60,6 @@ def _enqueue_extraction(db: AsyncSession, request: Request, enqueue: dict | None
     after_commit(db, send)
 
 
-def _scorable(email, first_name, last_name, full_name_raw, company) -> bool:
-    has_name = bool((first_name and last_name) or full_name_raw)
-    return bool(email) or (has_name and bool(company))
-
-
-_REVIEW_POLICY_FIELDS = frozenset({"email", "last_name", "company"})
-
-
-def _needs_review_no_extraction(email, last_name, company) -> bool:
-    """Same missing-field policy the extraction worker applies to photo leads (M1 §15), for a
-    lead with no image — manual entry or a QR scan. No AI confidence signal exists here, so the
-    threshold check is a no-op (overall_confidence/threshold both 1.0 -> never trips)."""
-    return bool(
-        review_reasons(
-            email=email,
-            last_name=last_name,
-            company=company,
-            overall_confidence=1.0,
-            threshold=1.0,
-        )
-    )
-
-
 def _validate_image_object_key(image_object_key: str | None, user: CurrentUser) -> None:
     """A presigned key is minted server-side as '<user_id>/<uuid>.<ext>'. Reject any
     client-supplied key not namespaced to the caller so a lead can't reference (and later
@@ -94,44 +68,6 @@ def _validate_image_object_key(image_object_key: str | None, user: CurrentUser) 
         return
     if image_object_key.split("/", 1)[0] != str(user.id):
         raise HTTPException(422, "image_object_key is not owned by the caller")
-
-
-async def _custom_field_keys(
-    db: AsyncSession,
-    event_id: uuid.UUID,
-    field_ids: set[uuid.UUID],
-    *,
-    include_deleted: bool = False,
-) -> dict[uuid.UUID, str]:
-    """Return {field_id: key} for custom fields of THIS event, rejecting any unknown id.
-    `include_deleted` is for ingest: a lead captured offline before an admin removed a field
-    still carries a value for it, and a schema edit must never turn that lead into a permanent
-    sync failure. Edits (patch) accept them too when supplied explicitly, so a queued edit from a
-    phone that still shows a retired question is not lost (spec FORM-2).
-    Without the id check a rep could attach an arbitrary UUID + value and earn the leaderboard
-    custom-field score term (§13) without answering a real qualifier — and orphan a
-    lead_custom_value row. The stored key is looked up here (never taken from the client) so it
-    always matches the field's real key used as the export label (B9)."""
-    if not field_ids:
-        return {}
-    keys = {
-        fid: key
-        for fid, key in (
-            await db.execute(
-                select(EventCustomField.id, EventCustomField.key).where(
-                    EventCustomField.event_id == event_id,
-                    EventCustomField.id.in_(field_ids),
-                    *([] if include_deleted else [EventCustomField.deleted_at.is_(None)]),
-                )
-            )
-        ).all()
-    }
-    unknown = field_ids - keys.keys()
-    if unknown:
-        raise HTTPException(
-            422, f"unknown custom field id(s) for this event: {sorted(map(str, unknown))}"
-        )
-    return keys
 
 
 async def _lead_out(db: AsyncSession, lead: Lead) -> dict:
@@ -205,7 +141,12 @@ async def _create_lead_with_dedup(
     # De-dupe custom values by field_id (last-wins) so a repeated field_id in one request can't
     # violate UNIQUE(lead_id, event_custom_field_id) and 500 the whole capture (B4).
     deduped_values = {cv.field_id: cv for cv in body.custom_values}
-    field_keys = await _custom_field_keys(db, event.id, set(deduped_values), include_deleted=True)
+    try:
+        field_keys = await corrections.custom_field_keys(
+            db, event.id, set(deduped_values), include_deleted=True
+        )
+    except corrections.LeadInvalid as exc:
+        raise HTTPException(422, str(exc)) from exc
     missing_answers = await missing_required(
         db, event.id, values={fid: cv.value for fid, cv in deduped_values.items()}
     )
@@ -268,7 +209,7 @@ async def _create_lead_with_dedup(
         "linkedin_url": body.linkedin_url,
         "notes": body.notes,
         "hot_flag": body.hot_flag,
-        "scorable": _scorable(
+        "scorable": corrections.scorable(
             email, body.first_name, body.last_name, body.full_name_raw, body.company
         ),
         "source_type": body.source_type,
@@ -282,7 +223,8 @@ async def _create_lead_with_dedup(
         "needs_review": (
             missing_answers
             if body.image_object_key
-            else missing_answers or _needs_review_no_extraction(email, body.last_name, body.company)
+            else missing_answers
+            or corrections.needs_review_without_extraction(email, body.last_name, body.company)
         ),
         "consent_basis": consent_basis,
         "consent_method": consent_method,
@@ -474,13 +416,8 @@ async def list_leads(
     return LeadListResponse(leads=await lead_outs(db, list(rows)), count=len(rows))
 
 
-async def _load_lead(db: AsyncSession, lead_id: uuid.UUID, *, for_update: bool = False) -> Lead:
-    q = select(Lead).where(Lead.id == lead_id)
-    if for_update:
-        # Edits recompute scorable/needs_review from the row, so two concurrent patches must
-        # serialize or one recomputes from a stale snapshot.
-        q = q.with_for_update()
-    lead = (await db.execute(q)).scalar_one_or_none()
+async def _load_lead(db: AsyncSession, lead_id: uuid.UUID) -> Lead:
+    lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
     if lead is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "lead not found")
     return lead
@@ -490,7 +427,7 @@ async def _load_lead_for_delete(db: AsyncSession, lead_id: uuid.UUID, user: Curr
     """Editing is open to every teammate (single-tenant, shared lead list); deleting stays with
     the capturer and admins because it is the one edit nobody else can see or undo."""
     lead = await _load_lead(db, lead_id)
-    if not (lead.captured_by == user.id or user.role in ("admin", "owner")):
+    if not (lead.captured_by == user.id or user.role in corrections.ADMINS):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "only the capturing user or an org admin/owner can delete this lead",

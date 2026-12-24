@@ -471,10 +471,10 @@ async def test_a_pending_clear_of_an_already_owned_field_is_a_no_op(client, monk
 def test_claimable_clears_match_the_fields_the_worker_writes():
     """The pending-clear exception in correct() must cover exactly the columns the worker's
     merge fills: a field missing from it loses its clear, an extra one turns no-ops into writes."""
+    from app.core.extraction import EXTRACTION_FIELD_MAP
     from app.core.leads import EXTRACTION_FIELDS
-    from app.worker import _FIELD_MAP
 
-    assert {attr for _, attr in _FIELD_MAP} == EXTRACTION_FIELDS
+    assert {attr for _, attr in EXTRACTION_FIELD_MAP} == EXTRACTION_FIELDS
 
 
 async def test_clearing_an_empty_field_extraction_never_writes_stays_a_no_op(client, monkeypatch):

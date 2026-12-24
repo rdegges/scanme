@@ -33,9 +33,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core import storage, storage_usage
 from app.core.capture_images import claim_images, finish_delete
-from app.core.extraction import get_extraction_provider, review_reasons, valid_email
+from app.core.extraction import (
+    EXTRACTION_FIELD_MAP,
+    get_extraction_provider,
+    review_reasons,
+    valid_email,
+)
 from app.core.guardrails import check_worker_runtime
-from app.core.leads import touch
+from app.core.leads import scorable, touch
 from app.core.marketo import get_marketo_client, install_log_redaction
 from app.core.qualifiers import missing_required
 from app.core.security import now
@@ -62,19 +67,6 @@ def arq_job_id(job_id) -> str:
     return f"extract:{job_id}"
 
 
-# (extraction contact key -> lead column). full_name/phone map to the *_raw columns.
-_FIELD_MAP = (
-    ("email", "email"),
-    ("first_name", "first_name"),
-    ("last_name", "last_name"),
-    ("full_name", "full_name_raw"),
-    ("company", "company"),
-    ("job_title", "job_title"),
-    ("country", "country"),
-    ("phone", "phone_raw"),
-)
-
-
 @asynccontextmanager
 async def _session() -> AsyncIterator[AsyncSession]:
     """One job step = one transaction (no request to scope it)."""
@@ -85,11 +77,6 @@ async def _session() -> AsyncIterator[AsyncSession]:
 
 async def ping(ctx: dict) -> str:
     return "pong"
-
-
-def _scorable(email, first_name, last_name, full_name_raw, company) -> bool:
-    has_name = bool((first_name and last_name) or full_name_raw)
-    return bool(email) or (has_name and bool(company))
 
 
 async def extract_vision(ctx: dict, *, job_id, lead_id, object_key: str) -> str:
@@ -240,7 +227,7 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
         # ONLY for the fields extraction actually populated (so a kept rep value isn't
         # mislabeled with the AI's confidence in a rejected value).
         written: list[str] = []
-        for contact_key, attr in _FIELD_MAP:
+        for contact_key, attr in EXTRACTION_FIELD_MAP:
             value = result_email if contact_key == "email" else getattr(result, contact_key)
             if value and not getattr(lead, attr) and attr not in (lead.edited_fields or []):
                 setattr(lead, attr, value)
@@ -250,7 +237,7 @@ async def _apply_result(job_id, lead_id, result, *, duplicate: bool = False) -> 
         }
         lead.per_field_confidence = confidence or None
         lead.overall_confidence = result.overall_confidence
-        lead.scorable = _scorable(
+        lead.scorable = scorable(
             lead.email, lead.first_name, lead.last_name, lead.full_name_raw, lead.company
         )
         reasons = review_reasons(
