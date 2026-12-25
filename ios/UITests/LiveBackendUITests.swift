@@ -27,7 +27,7 @@ final class LiveBackendUITests: XCTestCase {
         XCTAssertTrue(app.buttons["signin.settings"].waitForExistence(timeout: 30), "Start signed out")
         app.buttons["signin.settings"].tap()
         let url = app.textFields["settings.serverURL"]
-        XCTAssertTrue(url.waitForExistence(timeout: 5))
+        XCTAssertTrue(url.waitForExistence(timeout: .screenTransition))
         if app.buttons["settings.serverURL.clear"].exists { app.buttons["settings.serverURL.clear"].tap() }
         url.tap()
         url.typeOnceFocused(server)
@@ -40,7 +40,7 @@ final class LiveBackendUITests: XCTestCase {
         // appear late, and a tap while it still animates in is lost.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         springboard.alerts.buttons["Continue"].tapWhenHittable()
-        XCTAssertTrue(springboard.alerts.firstMatch.waitForNonExistence(timeout: 5), "The sign-in alert is still up")
+        XCTAssertTrue(springboard.alerts.firstMatch.waitForNonExistence(timeout: .screenTransition), "The sign-in alert is still up")
         let login = app.webViews.textFields.firstMatch
         if login.waitForExistence(timeout: 15) {
             login.tap()
@@ -56,7 +56,7 @@ final class LiveBackendUITests: XCTestCase {
         if create.exists { create.tapWhenHittable() } else { app.buttons["events.empty.create"].tapWhenHittable() }
         let title = "Native QA " + String(UUID().uuidString.prefix(8))
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
@@ -66,7 +66,7 @@ final class LiveBackendUITests: XCTestCase {
         for (key, value) in [("firstName", "Native"), ("lastName", "Attendee"),
                              ("company", "Synthetic Team"), ("email", "native@example.com")] {
             let field = app.textFields["capture." + key]
-            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            XCTAssertTrue(field.waitForExistence(timeout: .screenTransition))
             // A SwiftUI form may report an off-screen field as existing beneath its sticky
             // Save bar. Scroll it into the visible form before tapping (do not tap Save early).
             var scrolls = 0
@@ -82,7 +82,7 @@ final class LiveBackendUITests: XCTestCase {
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         }
         app.buttons["capture.save"].tap()
-        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.scan"].tap()
         XCTAssertTrue(app.buttons["capture.shutter"].waitForExistence(timeout: 10))
         // The simulator's bundled sample still goes through REAL disk, HTTPS upload, queue,

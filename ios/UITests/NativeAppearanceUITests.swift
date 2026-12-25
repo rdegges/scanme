@@ -46,7 +46,7 @@ final class NativeAppearanceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 10))
         app.buttons["events.empty.create"].tap()
         let eventName = app.textFields["createEvent.name"]
-        XCTAssertTrue(eventName.waitForExistence(timeout: 5))
+        XCTAssertTrue(eventName.waitForExistence(timeout: .screenTransition))
         eventName.tap()
         eventName.typeOnceFocused("Native Design QA")
         app.buttons["createEvent.submit"].tap()
@@ -55,7 +55,7 @@ final class NativeAppearanceUITests: XCTestCase {
         shot(app, name + "-event")
         app.buttons["event.scan"].tap()
         let shutter = app.buttons["capture.shutter"]
-        XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition))
         for id in ["capture.library", "capture.manual", "capture.done", "capture.shutter"] {
             let control = app.buttons[id]
             XCTAssertTrue(control.isHittable, id)
@@ -64,19 +64,19 @@ final class NativeAppearanceUITests: XCTestCase {
         }
         shutter.tap()
         let review = app.buttons["capture.recent.review"].firstMatch
-        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertTrue(review.waitForExistence(timeout: .screenTransition))
         // This screen has no software keyboard, so no keyboard-audit exclusions are needed.
         try app.performAccessibilityAudit(for: [.sufficientElementDescription])
         shot(app, name + "-camera")
         review.tap()
         let done = app.buttons["lead.close"]
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertTrue(done.waitForExistence(timeout: .screenTransition))
         shot(app, name + "-review-sheet")
         done.tap()
-        XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition))
         app.buttons["capture.manual"].tap()
         let firstName = app.textFields["capture.firstName"]
-        XCTAssertTrue(firstName.waitForExistence(timeout: 5))
+        XCTAssertTrue(firstName.waitForExistence(timeout: .screenTransition))
         XCTAssertFalse(app.buttons["capture.save"].isEnabled)
         firstName.tap()
         firstName.typeOnceFocused("Grace")
@@ -84,9 +84,9 @@ final class NativeAppearanceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["capture.save"].isEnabled)
         shot(app, name + "-manual")
         app.buttons["capture.save"].tap()
-        XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition))
         app.buttons["capture.done"].tap()
-        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: .screenTransition))
     }
 
     private func setPreference(page: String, name: String, enabled: Bool, remember: Bool = true) {

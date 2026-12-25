@@ -24,7 +24,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -35,7 +35,7 @@ final class SharedLeadSyncUITests: XCTestCase {
     private func openLeadList(eventName: String) {
         openEvent(eventName: eventName)
         let leads = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leads.waitForExistence(timeout: 5))
+        XCTAssertTrue(leads.waitForExistence(timeout: .screenTransition))
         leads.tap()
     }
 
@@ -62,13 +62,13 @@ final class SharedLeadSyncUITests: XCTestCase {
     private func captureLead(named first: String) {
         app.buttons["event.capture"].tap()
         let field = app.textFields["capture.firstName"]
-        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        XCTAssertTrue(field.waitForExistence(timeout: .screenTransition))
         field.tap()
         field.typeOnceFocused(first)
         let save = app.buttons["capture.save"]
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.waitForExistence(timeout: .screenTransition))
         save.tap()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 8), "back on the event screen")
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition), "back on the event screen")
     }
 
     /// Issue #119 as reported: a rep signs in on a fresh phone and opens the event. At a glance
@@ -117,9 +117,9 @@ final class SharedLeadSyncUITests: XCTestCase {
         openEvent(eventName: "Shared Show")
         XCTAssertTrue(waitForCaptured(1), "first pull: the teammate's lead")
         app.buttons["event.capture"].tap()
-        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: .screenTransition))
         app.navigationBars.buttons.firstMatch.tap()  // leave Capture without saving
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 8), "back on the event screen")
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition), "back on the event screen")
         XCTAssertTrue(waitForCaptured(0, timeout: 10), "the return pull removes the lead the teammate deleted")
         XCTAssertTrue(waitForTile("Hot: 0"))
     }
@@ -145,7 +145,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         let notes = visibleNotesField()
-        XCTAssertTrue(notes.waitForExistence(timeout: 5), "lead detail opened for the teammate's lead")
+        XCTAssertTrue(notes.waitForExistence(timeout: .screenTransition), "lead detail opened for the teammate's lead")
         notes.tap()
         notes.typeOnceFocused(" Follow up Tuesday.")
         app.buttons["lead.save"].tap()
@@ -157,7 +157,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10))
         app.staticTexts["Grace Hopper"].tap()
         let reopened = visibleNotesField()
-        XCTAssertTrue(reopened.waitForExistence(timeout: 5))
+        XCTAssertTrue(reopened.waitForExistence(timeout: .screenTransition))
         XCTAssertTrue((reopened.value as? String)?.contains("Follow up Tuesday.") == true,
                       "the edit survives a pull after its PATCH landed")
     }
@@ -171,8 +171,8 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         let save = app.buttons["lead.save"]
-        XCTAssertTrue(save.waitForExistence(timeout: 5), "lead detail opened for the teammate's lead")
-        XCTAssertTrue(app.textFields["lead.company"].waitForExistence(timeout: 5))
+        XCTAssertTrue(save.waitForExistence(timeout: .screenTransition), "lead detail opened for the teammate's lead")
+        XCTAssertTrue(app.textFields["lead.company"].waitForExistence(timeout: .screenTransition))
         save.tap()
         XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 10), "back on the list")
         pullToRefresh()  // read the server's copy back
@@ -238,7 +238,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         openEvent(eventName: "Shared Show")
         XCTAssertTrue(waitForCaptured(1), "pull 1: the event screen counts the teammate's lead")
         let leads = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leads.waitForExistence(timeout: 5))
+        XCTAssertTrue(leads.waitForExistence(timeout: .screenTransition))
         leads.tap()
         let row = app.staticTexts["Grace Hopper"]
         XCTAssertTrue(row.waitForExistence(timeout: 10), "pull 2: the list shows the teammate's lead")
@@ -255,7 +255,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(waitForCaptured(1), "present on the first pull")
         // The list's pull: the fake no longer returns the lead, and a complete pull removes it.
         let leads = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leads.waitForExistence(timeout: 5))
+        XCTAssertTrue(leads.waitForExistence(timeout: .screenTransition))
         leads.tap()
         XCTAssertTrue(app.buttons["leads.empty.scan"].waitForExistence(timeout: 15), "removed after a complete pull")
         XCTAssertFalse(app.staticTexts["Grace Hopper"].exists)

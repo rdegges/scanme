@@ -49,7 +49,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         let notes = app.descendants(matching: .any)["capture.notes"].firstMatch
         for _ in 0..<4 where !(notes.exists && notes.isHittable) { dragForm(form, by: 120) }
         notes.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: .screenTransition))
         notes.typeOnceFocused("Wants a demo")
         XCTAssertTrue(app.navigationBars["New lead"].exists)
         XCTAssertTrue(form.frame.contains(CGPoint(x: notes.frame.midX, y: notes.frame.maxY - 4)),
@@ -59,10 +59,10 @@ final class ManualEntryEdgeUITests: XCTestCase {
         shot("edge-notes-keyboard")
 
         save.tap()
-        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.viewLeads"].tap()
-        XCTAssertTrue(app.staticTexts["Grace"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.images["Hot lead"].waitForExistence(timeout: 5), "Saved lead lost its Hot flag")
+        XCTAssertTrue(app.staticTexts["Grace"].waitForExistence(timeout: .screenTransition))
+        XCTAssertTrue(app.images["Hot lead"].waitForExistence(timeout: .screenTransition), "Saved lead lost its Hot flag")
         app.staticTexts["Grace"].tap()
         let savedNotes = app.descendants(matching: .any)["lead.notes"].firstMatch
         for _ in 0..<6 where !savedNotes.exists { app.swipeUp() }
@@ -79,7 +79,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         let form = app.collectionViews.firstMatch
         let save = app.buttons["capture.save"]
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.tap()
         first.typeOnceFocused("Grace")
         app.buttons["capture.keyboardDone"].tapWhenHittable()
@@ -95,7 +95,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
                                     "Could not scroll the event question down to the keyboard's spot")
         XCTAssertLessThanOrEqual(budget.frame.maxY, save.frame.minY, "Save covers the event question before the tap")
         budget.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: .screenTransition))
         XCTAssertTrue(app.navigationBars["New lead"].exists, "Tapping the question saved the lead")
         budget.typeOnceFocused("50000")
         XCTAssertEqual(budget.value as? String, "50000")
@@ -144,14 +144,14 @@ final class ManualEntryEdgeUITests: XCTestCase {
         launch()
         createEvent(event)
         app.buttons["event.capture"].tapWhenHittable()
-        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: .screenTransition))
     }
 
     private func createEvent(_ title: String) {
         XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 10))
         app.buttons["events.empty.create"].tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
@@ -165,15 +165,15 @@ final class ManualEntryEdgeUITests: XCTestCase {
         for _ in 0..<8 where !(fields.exists && fields.isHittable) { app.swipeUp() }
         fields.tap()
         let field = app.textFields["fields.label"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.waitForExistence(timeout: .screenTransition))
         field.tap()
         field.typeOnceFocused(label)
         app.buttons["fields.add"].tap()
-        XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: .screenTransition))
         app.navigationBars["Custom fields"].buttons.firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: .screenTransition))
         app.navigationBars["Edit Event"].buttons["Cancel"].tap()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 
     /// Drag slowly in the form's right margin (a press on a field would select text instead).

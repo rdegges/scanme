@@ -22,7 +22,7 @@ final class MidExtractionReviewUITests: XCTestCase {
 
         waitForExtractionToLand(on: firstName)
         attachScreenshot("mid-extraction-after-landing-untouched")
-        XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: 5),
+        XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: .screenTransition),
                       "The card should offer the extracted email.")
         XCTAssertEqual(app.textFields["lead.company"].value as? String, "Analytical Engines",
                        "The open form should fill the extracted company.")
@@ -30,7 +30,7 @@ final class MidExtractionReviewUITests: XCTestCase {
                        "Extracted values are not the rep's edits, so there is nothing to discard.")
 
         app.buttons["lead.close"].tap()
-        XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Done should close the review sheet.")
+        XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: .screenTransition), "Done should close the review sheet.")
         XCTAssertFalse(app.buttons["lead.discard"].exists, "Closing an untouched sheet must not ask to discard.")
     }
 
@@ -52,7 +52,7 @@ final class MidExtractionReviewUITests: XCTestCase {
         XCTAssertEqual(app.textFields["lead.lastName"].value as? String, "Lovelace")
 
         app.buttons["lead.save"].tap()
-        XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Save should close the review sheet.")
+        XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: .screenTransition), "Save should close the review sheet.")
         app.buttons["capture.done"].tapWhenHittable()
         openLeads()
         expectSavedLead(company: "Northwind", "after Save")
@@ -76,7 +76,7 @@ final class MidExtractionReviewUITests: XCTestCase {
         app.buttons["lead.keyboardDone"].tapWhenHittable()
         XCTAssertNotEqual(firstName.value as? String, "Ada", "Save must happen before extraction lands.")
         app.buttons["lead.save"].tap()
-        XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Save should close the review sheet.")
+        XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: .screenTransition), "Save should close the review sheet.")
         app.buttons["capture.done"].tapWhenHittable()
         openLeads()
 
@@ -101,7 +101,7 @@ final class MidExtractionReviewUITests: XCTestCase {
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
         createButton.tapWhenHittable()
         let nameField = app.textFields["createEvent.name"]
-        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(nameField.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -110,13 +110,13 @@ final class MidExtractionReviewUITests: XCTestCase {
 
         app.buttons["event.scan"].tap()
         let shutter = app.buttons["capture.shutter"]
-        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition), "Shutter missing.")
         shutter.tapWhenHittable()
         let chip = app.buttons["capture.recent.review"].firstMatch
-        XCTAssertTrue(chip.waitForExistence(timeout: 5), "Capture strip chip missing.")
+        XCTAssertTrue(chip.waitForExistence(timeout: .screenTransition), "Capture strip chip missing.")
         chip.tap()
         let firstName = app.textFields["lead.firstName"]
-        XCTAssertTrue(firstName.waitForExistence(timeout: 5), "Review sheet did not open.")
+        XCTAssertTrue(firstName.waitForExistence(timeout: .screenTransition), "Review sheet did not open.")
         return firstName
     }
 
@@ -130,7 +130,7 @@ final class MidExtractionReviewUITests: XCTestCase {
 
     private func openLeads() {
         let leadsLink = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing.")
+        XCTAssertTrue(leadsLink.waitForExistence(timeout: .screenTransition), "View leads action missing.")
         leadsLink.tapWhenHittable()
     }
 

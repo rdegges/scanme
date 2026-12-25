@@ -22,7 +22,7 @@ final class ExportUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -30,7 +30,7 @@ final class ExportUITests: XCTestCase {
 
         app.buttons["event.capture"].tapWhenHittable()
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.tap()
         first.typeOnceFocused("Ada")
         let save = app.buttons["capture.save"]
@@ -41,9 +41,9 @@ final class ExportUITests: XCTestCase {
 
     private func openExport() {
         let export = app.buttons["event.export"]
-        XCTAssertTrue(export.waitForExistence(timeout: 8), "owners see Export leads in the toolbar")
+        XCTAssertTrue(export.waitForExistence(timeout: .screenTransition), "owners see Export leads in the toolbar")
         export.tap()
-        XCTAssertTrue(app.staticTexts["export.footer"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["export.footer"].waitForExistence(timeout: .screenTransition))
     }
 
     func testOwnerExportsAndSeesTheShareSheet() {
@@ -76,7 +76,7 @@ extension ExportUITests {
         app.buttons["export.prepare"].tap()
         XCTAssertTrue(app.buttons["export.share"].waitForExistence(timeout: 10), "the export is prepared")
         let unsynced = app.staticTexts["export.unsynced"]
-        XCTAssertTrue(unsynced.waitForExistence(timeout: 5), "the unsent lead is named")
+        XCTAssertTrue(unsynced.waitForExistence(timeout: .screenTransition), "the unsent lead is named")
         XCTAssertTrue(unsynced.label.hasPrefix("1 lead on this phone has not reached the server"), unsynced.label)
         XCTAssertTrue(unsynced.label.hasSuffix("Connect, then tap Prepare again."), unsynced.label)
         XCTAssertTrue(app.staticTexts["export.footer"].label.contains("This file holds 0 leads."))
@@ -89,7 +89,7 @@ extension ExportUITests {
         XCTAssertLessThan(again.frame.maxY, share.frame.minY)
         again.tap()
         XCTAssertTrue(app.buttons["export.share"].waitForExistence(timeout: 10), "a new file is prepared")
-        XCTAssertTrue(app.staticTexts["export.unsynced"].waitForExistence(timeout: 5), "still offline: still named")
+        XCTAssertTrue(app.staticTexts["export.unsynced"].waitForExistence(timeout: .screenTransition), "still offline: still named")
     }
 
     /// The server rejected the capture: connecting will not help, so the sheet says it was rejected
@@ -101,7 +101,7 @@ extension ExportUITests {
         app.buttons["export.prepare"].tap()
         XCTAssertTrue(app.buttons["export.share"].waitForExistence(timeout: 10), "the export is prepared")
         let rejected = app.staticTexts["export.rejected"]
-        XCTAssertTrue(rejected.waitForExistence(timeout: 5))
+        XCTAssertTrue(rejected.waitForExistence(timeout: .screenTransition))
         XCTAssertEqual(rejected.label,
                        "1 lead was rejected by the server and is not in this file. Open it in the lead list to see why.")
         XCTAssertFalse(app.staticTexts["export.unsynced"].exists, "no 'connect' line for a rejected lead")

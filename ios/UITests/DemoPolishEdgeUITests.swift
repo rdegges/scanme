@@ -25,7 +25,7 @@ final class DemoPolishEdgeUITests: XCTestCase {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: chip)
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 10), .completed, "A row still shows \(chip.label).")
         row.tapWhenHittable()
-        XCTAssertTrue(app.staticTexts["Sync status: Synced"].waitForExistence(timeout: 5),
+        XCTAssertTrue(app.staticTexts["Sync status: Synced"].waitForExistence(timeout: .screenTransition),
                       "The lead screen must still say Synced.")
     }
 
@@ -35,7 +35,7 @@ final class DemoPolishEdgeUITests: XCTestCase {
         openNewEvent("Optional Booth")
         app.buttons["event.capture"].tapWhenHittable()
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.typeOnceFocused("Alex")
         let email = app.textFields["capture.email"]
         revealInForm(email)
@@ -43,17 +43,17 @@ final class DemoPolishEdgeUITests: XCTestCase {
         email.typeOnceFocused("alex@acme")
         app.buttons["capture.save"].tapWhenHittable()
         let error = app.descendants(matching: .any).matching(identifier: "capture.emailError").firstMatch
-        XCTAssertTrue(error.waitForExistence(timeout: 5), "A domain with no dot was accepted.")
+        XCTAssertTrue(error.waitForExistence(timeout: .screenTransition), "A domain with no dot was accepted.")
         XCTAssertTrue(app.navigationBars["New lead"].exists, "Save closed the form with a bad email.")
 
         XCTAssertTrue(email.waitUntil("exists == true AND hasKeyboardFocus == true", "keep focus",
                                       file: #filePath, line: #line))
         email.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "alex@acme".count))
-        XCTAssertTrue(error.waitForNonExistence(timeout: 5), "An empty email still shows the error.")
+        XCTAssertTrue(error.waitForNonExistence(timeout: .screenTransition), "An empty email still shows the error.")
         app.buttons["capture.save"].tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5), "A lead with no email did not save.")
+        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition), "A lead with no email did not save.")
         app.buttons["event.viewLeads"].tapWhenHittable()
-        XCTAssertTrue(app.staticTexts["Alex"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Alex"].waitForExistence(timeout: .screenTransition))
     }
 
     /// At the largest size the event screen prints its full name in the content (the bar says
@@ -63,7 +63,7 @@ final class DemoPolishEdgeUITests: XCTestCase {
         launch(largestText: true)
         openNewEvent(name)
         let title = app.descendants(matching: .any).matching(identifier: "event.title").firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.waitForExistence(timeout: .screenTransition))
         XCTAssertEqual(title.label, name)
         XCTAssertTrue(app.windows.firstMatch.frame.contains(title.frame), "The title runs off screen: \(title.frame)")
         try app.performAccessibilityAudit(for: [.textClipped]) { issue in
@@ -89,7 +89,7 @@ final class DemoPolishEdgeUITests: XCTestCase {
         XCTAssertFalse(menu.frame.intersects(warning.frame), "The warning covers the account menu.")
         shot("gate-events-warning-largest-text")
         warning.tapWhenHittable()
-        XCTAssertTrue(app.alerts["1 lead didn't sync"].waitForExistence(timeout: 5), "Tapping the warning explains it.")
+        XCTAssertTrue(app.alerts["1 lead didn't sync"].waitForExistence(timeout: .screenTransition), "Tapping the warning explains it.")
         app.alerts.buttons["OK"].tap()
     }
 
@@ -117,10 +117,10 @@ final class DemoPolishEdgeUITests: XCTestCase {
         XCTAssertTrue(tour.waitForExistence(timeout: 10), "The first-run tour did not appear.")
         for _ in 0..<3 { app.buttons["howItWorks.next"].tapWhenHittable() }
         let start = app.buttons["Start capturing"]
-        XCTAssertTrue(start.waitForExistence(timeout: 5), "The last card has no Start capturing button.")
+        XCTAssertTrue(start.waitForExistence(timeout: .screenTransition), "The last card has no Start capturing button.")
         start.tap()
-        XCTAssertTrue(tour.waitForNonExistence(timeout: 5), "Start capturing did not end the tour.")
-        XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 5), "The events home is behind it.")
+        XCTAssertTrue(tour.waitForNonExistence(timeout: .screenTransition), "Start capturing did not end the tour.")
+        XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: .screenTransition), "The events home is behind it.")
     }
 
     // MARK: - Helpers
@@ -142,7 +142,7 @@ final class DemoPolishEdgeUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10), "Events home did not appear.")
         create.tap()
         let field = app.textFields["createEvent.name"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(field.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         field.tap()
         field.typeOnceFocused(name)
         app.buttons["createEvent.submit"].tapWhenHittable()
@@ -155,7 +155,7 @@ final class DemoPolishEdgeUITests: XCTestCase {
         for _ in 0..<4 where !capture.isHittable { app.swipeUp() }
         capture.tapWhenHittable()
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.typeOnceFocused(name)
         if let company {
             app.keyboards.buttons["next"].tapWhenHittable()
@@ -164,7 +164,7 @@ final class DemoPolishEdgeUITests: XCTestCase {
             app.textFields["capture.company"].typeOnceFocused(company)
         }
         app.buttons["capture.save"].tapWhenHittable()
-        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5), "Save did not return to the event.")
+        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition), "Save did not return to the event.")
     }
 
     /// Form rows are built only near the screen, so drag the form (in its right margin, above the

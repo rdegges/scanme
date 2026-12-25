@@ -24,7 +24,7 @@ final class LocalDataUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
         let field = app.textFields["createEvent.name"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.waitForExistence(timeout: .screenTransition))
         field.tap()
         field.typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
@@ -39,11 +39,11 @@ final class LocalDataUITests: XCTestCase {
     private func captureLead(named first: String, returnsToEvent: Bool = true) {
         app.buttons["event.capture"].tap()
         let field = app.textFields["capture.firstName"]
-        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        XCTAssertTrue(field.waitForExistence(timeout: .screenTransition))
         field.tap()
         field.typeOnceFocused(first)
         let save = app.buttons["capture.save"]
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.waitForExistence(timeout: .screenTransition))
         save.tap()
         guard returnsToEvent else {
             guard !app.staticTexts["signin.notice"].waitForExistence(timeout: 3) else { return }
@@ -51,7 +51,7 @@ final class LocalDataUITests: XCTestCase {
             if leads.waitForExistence(timeout: 5), leads.isHittable { leads.tap() }
             return
         }
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 8), "back on event detail")
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition), "back on event detail")
     }
 
     private func openSettings() {
@@ -66,14 +66,14 @@ final class LocalDataUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: .screenTransition), "account menu")
         menu.tapWhenHittable()
         let settings = app.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.waitForExistence(timeout: .screenTransition))
         settings.tapWhenHittable()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: .screenTransition))
     }
 
     private func deviceLeadsLabel() -> String {
         let row = app.staticTexts["settings.deviceLeads"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: .screenTransition))
         return row.label + " " + (row.value as? String ?? "")
     }
 
@@ -96,10 +96,10 @@ final class LocalDataUITests: XCTestCase {
         let signOut = app.buttons["settings.signOut"]
         var scrolls = 0
         while !signOut.exists, scrolls < 4 { app.swipeUp(); scrolls += 1 }
-        XCTAssertTrue(signOut.waitForExistence(timeout: 5), "sign-out button (below the fold in Settings)")
+        XCTAssertTrue(signOut.waitForExistence(timeout: .screenTransition), "sign-out button (below the fold in Settings)")
         signOut.tap()
         let warning = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "2 unsynced leads will be lost")).firstMatch
-        XCTAssertTrue(warning.waitForExistence(timeout: 5), "the confirmation names what is lost")
+        XCTAssertTrue(warning.waitForExistence(timeout: .screenTransition), "the confirmation names what is lost")
         // The dialog exposes its destructive action twice (sheet + accessibility mirror); tap one.
         app.buttons["settings.signOut.confirm"].firstMatch.tap()
         devSignIn()

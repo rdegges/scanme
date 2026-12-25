@@ -4,10 +4,10 @@ import XCTest
 /// descendant has keyboard focus" when focus has not landed yet, which happens on slow hosted
 /// runners after a tap or a keyboard Next. These helpers wait for focus first.
 extension XCUIElement {
-    // Reading hasKeyboardFocus or isHittable on a missing element fails the test at once, and a
-    // row that Next scrolls to can join the tree a moment late. So check `exists` first.
+    // Reading hasKeyboardFocus on a missing element fails the test at once, and a row that Next
+    // scrolls to can join the tree a moment late. So check `exists` first. Hittability has its own
+    // wait, `waitUntilHittable` in XCUIElement+Tapping.swift.
     private static let focused = "exists == true AND hasKeyboardFocus == true"
-    static let hittable = "exists == true AND isHittable == true"
 
     /// Types `text` once this element has keyboard focus. It never taps; the caller gives focus, so a tap that misses still fails the test.
     func typeOnceFocused(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -21,7 +21,7 @@ extension XCUIElement {
     func typeAfterMovingFocus(with key: XCUIElement, _ text: String,
                               file: StaticString = #filePath, line: UInt = #line) {
         // A key tapped while it has no hit point (mid keyboard update) sends the tap nowhere.
-        guard key.waitUntil(Self.hittable, "become hittable", file: file, line: line) else { return }
+        guard key.waitUntilHittable(file: file, line: line) else { return }
         key.tap()
         guard waitUntil(Self.focused, "get keyboard focus after tapping \(key)",
                         file: file, line: line) else { return }
@@ -42,7 +42,9 @@ extension XCUIElement {
     }
 
     /// Checks `format` at once, then polls it for up to `timeout`. Fails the test if it never holds.
-    func waitUntil(_ format: String, _ goal: String, timeout: TimeInterval = 5,
+    /// Do not pass it a predicate on `isHittable`: that read can fail the test instead of returning
+    /// false. Use `waitUntilHittable` instead.
+    func waitUntil(_ format: String, _ goal: String, timeout: TimeInterval = .screenTransition,
                    file: StaticString, line: UInt) -> Bool {
         let predicate = NSPredicate(format: format)
         if predicate.evaluate(with: self) { return true }

@@ -100,7 +100,7 @@ final class LeaderboardUITests: XCTestCase {
         launch()
         openStats()
         let formula = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "How points work")).firstMatch
-        XCTAssertTrue(formula.waitForExistence(timeout: 5), "Top Score lost its points rule.")
+        XCTAssertTrue(formula.waitForExistence(timeout: .screenTransition), "Top Score lost its points rule.")
         XCTAssertEqual(formula.label, "How points work: 1 for each lead with an email, or a name and company, "
                        + "2 for each lead with notes, 3 for each hot lead, 2 for each lead with an answered event question.")
         for board in ["Best Notes", "Most Hot"] {
@@ -108,7 +108,7 @@ final class LeaderboardUITests: XCTestCase {
             expectGone(formula, "\(board) still shows the points rule.")
         }
         select("Top Score")
-        XCTAssertTrue(formula.waitForExistence(timeout: 5), "The points rule did not come back on Top Score.")
+        XCTAssertTrue(formula.waitForExistence(timeout: .screenTransition), "The points rule did not come back on Top Score.")
     }
 
     /// The empty state is the whole leaderboard card on an empty board, so audit it for contrast,
@@ -163,7 +163,7 @@ final class LeaderboardUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10), "Events home did not appear.")
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         name.tap()
         name.typeOnceFocused("Leaderboard Booth")
         app.buttons["createEvent.submit"].tap()
@@ -171,7 +171,7 @@ final class LeaderboardUITests: XCTestCase {
         let stats = app.buttons["event.stats"]
         reveal(stats)
         stats.tap()
-        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 5), "Stats screen did not appear.")
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: .screenTransition), "Stats screen did not appear.")
     }
 
     private func select(_ category: String) {
@@ -207,7 +207,7 @@ final class LeaderboardUITests: XCTestCase {
 
     /// Scroll until the element can be tapped; the stats screen is long at large text sizes.
     private func reveal(_ element: XCUIElement) {
-        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(element) missing.")
+        XCTAssertTrue(element.waitForExistence(timeout: .screenTransition), "\(element) missing.")
         for _ in 0..<8 where !element.isHittable { app.swipeUp() }
         XCTAssertTrue(element.isHittable, "\(element) is not reachable.")
     }

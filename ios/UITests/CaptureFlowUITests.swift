@@ -43,7 +43,7 @@ final class CaptureFlowUITests: XCTestCase {
             "Expected to land on the Events home with auth bypassed."
         )
         XCTAssertTrue(
-            app.buttons["events.empty.create"].waitForExistence(timeout: 5),
+            app.buttons["events.empty.create"].waitForExistence(timeout: .screenTransition),
             "Expected the empty-state Create Event button on a fresh in-memory session."
         )
     }
@@ -60,9 +60,10 @@ final class CaptureFlowUITests: XCTestCase {
         createButton.tap()
 
         let nameField = app.textFields["createEvent.name"]
-        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(nameField.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         nameField.tap()
         nameField.typeOnceFocused(eventName)
+        XCTAssertTrue(nameField.waitForValue(eventName), "The event name holds \(String(describing: nameField.value)).")
         app.buttons["createEvent.submit"].tap()
 
         // 2. The new event appears in the list; open it.
@@ -71,7 +72,7 @@ final class CaptureFlowUITests: XCTestCase {
 
         // 3. Open the capture form.
         let captureLink = app.buttons["event.capture"]
-        XCTAssertTrue(captureLink.waitForExistence(timeout: 5), "Capture lead action missing on event detail.")
+        XCTAssertTrue(captureLink.waitForExistence(timeout: .screenTransition), "Capture lead action missing on event detail.")
         captureLink.tap()
         expectScreen(app.navigationBars["New lead"], "capture form (after tapping Capture lead)")
 
@@ -80,6 +81,8 @@ final class CaptureFlowUITests: XCTestCase {
         // recycles the Form's cells and makes typing flaky in XCUITest, and email is not asserted
         // below. Email/normalization stay covered by the ScanmeKit unit checks + backend pytest.
         type(into: "capture.firstName", "Ada")
+        XCTAssertTrue(app.textFields["capture.firstName"].waitForValue("Ada"),
+                      "capture.firstName did not keep the typed text.")
         // Tap each field instead of using the keyboard's Next key. On hosted runners the Next key
         // often did not become hittable, or did not move focus. ManualEntryEdgeUITests
         // and ManualEntryLayoutUITests still cover the Next-key focus chain.
@@ -91,7 +94,7 @@ final class CaptureFlowUITests: XCTestCase {
             app.buttons["capture.keyboardDone"].tapWhenHittable()
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition), "Keyboard did not hide before \(key).")
             let field = app.textFields["capture." + key]
-            XCTAssertTrue(field.waitForExistence(timeout: 5), "Text field capture.\(key) not found.")
+            XCTAssertTrue(field.waitForExistence(timeout: .screenTransition), "Text field capture.\(key) not found.")
             var scrolls = 0
             while field.frame.maxY >= saveBar.frame.minY - 8, scrolls < 4 {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.43))
@@ -111,34 +114,34 @@ final class CaptureFlowUITests: XCTestCase {
         app.buttons["capture.keyboardDone"].tapWhenHittable()
         let hotToggle = app.buttons["capture.hot"]
         var scrolls = 0
-        while !hotToggle.isHittable, scrolls < 8 {
+        while !hotToggle.isHittableNow, scrolls < 8 {
             app.swipeUp()
             scrolls += 1
         }
-        XCTAssertTrue(hotToggle.waitForExistence(timeout: 5), "Hot-lead toggle missing.")
+        XCTAssertTrue(hotToggle.waitForExistence(timeout: .screenTransition), "Hot-lead toggle missing.")
         hotToggle.tap()
 
         let saveButton = app.buttons["capture.save"]
-        XCTAssertTrue(saveButton.waitForExistence(timeout: 5), "Save button missing.")
+        XCTAssertTrue(saveButton.waitForExistence(timeout: .screenTransition), "Save button missing.")
         let saveEnabled = saveButton.isEnabled
         XCTAssertTrue(saveEnabled, "Save should be enabled once the lead has content.")
         saveButton.tap()
 
         // 5. Back on event detail, open the lead list and verify the captured lead synced.
         let leadsLink = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing after save.")
+        XCTAssertTrue(leadsLink.waitForExistence(timeout: .screenTransition), "View leads action missing after save.")
         leadsLink.tap()
 
         XCTAssertTrue(
-            app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 5),
+            app.staticTexts["Ada Lovelace"].waitForExistence(timeout: .screenTransition),
             "Captured lead did not appear in the lead list."
         )
         XCTAssertTrue(
-            app.staticTexts["Analytical Engines"].waitForExistence(timeout: 5),
+            app.staticTexts["Analytical Engines"].waitForExistence(timeout: .screenTransition),
             "Captured lead's company did not appear in the lead list."
         )
         XCTAssertTrue(
-            app.images["Hot lead"].waitForExistence(timeout: 5),
+            app.images["Hot lead"].waitForExistence(timeout: .screenTransition),
             "Hot-lead flame should show on the captured lead."
         )
         // The status chip overrides its label via `.accessibilityLabel("Sync status: …")`. A synced
@@ -161,7 +164,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
         createButton.tap()
         let nameField = app.textFields["createEvent.name"]
-        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(nameField.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -169,25 +172,22 @@ final class CaptureFlowUITests: XCTestCase {
         expectScreen(app.navigationBars[eventName], "event detail")
 
         let scan = app.buttons["event.scan"]
-        XCTAssertTrue(scan.waitForExistence(timeout: 5), "Scan a badge action missing.")
+        XCTAssertTrue(scan.waitForExistence(timeout: .screenTransition), "Scan a badge action missing.")
         scan.tap()
 
         // The sample capture source is ready as soon as the screen appears; wait for the
         // shutter to be hittable (it's disabled until the source reports ready), then capture.
         let shutter = app.buttons["capture.shutter"]
-        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
-        let hittable = NSPredicate(format: "isHittable == true")
-        let shutterReady = expectation(for: hittable, evaluatedWith: shutter)
-        wait(for: [shutterReady], timeout: 5)
-        shutter.tap()
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition), "Shutter missing.")
+        shutter.tapWhenHittable()
 
         // Continuous capture stays in the scanner (a live "recent captures" chip appears); the rep
         // taps Done to leave the loop. The photo lead extracts + merges in the background.
         let done = app.buttons["capture.done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 5), "Done button missing in the capture loop.")
+        XCTAssertTrue(done.waitForExistence(timeout: .screenTransition), "Done button missing in the capture loop.")
         done.tap()
         let leadsLink = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing after capture.")
+        XCTAssertTrue(leadsLink.waitForExistence(timeout: .screenTransition), "View leads action missing after capture.")
         leadsLink.tap()
 
         // FakeAPI simulates Claude extraction filling the empty photo lead's fields.
@@ -209,7 +209,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
         createButton.tap()
         let nameField = app.textFields["createEvent.name"]
-        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(nameField.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -217,15 +217,14 @@ final class CaptureFlowUITests: XCTestCase {
         expectScreen(app.navigationBars[eventName], "event detail")
 
         let scan = app.buttons["event.scan"]
-        XCTAssertTrue(scan.waitForExistence(timeout: 5), "Scan a badge action missing.")
+        XCTAssertTrue(scan.waitForExistence(timeout: .screenTransition), "Scan a badge action missing.")
         scan.tap()
         let shutter = app.buttons["capture.shutter"]
-        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
-        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
-        shutter.tap()
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition), "Shutter missing.")
+        shutter.tapWhenHittable()
 
         let chip = app.buttons["capture.recent.review"].firstMatch
-        XCTAssertTrue(chip.waitForExistence(timeout: 5), "Capture strip chip missing.")
+        XCTAssertTrue(chip.waitForExistence(timeout: .screenTransition), "Capture strip chip missing.")
         let named = expectation(for: NSPredicate(format: "label CONTAINS 'Ada Lovelace'"), evaluatedWith: chip)
         if XCTWaiter().wait(for: [named], timeout: 12) != .completed {
             XCTFail("Capture strip should show the extracted name; it shows \"\(chip.label)\".")
@@ -243,7 +242,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
         createButton.tapWhenHittable()
         let nameField = app.textFields["createEvent.name"]
-        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(nameField.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -252,11 +251,10 @@ final class CaptureFlowUITests: XCTestCase {
 
         app.buttons["event.scan"].tap()
         let shutter = app.buttons["capture.shutter"]
-        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
-        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
-        shutter.tap()
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition), "Shutter missing.")
+        shutter.tapWhenHittable()
         let chip = app.buttons["capture.recent.review"].firstMatch
-        XCTAssertTrue(chip.waitForExistence(timeout: 5), "Capture strip chip missing.")
+        XCTAssertTrue(chip.waitForExistence(timeout: .screenTransition), "Capture strip chip missing.")
         let named = expectation(for: NSPredicate(format: "label CONTAINS 'Ada Lovelace'"), evaluatedWith: chip)
         XCTAssertEqual(XCTWaiter().wait(for: [named], timeout: 12), .completed, "Strip shows \"\(chip.label)\".")
         attachScreenshot("needs-review-capture-strip")
@@ -266,7 +264,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(toReview.waitForExistence(timeout: 12), "The event should count one lead to review.")
         app.buttons["event.viewLeads"].tap()
         XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 12), "The list should show the extracted name.")
-        XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: 5), "The row should carry the review marker.")
+        XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: .screenTransition), "The row should carry the review marker.")
         XCTAssertFalse(app.staticTexts["Lead"].exists, "No unnamed placeholder row should remain.")
         attachScreenshot("needs-review-lead-list")
     }
@@ -285,7 +283,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
         createButton.tapWhenHittable()
         let nameField = app.textFields["createEvent.name"]
-        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(nameField.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -300,32 +298,31 @@ final class CaptureFlowUITests: XCTestCase {
         }
         app.buttons["editEvent.fields"].tapWhenHittable()
         let label = app.textFields["fields.label"]
-        XCTAssertTrue(label.waitForExistence(timeout: 5), "Custom fields screen did not appear.")
+        XCTAssertTrue(label.waitForExistence(timeout: .screenTransition), "Custom fields screen did not appear.")
         label.tap()
         label.typeOnceFocused("Product interest\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         let required = app.switches["fields.required"]
-        XCTAssertTrue(required.waitUntil(XCUIElement.hittable, "become hittable", file: #filePath, line: #line))
+        XCTAssertTrue(required.waitUntilHittable())
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(required.waitForValue("1"), "the question is required before it is created")
         app.buttons["fields.add"].tap()
-        XCTAssertTrue(app.staticTexts["Product interest"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Product interest"].waitForExistence(timeout: .screenTransition))
         app.navigationBars["Custom fields"].buttons["Edit Event"].tapWhenHittable()
-        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: .screenTransition))
         app.navigationBars["Edit Event"].buttons["Cancel"].tapWhenHittable()
         expectScreen(app.navigationBars[eventName], "event detail after adding the question")
 
         // Scan, then open the chip at once, while the badge is still extracting.
         app.buttons["event.scan"].tapWhenHittable()
         let shutter = app.buttons["capture.shutter"]
-        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
-        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
-        shutter.tap()
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition), "Shutter missing.")
+        shutter.tapWhenHittable()
         let chip = app.buttons["capture.recent.review"].firstMatch
-        XCTAssertTrue(chip.waitForExistence(timeout: 5), "Capture strip chip missing.")
+        XCTAssertTrue(chip.waitForExistence(timeout: .screenTransition), "Capture strip chip missing.")
         chip.tapWhenHittable()
         let firstName = app.textFields["lead.firstName"]
-        XCTAssertTrue(firstName.waitForExistence(timeout: 5), "Review sheet did not open.")
+        XCTAssertTrue(firstName.waitForExistence(timeout: .screenTransition), "Review sheet did not open.")
         XCTAssertNotEqual(firstName.value as? String, "Ada", "The sheet must open before extraction lands.")
 
         // Extraction lands on the record while the sheet is open: the card offers the extracted email.
@@ -333,24 +330,24 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: 20),
                       "The extraction should land while the review sheet is open.")
         let filled = expectation(for: NSPredicate(format: "value == 'Ada'"), evaluatedWith: firstName)
-        let formTookExtraction = XCTWaiter().wait(for: [filled], timeout: 5)
+        let formTookExtraction = XCTWaiter().wait(for: [filled], timeout: .dataSettled)
         attachScreenshot("mid-extraction-review-after-landing")
 
         // Answer the required question, then save.
         let answer = app.textFields["custom.product_interest"]
         var scrolls = 0
         while !answer.isHittable, scrolls < 6 { app.swipeUp(); scrolls += 1 }
-        XCTAssertTrue(answer.waitForExistence(timeout: 5), "Required question missing in the review sheet.")
+        XCTAssertTrue(answer.waitForExistence(timeout: .screenTransition), "Required question missing in the review sheet.")
         answer.tapWhenHittable()
         answer.typeOnceFocused("Platform")
         app.buttons["lead.keyboardDone"].tapWhenHittable()
         app.buttons["lead.save"].tapWhenHittable()
-        XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: 5), "Save should close the review sheet.")
+        XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: .screenTransition), "Save should close the review sheet.")
         app.buttons["capture.done"].tapWhenHittable()
 
         // The phone keeps the extracted contact.
         let leadsLink = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing.")
+        XCTAssertTrue(leadsLink.waitForExistence(timeout: .screenTransition), "View leads action missing.")
         leadsLink.tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 10),
                       "The saved lead lost its extracted name.")
@@ -397,7 +394,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
         createButton.tap()
         let nameField = app.textFields["createEvent.name"]
-        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(nameField.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -407,15 +404,14 @@ final class CaptureFlowUITests: XCTestCase {
         // Scan a badge -> FakeAPI fills the lead's fields (Ada Lovelace / Analytical Engines).
         app.buttons["event.scan"].tap()
         let shutter = app.buttons["capture.shutter"]
-        XCTAssertTrue(shutter.waitForExistence(timeout: 5), "Shutter missing.")
-        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 5)
-        shutter.tap()
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition), "Shutter missing.")
+        shutter.tapWhenHittable()
         let done = app.buttons["capture.done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 5), "Done button missing in the capture loop.")
+        XCTAssertTrue(done.waitForExistence(timeout: .screenTransition), "Done button missing in the capture loop.")
         done.tap()
 
         let leadsLink = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leadsLink.waitForExistence(timeout: 5), "View leads action missing.")
+        XCTAssertTrue(leadsLink.waitForExistence(timeout: .screenTransition), "View leads action missing.")
         leadsLink.tap()
         let row = app.staticTexts["Ada Lovelace"]
         XCTAssertTrue(row.waitForExistence(timeout: 12), "Extracted lead should appear.")
@@ -428,7 +424,7 @@ final class CaptureFlowUITests: XCTestCase {
 
         // Back on the lead list, the row reflects the edit (the @Query store updated).
         XCTAssertTrue(
-            app.staticTexts["Northwind Labs"].waitForExistence(timeout: 8),
+            app.staticTexts["Northwind Labs"].waitForExistence(timeout: .screenTransition),
             "Edited company should show in the lead list."
         )
     }
@@ -444,7 +440,7 @@ final class CaptureFlowUITests: XCTestCase {
         XCTAssertTrue(createButton.waitForExistence(timeout: 10), "Events home did not appear.")
         createButton.tap()
         let nameField = app.textFields["createEvent.name"]
-        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(nameField.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         nameField.tap()
         nameField.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -452,24 +448,24 @@ final class CaptureFlowUITests: XCTestCase {
         expectScreen(app.navigationBars[eventName], "event detail")
 
         let statsLink = app.buttons["event.stats"]
-        XCTAssertTrue(statsLink.waitForExistence(timeout: 5), "Leaderboard & stats action missing.")
+        XCTAssertTrue(statsLink.waitForExistence(timeout: .screenTransition), "Leaderboard & stats action missing.")
         statsLink.tap()
         expectScreen(app.navigationBars["Stats"], "stats screen")
 
         // Personal + event numbers rendered.
-        XCTAssertTrue(anyElement("stats.myLeads").waitForExistence(timeout: 5), "Personal leads tile missing.")
+        XCTAssertTrue(anyElement("stats.myLeads").waitForExistence(timeout: .screenTransition), "Personal leads tile missing.")
         XCTAssertTrue(anyElement("stats.totalLeads").exists, "Event total leads missing.")
 
         // Leaderboard: top standing, the caller's rank, and the category control all render.
-        XCTAssertTrue(anyElement("standing.1").waitForExistence(timeout: 5), "Top standing missing.")
+        XCTAssertTrue(anyElement("standing.1").waitForExistence(timeout: .screenTransition), "Top standing missing.")
         XCTAssertTrue(anyElement("leaderboard.myRank").exists, "Your-rank row missing.")
 
         // Switch category; the board should re-render under the new category.
         let bestNotes = app.buttons["Best Notes"]
-        XCTAssertTrue(bestNotes.waitForExistence(timeout: 5), "Best Notes category missing.")
+        XCTAssertTrue(bestNotes.waitForExistence(timeout: .screenTransition), "Best Notes category missing.")
         bestNotes.tap()
         XCTAssertTrue(
-            anyElement("standing.1").waitForExistence(timeout: 5),
+            anyElement("standing.1").waitForExistence(timeout: .screenTransition),
             "Standings should still render after switching category."
         )
     }
@@ -483,7 +479,7 @@ final class CaptureFlowUITests: XCTestCase {
             "App should still reach the Events home while offline."
         )
         XCTAssertTrue(
-            anyElement("offline.banner").waitForExistence(timeout: 5),
+            anyElement("offline.banner").waitForExistence(timeout: .screenTransition),
             "The offline banner should be visible when launched offline."
         )
     }
@@ -516,9 +512,9 @@ final class CaptureFlowUITests: XCTestCase {
     private func type(into identifier: String, _ text: String,
                       file: StaticString = #filePath, line: UInt = #line) {
         let field = app.textFields[identifier]
-        XCTAssertTrue(field.waitForExistence(timeout: 8), "Text field \(identifier) not found.")
+        XCTAssertTrue(field.waitForExistence(timeout: .screenTransition), "Text field \(identifier) not found.")
         field.tap()
-        _ = app.keyboards.element.waitForExistence(timeout: 4)
+        _ = app.keyboards.element.waitForExistence(timeout: .screenTransition)
         app.textFields[identifier].typeOnceFocused(text, file: file, line: line)
     }
 
@@ -526,9 +522,9 @@ final class CaptureFlowUITests: XCTestCase {
     private func clearAndType(into identifier: String, _ text: String,
                               file: StaticString = #filePath, line: UInt = #line) {
         let field = app.textFields[identifier]
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "Text field \(identifier) not found.")
+        XCTAssertTrue(field.waitForExistence(timeout: .screenTransition), "Text field \(identifier) not found.")
         field.tap()
-        _ = app.keyboards.element.waitForExistence(timeout: 4)
+        _ = app.keyboards.element.waitForExistence(timeout: .screenTransition)
         let current = (field.value as? String) ?? ""
         if !current.isEmpty {
             let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count)

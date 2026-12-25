@@ -29,7 +29,7 @@ final class RefreshFailedUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused(eventName)
         app.buttons["createEvent.submit"].tap()
@@ -50,7 +50,7 @@ final class RefreshFailedUITests: XCTestCase {
     /// slow runner still leaves the first Retry failing; recovery then takes one or two more taps.
     private func retryThroughOneFailureToRecovery(_ id: String) {
         let retry = app.buttons["\(id).refreshRetry"]
-        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertTrue(retry.waitForExistence(timeout: .screenTransition))
         retry.tap()
         sleep(2)  // the failing read lands
         XCTAssertTrue(notice(id).exists, "still failing: the notice stays")
@@ -110,7 +110,7 @@ final class RefreshFailedUITests: XCTestCase {
         launch(listFails: "1:3")
         openEvent("Patchy List")
         let leads = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leads.waitForExistence(timeout: 5))
+        XCTAssertTrue(leads.waitForExistence(timeout: .screenTransition))
         XCTAssertFalse(notice("event").exists, "read 1, the event screen's, succeeded")
         leads.tap()
         XCTAssertTrue(notice("leads").waitForExistence(timeout: 10), "read 2, the list's, failed")
@@ -122,7 +122,7 @@ final class RefreshFailedUITests: XCTestCase {
         launch(listFails: "1:3")
         openEvent("Patchy Stats")
         let stats = app.buttons["event.stats"]
-        XCTAssertTrue(stats.waitForExistence(timeout: 5))
+        XCTAssertTrue(stats.waitForExistence(timeout: .screenTransition))
         stats.tapWhenHittable()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "leaderboard.myRank").firstMatch.waitForExistence(timeout: 10), "stats read 1 loaded")
         let scroll = app.scrollViews.firstMatch

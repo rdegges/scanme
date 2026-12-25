@@ -31,7 +31,7 @@ final class ManualEntryLayoutUITests: XCTestCase {
         XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 10))
         app.buttons["events.empty.create"].tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused("Layout Expo")
         app.buttons["createEvent.submit"].tap()
@@ -42,7 +42,7 @@ final class ManualEntryLayoutUITests: XCTestCase {
         let form = app.collectionViews.firstMatch
         let save = app.buttons["capture.save"]
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.tap()
         first.typeOnceFocused("Ada")
         app.textFields["capture.lastName"].typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Lovelace")
@@ -76,11 +76,11 @@ final class ManualEntryLayoutUITests: XCTestCase {
         shot(shotName + "-filled")
 
         save.tap()
-        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.viewLeads"].tap()
-        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: .screenTransition))
         app.staticTexts["Ada Lovelace"].tap()
-        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: .screenTransition))
         for (key, value) in [("company", "Analytical Engines"), ("jobTitle", "Mathematician"),
                              ("email", "ada@example.com")] {
             let saved = app.textFields["lead." + key]

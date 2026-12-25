@@ -30,7 +30,7 @@ final class AccessibilityUITests: XCTestCase {
         // Create-event sheet.
         app.buttons["events.empty.create"].tap()
         let nameField = app.textFields["createEvent.name"]
-        XCTAssertTrue(nameField.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(nameField.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         try auditDescriptions()
         nameField.tap()
         nameField.typeOnceFocused("A11y Event")
@@ -44,7 +44,7 @@ final class AccessibilityUITests: XCTestCase {
 
         // Manual capture form.
         app.buttons["event.capture"].tap()
-        XCTAssertTrue(app.navigationBars["New lead"].waitForExistence(timeout: 5),
+        XCTAssertTrue(app.navigationBars["New lead"].waitForExistence(timeout: .screenTransition),
                       "Capture form did not appear.")
         try auditDescriptions()
         app.navigationBars.buttons["Cancel"].tap()
@@ -56,20 +56,20 @@ final class AccessibilityUITests: XCTestCase {
         try auditDescriptions()
         // Lead detail as a contact card (quick actions, attribution, delete).
         app.staticTexts["Grace Hopper"].tap()
-        XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: 5), "Lead detail did not appear.")
+        XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: .screenTransition), "Lead detail did not appear.")
         try auditDescriptions()
         app.navigationBars.buttons["Leads"].tap()  // Back, not Save
-        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: .screenTransition))
         app.segmentedControls["leads.filter"].buttons["Needs review"].tap()
-        XCTAssertTrue(app.staticTexts["Nothing needs review"].waitForExistence(timeout: 5), "Filter empty state did not appear.")
+        XCTAssertTrue(app.staticTexts["Nothing needs review"].waitForExistence(timeout: .screenTransition), "Filter empty state did not appear.")
         try auditDescriptions()
         app.navigationBars.buttons.firstMatch.tap()
 
         // Stats & leaderboard.
         let stats = app.buttons["event.stats"]
-        XCTAssertTrue(stats.waitForExistence(timeout: 5), "Stats action missing.")
+        XCTAssertTrue(stats.waitForExistence(timeout: .screenTransition), "Stats action missing.")
         stats.tap()
-        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 5),
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: .screenTransition),
                       "Stats screen did not appear.")
         try auditDescriptions()
     }
