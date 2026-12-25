@@ -37,7 +37,7 @@ final class LocalBackendUITests: XCTestCase {
         XCTAssertTrue(app.buttons["signin.settings"].waitForExistence(timeout: 30))
         app.buttons["signin.settings"].tap()
         let server = app.textFields["settings.serverURL"]
-        XCTAssertTrue(server.waitForExistence(timeout: 5))
+        XCTAssertTrue(server.waitForExistence(timeout: .screenTransition))
         if app.buttons["settings.serverURL.clear"].exists { app.buttons["settings.serverURL.clear"].tap() }
         server.tap()
         server.typeOnceFocused(rawURL)
@@ -52,7 +52,7 @@ final class LocalBackendUITests: XCTestCase {
             ? app.buttons["events.create"] : app.buttons["events.empty.create"]
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused(title)
         app.buttons["createEvent.keyboardDone"].tapWhenHittable()
@@ -75,7 +75,7 @@ final class LocalBackendUITests: XCTestCase {
         XCTAssertTrue(app.frame.contains(libraryPhoto.frame))
         libraryPhoto.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         // The picker takes several photos, so it confirms the selection with Add.
-        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: .screenTransition), app.debugDescription)
         app.buttons["Add"].tap()
         let qr = try await waitForLead(eventID) { $0["source_type"] as? String == "qr" }
         XCTAssertEqual(qr["first_name"] as? String, "Grace")
@@ -153,7 +153,7 @@ final class LocalBackendUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
 
         app.buttons["event.export"].tap()
-        XCTAssertTrue(app.staticTexts["export.footer"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["export.footer"].waitForExistence(timeout: .screenTransition))
         app.buttons["export.prepare"].tap()
         XCTAssertTrue(app.buttons["export.share"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["export.footer"].label.contains("This file holds 3 leads."))
@@ -179,7 +179,7 @@ final class LocalBackendUITests: XCTestCase {
         let original = app.buttons["lead.photo.open"]
         XCTAssertTrue(original.waitForExistence(timeout: 15), "Fetch original after local data was removed")
         original.tap()
-        XCTAssertTrue(app.buttons["lead.photo.done"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["lead.photo.done"].waitForExistence(timeout: .screenTransition))
         app.buttons["lead.photo.zoomIn"].tap()
         shot("local-backend-remote-photo")
         app.buttons["lead.photo.done"].tap()
@@ -226,7 +226,7 @@ final class LocalBackendUITests: XCTestCase {
         XCTAssertTrue(app.buttons["signin.settings"].waitForExistence(timeout: 30))
         app.buttons["signin.settings"].tap()
         let server = app.textFields["settings.serverURL"]
-        XCTAssertTrue(server.waitForExistence(timeout: 5))
+        XCTAssertTrue(server.waitForExistence(timeout: .screenTransition))
         if app.buttons["settings.serverURL.clear"].exists { app.buttons["settings.serverURL.clear"].tap() }
         server.tap()
         server.typeOnceFocused(rawURL)
@@ -250,8 +250,7 @@ final class LocalBackendUITests: XCTestCase {
         app.buttons["event.scan"].tap()
         let shutter = app.buttons["capture.shutter"]
         XCTAssertTrue(shutter.waitForExistence(timeout: 10))
-        await fulfillment(of: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: shutter)], timeout: 10)
-        shutter.tap()
+        shutter.tapWhenHittable()
         let photo = try await waitForLead(eventID) {
             $0["source_type"] as? String == "photo" && $0["extraction_state"] as? String == "needs_review"
         }
@@ -267,7 +266,7 @@ final class LocalBackendUITests: XCTestCase {
         app.buttons["capture.done"].tap()
         openLeads()
         XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: .screenTransition))
         shot("local-backend-needs-review-list")
         app.navigationBars.buttons.firstMatch.tap()
 

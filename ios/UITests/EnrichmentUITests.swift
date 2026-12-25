@@ -26,18 +26,18 @@ final class EnrichmentUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused("Lookup Show")
         app.buttons["createEvent.submit"].tap()
         app.openCreatedEvent("Lookup Show")
         let viewLeads = app.buttons["event.viewLeads"]
-        XCTAssertTrue(viewLeads.waitForExistence(timeout: 5))
+        XCTAssertTrue(viewLeads.waitForExistence(timeout: .screenTransition))
         viewLeads.tap()
         let grace = app.staticTexts["Grace Hopper"]
         XCTAssertTrue(grace.waitForExistence(timeout: 10))
         grace.tap()
-        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: .screenTransition))
     }
 
     /// The lookup section sits below the contact fields; bring it on screen.
@@ -45,7 +45,7 @@ final class EnrichmentUITests: XCTestCase {
         let title = app.staticTexts["lead.enrichment.title"]
         var swipes = 0
         while !title.exists, swipes < 4 { app.swipeUp(); swipes += 1 }
-        XCTAssertTrue(title.waitForExistence(timeout: 5), "the lookup section shows")
+        XCTAssertTrue(title.waitForExistence(timeout: .screenTransition), "the lookup section shows")
         return title
     }
 
@@ -67,7 +67,7 @@ final class EnrichmentUITests: XCTestCase {
         launch(enrichment: "written", delay: 0, releaseFile: releaseFile)
         openGrace()
         let email = app.textFields["lead.email"]
-        XCTAssertTrue(email.waitForExistence(timeout: 5))
+        XCTAssertTrue(email.waitForExistence(timeout: .screenTransition))
         XCTAssertEqual(email.value as? String ?? "", "Add email address", "no email before the lookup lands")
 
         let title = lookupTitle()
@@ -93,16 +93,16 @@ final class EnrichmentUITests: XCTestCase {
         XCTAssertEqual(email.value as? String ?? "", "Add email address", "a review candidate is not written")
 
         let use = app.buttons["lead.enrichment.use"]
-        XCTAssertTrue(use.waitForExistence(timeout: 5))
+        XCTAssertTrue(use.waitForExistence(timeout: .screenTransition))
         use.tap()
         XCTAssertEqual(email.value as? String, "grace.hopper@usnavy.example", "Use this email fills the form")
-        XCTAssertTrue(use.waitForNonExistence(timeout: 5), "the button goes once the form holds the email")
-        XCTAssertTrue(app.buttons["lead.close"].waitForExistence(timeout: 5), "it is an unsaved change until Save")
+        XCTAssertTrue(use.waitForNonExistence(timeout: .screenTransition), "the button goes once the form holds the email")
+        XCTAssertTrue(app.buttons["lead.close"].waitForExistence(timeout: .screenTransition), "it is an unsaved change until Save")
 
         app.buttons["lead.save"].tap()
-        XCTAssertTrue(app.navigationBars["Leads"].waitForExistence(timeout: 5), "Save returns to the list")
+        XCTAssertTrue(app.navigationBars["Leads"].waitForExistence(timeout: .screenTransition), "Save returns to the list")
         app.staticTexts["Grace Hopper"].tapWhenHittable()
-        XCTAssertTrue(email.waitForExistence(timeout: 5))
+        XCTAssertTrue(email.waitForExistence(timeout: .screenTransition))
         XCTAssertEqual(email.value as? String, "grace.hopper@usnavy.example", "the saved email stays")
         _ = lookupTitle()
         XCTAssertFalse(app.buttons["lead.enrichment.use"].exists, "nothing left to use")
@@ -114,13 +114,13 @@ final class EnrichmentUITests: XCTestCase {
         let title = lookupTitle()
         XCTAssertTrue(waitForLabel(title, "Possible match, 86 percent confidence", timeout: 10), "got \(title.label)")
         let use = app.buttons["lead.enrichment.use"]
-        XCTAssertTrue(use.waitForExistence(timeout: 5))
+        XCTAssertTrue(use.waitForExistence(timeout: .screenTransition))
 
         let email = app.textFields["lead.email"]
         scrollDownToHittable(email)  // scroll: reaching the lookup section can leave Email under the nav bar
         email.tapWhenHittable()
         email.typeOnceFocused("  GRACE.Hopper@USNAVY.example ")
-        XCTAssertTrue(use.waitForNonExistence(timeout: 5), "the form already holds this email, so there is nothing to use")
+        XCTAssertTrue(use.waitForNonExistence(timeout: .screenTransition), "the form already holds this email, so there is nothing to use")
     }
 
     func testUseThisEmailClearsTheInvalidEmailError() {
@@ -135,7 +135,7 @@ final class EnrichmentUITests: XCTestCase {
         email.typeOnceFocused("not-an-email")
         app.buttons["lead.save"].tap()
         let error = app.staticTexts["Enter a valid email, or clear it."]
-        XCTAssertTrue(error.waitForExistence(timeout: 5), "Save refuses the invalid email")
+        XCTAssertTrue(error.waitForExistence(timeout: .screenTransition), "Save refuses the invalid email")
         app.buttons["lead.keyboardDone"].tapWhenHittable()
 
         let use = app.buttons["lead.enrichment.use"]
@@ -143,7 +143,7 @@ final class EnrichmentUITests: XCTestCase {
         while !use.isHittable, swipes < 4 { app.swipeUp(); swipes += 1 }
         use.tapWhenHittable()
         XCTAssertEqual(email.value as? String, "grace.hopper@usnavy.example", "the candidate replaces the invalid text")
-        XCTAssertTrue(error.waitForNonExistence(timeout: 5), "the stale validation error goes with it")
+        XCTAssertTrue(error.waitForNonExistence(timeout: .screenTransition), "the stale validation error goes with it")
     }
 }
 
@@ -173,7 +173,7 @@ final class EnrichmentLayoutUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused("Lookup Show")
         app.buttons["createEvent.submit"].tap()
@@ -182,7 +182,7 @@ final class EnrichmentLayoutUITests: XCTestCase {
         for _ in 0..<6 where !viewLeads.isHittable { app.swipeUp() }
         viewLeads.tapWhenHittable()
         app.staticTexts["Grace Hopper"].tapWhenHittable(timeout: 10)
-        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: .screenTransition))
     }
 
     /// Scrolls until `element` is fully visible.
@@ -264,7 +264,7 @@ final class EnrichmentLayoutUITests: XCTestCase {
         assertInsideWindow(parts)
         shot("enrichment-ax5-candidate-button")
         use.tap()
-        XCTAssertTrue(use.waitForNonExistence(timeout: 5), "the button works at this size")
+        XCTAssertTrue(use.waitForNonExistence(timeout: .screenTransition), "the button works at this size")
     }
 
     func testCandidateInDarkMode() throws {

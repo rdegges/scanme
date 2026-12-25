@@ -9,6 +9,7 @@ extension TimeInterval {
     /// waits already use 10 s. Hosted runners ran the same tests up to 1.5 times slower than
     /// usual in two runs, and waits of 5 s on these
     /// steps failed there. A wait for something that should not appear stays short.
+    /// `tapWhenHittable`, `waitUntilHittable`, and the typing helpers' focus waits use it by default.
     static let screenTransition: TimeInterval = 10
 
     /// How long to wait for a count, tile, or standing to read its expected value after a pull from
@@ -21,11 +22,39 @@ extension TimeInterval {
 
 extension XCUIElement {
     /// Waits until this element exists and is hittable, then taps it once. If it never becomes
-    /// hittable within `timeout`, it fails the test at the caller's line and does not tap.
-    /// Unlike `tap()`, it does not scroll an off-screen element into view first.
-    func tapWhenHittable(timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) {
-        guard waitUntil(Self.hittable, "become hittable", timeout: timeout, file: file, line: line) else { return }
+    /// hittable within `timeout` (`.screenTransition` by default), it fails the test at the
+    /// caller's line and does not tap. Unlike `tap()`, it does not scroll an off-screen element
+    /// into view first.
+    func tapWhenHittable(timeout: TimeInterval = .screenTransition,
+                         file: StaticString = #filePath, line: UInt = #line) {
+        guard waitUntilHittable(timeout: timeout, file: file, line: line) else { return }
         self.tap()
+    }
+
+    /// Polls `isHittableNow` until it is true, for up to `timeout`. Fails the test at the caller's
+    /// line if the element never becomes hittable. Use this, not a predicate on `isHittable`.
+    func waitUntilHittable(timeout: TimeInterval = .screenTransition,
+                           file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !isHittableNow {
+            guard Date() < deadline else {
+                XCTFail("\(self) did not become hittable within \(Int(timeout)) s", file: file, line: line)
+                return false
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        return true
+    }
+
+    /// `isHittable`, but false instead of a test failure while the element is missing or has no
+    /// frame. While a sheet covers an element, its frame can read {{inf, inf}, {0, 0}} (run
+    /// 51741801985). Reading `isHittable` then fails with "Failed to determine hittability ...
+    /// Activation point invalid". XCUITest failures like that one stop the test, even inside
+    /// `XCTExpectFailure`, so they cannot be caught and polled through.
+    /// So read the frame from a snapshot first: `snapshot()` throws instead of failing the test.
+    var isHittableNow: Bool {
+        guard let frame = try? snapshot().frame, !frame.isEmpty, !frame.isInfinite else { return false }
+        return isHittable
     }
 }
 

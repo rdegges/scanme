@@ -28,7 +28,7 @@ final class TypingHelperUITests: XCTestCase {
         XCTAssertEqual(hasFocus(first), true)
 
         XCTAssertNotEqual(hasFocus(last), true, "precondition: Last name must start unfocused")
-        expectOnlyHelperFailure(containing: "did not get keyboard focus within 5 s") {
+        expectOnlyHelperFailure(containing: "did not get keyboard focus within 10 s") {
             last.typeOnceFocused("Lovelace")
         }
         // An empty text field reports its prompt as its value.
@@ -38,7 +38,7 @@ final class TypingHelperUITests: XCTestCase {
     }
 
     /// Every way focus can fail to arrive fails the test loudly, with the helper's own message,
-    /// within the 5 s timeout, and without tapping the target as a hidden retry. The steps share
+    /// within the 10 s timeout, and without tapping the target as a hidden retry. The steps share
     /// one launch, in an order where each step leaves focus where the next one expects it.
     func testHelpersFailLoudlyWithoutRetrying() {
         openCapture(event: "Helper Expo")
@@ -73,8 +73,8 @@ final class TypingHelperUITests: XCTestCase {
 
         // An element that can never take focus fails instead of typing somewhere else.
         let title = app.navigationBars["New lead"].staticTexts.firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        expectOnlyHelperFailure(containing: "did not get keyboard focus within 5 s") {
+        XCTAssertTrue(title.waitForExistence(timeout: .screenTransition))
+        expectOnlyHelperFailure(containing: "did not get keyboard focus within 10 s") {
             title.typeOnceFocused("Grace")
         }
         for field in [first, last, company] {
@@ -100,8 +100,8 @@ final class TypingHelperUITests: XCTestCase {
         options.isStrict = true
         let started = Date()
         XCTExpectFailure("typing helper must fail loudly: \(text)", options: options, failingBlock: body)
-        // The helper waits 5 s; anything far past that means a hidden wait or retry loop.
-        XCTAssertLessThan(Date().timeIntervalSince(started), 20, "the failure path ran far past its 5 s timeout: \(text)")
+        // The helper waits 10 s (.screenTransition); anything far past that means a hidden wait or retry loop.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 25, "the failure path ran far past its 10 s timeout: \(text)")
     }
 
     private func hasFocus(_ element: XCUIElement) -> Bool? {
@@ -115,13 +115,13 @@ final class TypingHelperUITests: XCTestCase {
         XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 10))
         app.buttons["events.empty.create"].tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused(event)
         app.buttons["createEvent.submit"].tap()
         app.openCreatedEvent(event)
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.capture"].tap()
-        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: .screenTransition))
     }
 }

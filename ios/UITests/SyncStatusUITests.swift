@@ -22,27 +22,27 @@ final class SyncStatusUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10), "Events home")
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused("Retry Show")
         app.buttons["createEvent.submit"].tap()
         app.openCreatedEvent("Retry Show")
 
         let capture = app.buttons["event.capture"]
-        XCTAssertTrue(capture.waitForExistence(timeout: 5))
+        XCTAssertTrue(capture.waitForExistence(timeout: .screenTransition))
         capture.tap()
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.tap()
         first.typeOnceFocused("Ada")
         let save = app.buttons["capture.save"]
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.waitForExistence(timeout: .screenTransition))
         save.tap()
 
         let leads = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leads.waitForExistence(timeout: 8), "back on event detail")
+        XCTAssertTrue(leads.waitForExistence(timeout: .screenTransition), "back on event detail")
         leads.tap()
-        XCTAssertTrue(app.staticTexts["Ada"].waitForExistence(timeout: 5), "the lead is listed")
+        XCTAssertTrue(app.staticTexts["Ada"].waitForExistence(timeout: .screenTransition), "the lead is listed")
     }
 
     private func anything(labelContains text: String) -> XCUIElement {
@@ -65,7 +65,7 @@ final class SyncStatusUITests: XCTestCase {
     /// Open the lead and return once its detail screen is up.
     private func openLeadDetail() {
         app.staticTexts["Ada"].tap()
-        XCTAssertTrue(app.textFields["lead.firstName"].waitForExistence(timeout: 5), "lead detail")
+        XCTAssertTrue(app.textFields["lead.firstName"].waitForExistence(timeout: .screenTransition), "lead detail")
     }
 
     private var leadRow: XCUIElement { app.cells.containing(.staticText, identifier: "Ada").firstMatch }
@@ -74,13 +74,13 @@ final class SyncStatusUITests: XCTestCase {
     private func swipeOpenRetry() -> Bool {
         leadRow.swipeLeft()
         return app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "lead.retry", "Retry"))
-            .firstMatch.waitForExistence(timeout: 5)
+            .firstMatch.waitForExistence(timeout: .screenTransition)
     }
 
     private func backToEvents() {
         app.navigationBars.buttons.firstMatch.tap()  // leads -> event detail
         app.navigationBars.buttons.firstMatch.tap()  // event detail -> Events
-        XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: .screenTransition))
     }
 
     func testUnreachableServerShowsTheLeadAsQueued() {
@@ -97,7 +97,7 @@ final class SyncStatusUITests: XCTestCase {
         XCTAssertFalse(anything(labelContainsIgnoringCase: "failed").exists, "nothing reads as Failed in any case")
 
         backToEvents()
-        XCTAssertTrue(anything(labelContains: "1 lead to sync").waitForExistence(timeout: 5),
+        XCTAssertTrue(anything(labelContains: "1 lead to sync").waitForExistence(timeout: .screenTransition),
                       "the toolbar counts it as queued")
         XCTAssertFalse(app.descendants(matching: .any)["events.failed"].exists, "the toolbar is not red")
     }
@@ -116,7 +116,7 @@ final class SyncStatusUITests: XCTestCase {
         XCTAssertTrue(swipeOpenRetry(), "Retry stays available")
         leadRow.swipeRight()  // close the swipe actions before navigating back
         backToEvents()
-        XCTAssertTrue(app.descendants(matching: .any)["events.failed"].waitForExistence(timeout: 5),
+        XCTAssertTrue(app.descendants(matching: .any)["events.failed"].waitForExistence(timeout: .screenTransition),
                       "the toolbar shows the failure")
     }
 
@@ -131,7 +131,7 @@ final class SyncStatusUITests: XCTestCase {
         XCTAssertFalse(anything(labelContainsIgnoringCase: "failed").exists, "nothing reads as failed")
 
         openLeadDetail()
-        XCTAssertTrue(app.staticTexts["Sync status: Queued"].firstMatch.waitForExistence(timeout: 5), "detail chip")
+        XCTAssertTrue(app.staticTexts["Sync status: Queued"].firstMatch.waitForExistence(timeout: .screenTransition), "detail chip")
         XCTAssertFalse(app.staticTexts["Sync status: Failed"].exists, "the detail does not say Failed")
     }
 
@@ -139,7 +139,7 @@ final class SyncStatusUITests: XCTestCase {
         captureLead(ingestFails: "rejected")
         XCTAssertTrue(app.staticTexts["Sync status: Failed"].waitForExistence(timeout: 10), "row chip")
         openLeadDetail()
-        XCTAssertTrue(app.staticTexts["Sync status: Failed"].firstMatch.waitForExistence(timeout: 5), "detail chip")
+        XCTAssertTrue(app.staticTexts["Sync status: Failed"].firstMatch.waitForExistence(timeout: .screenTransition), "detail chip")
         XCTAssertFalse(app.staticTexts["Sync status: Queued"].exists)
     }
 

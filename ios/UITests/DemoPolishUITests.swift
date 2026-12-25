@@ -22,18 +22,18 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Scan a badge"].exists, "The tour starts with capture.")
         shot("after-tour-1")
         app.buttons["howItWorks.next"].tap()
-        XCTAssertTrue(app.staticTexts["Your server reads it"].waitForExistence(timeout: 5), "Next moves to card 2.")
+        XCTAssertTrue(app.staticTexts["Your server reads it"].waitForExistence(timeout: .screenTransition), "Next moves to card 2.")
         shot("after-tour-2")
         app.buttons["howItWorks.next"].tap()
-        XCTAssertTrue(app.staticTexts["Your team fills the gaps"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Your team fills the gaps"].waitForExistence(timeout: .screenTransition))
         shot("after-tour-3")
         app.buttons["howItWorks.next"].tap()
-        XCTAssertTrue(app.staticTexts["Leads reach Marketo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Leads reach Marketo"].waitForExistence(timeout: .screenTransition))
         XCTAssertTrue(app.buttons["Start capturing"].exists, "The last card ends the tour.")
         shot("after-tour-4")
         app.buttons["howItWorks.skip"].tap()
-        XCTAssertTrue(tour.waitForNonExistence(timeout: 5), "Close did not end the tour.")
-        XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 5), "The events home is behind it.")
+        XCTAssertTrue(tour.waitForNonExistence(timeout: .screenTransition), "Close did not end the tour.")
+        XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: .screenTransition), "The events home is behind it.")
     }
 
     func testTourSkipsAtOnceAndPassesAccessibilityAudit() throws {
@@ -43,7 +43,7 @@ final class DemoPolishUITests: XCTestCase {
             try app.performAccessibilityAudit(for: [.contrast, .sufficientElementDescription, .textClipped])
             if dark { shot("after-tour-1-dark") }
             app.buttons["howItWorks.skip"].tap()
-            XCTAssertTrue(anyElement("howItWorks").waitForNonExistence(timeout: 5), "Skip did not close the tour.")
+            XCTAssertTrue(anyElement("howItWorks").waitForNonExistence(timeout: .screenTransition), "Skip did not close the tour.")
             app.terminate()
         }
     }
@@ -87,7 +87,7 @@ final class DemoPolishUITests: XCTestCase {
         openNewEvent("Email Booth")
         app.buttons["event.capture"].tapWhenHittable()
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.typeOnceFocused("Alex")
         let email = app.textFields["capture.email"]
         revealInForm(email)
@@ -95,18 +95,18 @@ final class DemoPolishUITests: XCTestCase {
         email.typeOnceFocused("alex@")
         app.buttons["capture.save"].tap()
 
-        XCTAssertTrue(anyElement("capture.emailError").waitForExistence(timeout: 5), "No inline email error.")
+        XCTAssertTrue(anyElement("capture.emailError").waitForExistence(timeout: .screenTransition), "No inline email error.")
         XCTAssertTrue(app.navigationBars["New lead"].exists, "Save closed the form with a bad email.")
         XCTAssertTrue(email.waitUntil("exists == true AND hasKeyboardFocus == true", "keep focus",
                                       file: #filePath, line: #line), "Focus is not on Email.")
         shot("after-manual-invalid-email")
 
         email.typeText("example.com")
-        XCTAssertTrue(anyElement("capture.emailError").waitForNonExistence(timeout: 5), "A fixed email still shows the error.")
+        XCTAssertTrue(anyElement("capture.emailError").waitForNonExistence(timeout: .screenTransition), "A fixed email still shows the error.")
         app.buttons["capture.save"].tap()
-        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: 5), "A valid email saves and closes.")
+        XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition), "A valid email saves and closes.")
         app.buttons["event.viewLeads"].tapWhenHittable()
-        XCTAssertTrue(app.staticTexts["alex@example.com"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["alex@example.com"].waitForExistence(timeout: .screenTransition))
         XCTAssertFalse(anything(containing: "422").exists, "No raw status code reaches the rep.")
     }
 
@@ -115,7 +115,7 @@ final class DemoPolishUITests: XCTestCase {
         openNewEvent("Next Booth")
         app.buttons["event.capture"].tapWhenHittable()
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.typeOnceFocused("Ada")
         let next = app.keyboards.buttons["next"]
         let values = [("lastName", "Lovelace"), ("company", "Analytical Engines"), ("jobTitle", "Mathematician"),
@@ -142,20 +142,20 @@ final class DemoPolishUITests: XCTestCase {
         for _ in 0..<8 where !(fields.exists && fields.isHittable) { app.swipeUp() }
         fields.tap()
         let label = app.textFields["fields.label"]
-        XCTAssertTrue(label.waitForExistence(timeout: 5))
+        XCTAssertTrue(label.waitForExistence(timeout: .screenTransition))
         label.tap()
         label.typeOnceFocused("Wants a demo")
         app.buttons["fields.type"].tapWhenHittable()
         app.buttons["Yes / no"].tapWhenHittable()
         app.buttons["fields.add"].tapWhenHittable()
-        XCTAssertTrue(app.staticTexts["Wants a demo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Wants a demo"].waitForExistence(timeout: .screenTransition))
         app.navigationBars["Custom fields"].buttons.firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: .screenTransition))
         app.navigationBars["Edit Event"].buttons["Cancel"].tap()
 
         app.buttons["event.capture"].tapWhenHittable()
         let yes = app.buttons["custom.answer.yes"]
-        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: .screenTransition))
         app.buttons["capture.keyboardDone"].tapWhenHittable()
         for _ in 0..<8 where !(yes.exists && yes.isHittable) { app.swipeUp() }
         XCTAssertTrue(yes.isHittable, "The Yes answer is not reachable.")
@@ -188,7 +188,7 @@ final class DemoPolishUITests: XCTestCase {
         for dark in [false, true] {
             launch(dark: dark)
             openStats("Stats Booth")
-            XCTAssertTrue(app.buttons["Top Score"].waitForExistence(timeout: 5), "The board is named for its points.")
+            XCTAssertTrue(app.buttons["Top Score"].waitForExistence(timeout: .screenTransition), "The board is named for its points.")
             shot(dark ? "after-stats-top-dark" : "after-stats-top")
             let board = anyElement("leaderboard.pointsRule")
             reveal(board)
@@ -208,7 +208,7 @@ final class DemoPolishUITests: XCTestCase {
         segment.tap()
         let tied = app.descendants(matching: .any).matching(identifier: "standing.1")
         let two = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 2"), object: tied)
-        XCTAssertEqual(XCTWaiter().wait(for: [two], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter().wait(for: [two], timeout: .dataSettled), .completed)
         XCTAssertTrue(tied.allElementsBoundByIndex.allSatisfy { $0.label.hasPrefix("Tied for rank 1, ") },
                       tied.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
         expect("standing.3", "Rank 3, QA Rep (you), note rate 60%")
@@ -223,7 +223,7 @@ final class DemoPolishUITests: XCTestCase {
         let header = app.staticTexts["Leads over time"]
         for _ in 0..<6 where !header.isHittable { app.swipeUp() }
         let chart = app.otherElements["Leads captured per hour"]
-        XCTAssertTrue(chart.waitForExistence(timeout: 5))
+        XCTAssertTrue(chart.waitForExistence(timeout: .screenTransition))
         let bars = chart.children(matching: .any).allElementsBoundByIndex
         XCTAssertEqual(bars.map(\.label), ["May 4, 10", "May 4, 11", "May 5, 10", "May 5, 11"],
                        "The same hour on two days must be two bars, in order.")
@@ -245,17 +245,17 @@ final class DemoPolishUITests: XCTestCase {
         shot("after-non-badge-strip")
         chip.tap()
         let options = app.buttons["Delete and retake"].firstMatch
-        XCTAssertTrue(options.waitForExistence(timeout: 5), "The options did not open.")
+        XCTAssertTrue(options.waitForExistence(timeout: .screenTransition), "The options did not open.")
         XCTAssertTrue(anything(containing: "doesn't look like a badge").exists, "The options say what is wrong.")
         XCTAssertTrue(app.buttons["Keep it"].firstMatch.exists)
         shot("after-non-badge-options")
         app.buttons["Enter details by hand"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5), "Enter details opens the lead with its photo.")
+        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: .screenTransition), "Enter details opens the lead with its photo.")
         app.buttons["lead.close"].tapWhenHittable()
 
         chip.tapWhenHittable()
         app.buttons["Delete and retake"].firstMatch.tapWhenHittable()
-        XCTAssertTrue(chip.waitForNonExistence(timeout: 5), "Retake removes the capture.")
+        XCTAssertTrue(chip.waitForNonExistence(timeout: .screenTransition), "Retake removes the capture.")
         XCTAssertFalse(anyElement("capture.count").exists, "Nothing is counted after the retake.")
         XCTAssertTrue(app.buttons["capture.shutter"].isHittable, "The shutter is ready for the retake.")
     }
@@ -272,7 +272,7 @@ final class DemoPolishUITests: XCTestCase {
         chip.tap()
         app.buttons["Enter details by hand"].firstMatch.tapWhenHittable()
         let first = app.textFields["lead.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.tap()
         first.typeOnceFocused("Rosa")
         app.buttons["lead.keyboardDone"].tapWhenHittable()
@@ -281,7 +281,7 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [named], timeout: 10), .completed, "Chip reads \(chip.label)")
         XCTAssertFalse(anyElement("capture.outcomeBanner").exists, "The warning is gone once the details are in.")
         chip.tap()
-        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: 5), "The chip opens normal review again.")
+        XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: .screenTransition), "The chip opens normal review again.")
     }
 
     func testNonBadgeKeepLeavesTheLeadForReview() {
@@ -296,7 +296,7 @@ final class DemoPolishUITests: XCTestCase {
         app.buttons["Keep it"].firstMatch.tapWhenHittable()
         app.buttons["capture.done"].tapWhenHittable()
         app.buttons["event.viewLeads"].tapWhenHittable()
-        XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: 5), "Keep leaves the capture, flagged.")
+        XCTAssertTrue(app.staticTexts["Needs review"].waitForExistence(timeout: .screenTransition), "Keep leaves the capture, flagged.")
     }
 
     func testDuplicateBadgeShowsMergedAndCountsOnce() {
@@ -306,7 +306,7 @@ final class DemoPolishUITests: XCTestCase {
         let shutter = app.buttons["capture.shutter"]
         shutter.tapWhenHittable()
         let count = anyElement("capture.count")
-        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertTrue(count.waitForExistence(timeout: .screenTransition))
         // Let the first capture extract before the second, so the second is the duplicate.
         let first = app.buttons["capture.recent.review"].firstMatch
         let named = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Ada Lovelace'"), object: first)
@@ -316,7 +316,7 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertTrue(merged.waitForExistence(timeout: 20), "The second capture of one badge says it merged.")
         let once = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "label == %@", "1 captured, 1 already captured before and merged"), object: count)
-        XCTAssertEqual(XCTWaiter().wait(for: [once], timeout: 5), .completed, "Count reads \(count.label)")
+        XCTAssertEqual(XCTWaiter().wait(for: [once], timeout: .dataSettled), .completed, "Count reads \(count.label)")
         shot("after-strip-merged")
     }
 
@@ -327,7 +327,7 @@ final class DemoPolishUITests: XCTestCase {
         let shutter = app.buttons["capture.shutter"]
         for _ in 0..<4 {
             shutter.tapWhenHittable()
-            _ = app.buttons["capture.recent.review"].firstMatch.waitForExistence(timeout: 5)
+            _ = app.buttons["capture.recent.review"].firstMatch.waitForExistence(timeout: .screenTransition)
         }
         let chips = app.buttons.matching(identifier: "capture.recent.review").allElementsBoundByIndex
         let window = app.windows.firstMatch.frame
@@ -352,11 +352,11 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertNotEqual(labels[0], labels[1], "The first two photos must be different: \(labels)")
         for label in labels {
             let photo = app.images.matching(NSPredicate(format: "label == %@", label)).firstMatch
-            XCTAssertTrue(photo.waitForExistence(timeout: 5), "\(label) is gone from the picker")
+            XCTAssertTrue(photo.waitForExistence(timeout: .screenTransition), "\(label) is gone from the picker")
             photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
         let add = app.buttons["Add"]
-        XCTAssertTrue(add.waitForExistence(timeout: 5), "A multi-photo picker confirms with Add.")
+        XCTAssertTrue(add.waitForExistence(timeout: .screenTransition), "A multi-photo picker confirms with Add.")
         add.tap()
         let count = anyElement("capture.count")
         let two = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '2 captured'"), object: count)
@@ -374,7 +374,7 @@ final class DemoPolishUITests: XCTestCase {
         launch()
         openNewEvent(name)
         let title = anyElement("event.title")
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.waitForExistence(timeout: .screenTransition))
         XCTAssertEqual(title.label, name)
         XCTAssertTrue(app.windows.firstMatch.frame.contains(title.frame), "The title runs off screen: \(title.frame)")
         try app.performAccessibilityAudit(for: [.textClipped]) { issue in
@@ -389,7 +389,7 @@ final class DemoPolishUITests: XCTestCase {
         openNewEvent("Warn Booth")
         app.buttons["event.capture"].tapWhenHittable()
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.typeOnceFocused("Rita")
         app.buttons["capture.save"].tapWhenHittable()
         XCTAssertTrue(anyElement("event.unsynced").waitForExistence(timeout: 10),
@@ -403,10 +403,10 @@ final class DemoPolishUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tapWhenHittable()
         app.navigationBars.buttons.element(boundBy: 0).tapWhenHittable()
         let warning = app.buttons["events.failed"]
-        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        XCTAssertTrue(warning.waitForExistence(timeout: .screenTransition))
         XCTAssertTrue(warning.label.contains("1 lead not synced"), warning.label)
         warning.tap()
-        XCTAssertTrue(app.alerts["1 lead didn't sync"].waitForExistence(timeout: 5), "Tapping the warning explains it.")
+        XCTAssertTrue(app.alerts["1 lead didn't sync"].waitForExistence(timeout: .screenTransition), "Tapping the warning explains it.")
         shot("after-events-warning-explained")
         app.alerts.buttons["OK"].tap()
     }
@@ -439,7 +439,7 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10), "Events home did not appear.")
         create.tap()
         let field = app.textFields["createEvent.name"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "Create-event sheet did not appear.")
+        XCTAssertTrue(field.waitForExistence(timeout: .screenTransition), "Create-event sheet did not appear.")
         field.tap()
         field.typeOnceFocused(name)
         app.buttons["createEvent.submit"].tap()
@@ -452,21 +452,21 @@ final class DemoPolishUITests: XCTestCase {
         let stats = app.buttons["event.stats"]
         reveal(stats)
         stats.tap()
-        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 5), "Stats screen did not appear.")
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: .screenTransition), "Stats screen did not appear.")
     }
 
     private func expectTourThenClose() {
         let tour = anyElement("howItWorks")
-        XCTAssertTrue(tour.waitForExistence(timeout: 5), "The tour did not open.")
+        XCTAssertTrue(tour.waitForExistence(timeout: .screenTransition), "The tour did not open.")
         app.buttons["howItWorks.skip"].tapWhenHittable()
-        XCTAssertTrue(tour.waitForNonExistence(timeout: 5), "The tour did not close.")
+        XCTAssertTrue(tour.waitForNonExistence(timeout: .screenTransition), "The tour did not close.")
     }
 
     private func expect(_ identifier: String, _ label: String) {
         let element = anyElement(identifier)
         reveal(element)
         let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element)
-        XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: 5), .completed,
+        XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: .dataSettled), .completed,
                        "Expected \(identifier) to read “\(label)”; got “\(element.label)”.")
     }
 
@@ -492,7 +492,7 @@ final class DemoPolishUITests: XCTestCase {
     }
 
     private func reveal(_ element: XCUIElement) {
-        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(element) missing.")
+        XCTAssertTrue(element.waitForExistence(timeout: .screenTransition), "\(element) missing.")
         for _ in 0..<10 where !element.isHittable { app.swipeUp() }
         XCTAssertTrue(element.isHittable, "\(element) is not reachable.")
     }

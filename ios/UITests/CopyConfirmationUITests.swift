@@ -21,19 +21,20 @@ final class CopyConfirmationUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused("Copy Show")
+        XCTAssertTrue(name.waitForValue("Copy Show"), "the event name holds \(String(describing: name.value))")
         app.buttons["createEvent.submit"].tap()
         app.openCreatedEvent("Copy Show")
         let viewLeads = app.buttons["event.viewLeads"]
-        XCTAssertTrue(viewLeads.waitForExistence(timeout: 5))
+        XCTAssertTrue(viewLeads.waitForExistence(timeout: .screenTransition))
         viewLeads.tap()
         let grace = app.staticTexts["Grace Hopper"]
         XCTAssertTrue(grace.waitForExistence(timeout: 10))
         grace.tap()
         let copy = app.buttons["lead.action.copy"]
-        XCTAssertTrue(copy.waitForExistence(timeout: 5), "copy action")
+        XCTAssertTrue(copy.waitForExistence(timeout: .screenTransition), "copy action")
         // Guards the other tests' `staticTexts["Copied"]` waits against passing before any tap.
         XCTAssertFalse(copy.staticTexts["Copied"].exists, "no confirmation before a copy")
         XCTAssertTrue(copy.staticTexts["Copy email"].exists)
@@ -41,16 +42,17 @@ final class CopyConfirmationUITests: XCTestCase {
     }
 
     func testHoldSeamKeepsCopiedPastTheReleaseDelayAndThenReverts() {
-        // 10 s: well past the release 1.5 s even after a slow runner's polling lag, and short
-        // enough to watch it end.
-        app.launchEnvironment["UITEST_COPY_CONFIRM_HOLD"] = "10"
+        // 30 s: well past the release 1.5 s, and past a slow runner's stall. In run 51731147071
+        // the copy tap's wait for the app to idle took 14 s, so a 10 s hold ended before the
+        // wait for "Copied" began. The wait for it to end then allows twice the hold.
+        app.launchEnvironment["UITEST_COPY_CONFIRM_HOLD"] = "30"
         let copy = openCopyButton()
         copy.tap()
         let copied = copy.staticTexts["Copied"]
-        XCTAssertTrue(copied.waitForExistence(timeout: 5), "copy confirms")
+        XCTAssertTrue(copied.waitForExistence(timeout: .screenTransition), "copy confirms")
         Thread.sleep(forTimeInterval: 2.5)
         XCTAssertTrue(copied.exists, "the hold seam must keep \"Copied\" up past the release 1.5 s")
-        XCTAssertTrue(copied.waitForNonExistence(timeout: 30), "a held confirmation must still end")
+        XCTAssertTrue(copied.waitForNonExistence(timeout: 60), "a held confirmation must still end")
         XCTAssertTrue(copy.staticTexts["Copy email"].exists, "the button reverts to its title")
     }
 

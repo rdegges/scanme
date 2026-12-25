@@ -52,7 +52,7 @@ final class SignInUITests: XCTestCase {
         XCTAssertTrue(app.buttons["signin.chooseServer"].exists)
         XCTAssertFalse(app.buttons["signin.sendCode"].exists, "no sign-in controls before a server is chosen")
         app.buttons["signin.chooseServer"].tap()
-        XCTAssertTrue(app.textFields["settings.serverURL"].waitForExistence(timeout: 5), "opens Settings")
+        XCTAssertTrue(app.textFields["settings.serverURL"].waitForExistence(timeout: .screenTransition), "opens Settings")
     }
 
     func testDeveloperSignInLandsOnEvents() {

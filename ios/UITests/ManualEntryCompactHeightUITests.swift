@@ -25,7 +25,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         openCapture(event: "Compact Expo")
         XCUIDevice.shared.orientation = .landscapeLeft
         let save = app.buttons["capture.save"]
-        XCTAssertTrue(app.navigationBars["New lead"].buttons["capture.save"].waitForExistence(timeout: 5),
+        XCTAssertTrue(app.navigationBars["New lead"].buttons["capture.save"].waitForExistence(timeout: .screenTransition),
                       "Landscape Save belongs in the navigation bar")
         assertSingleSave()
         XCTAssertFalse(save.isEnabled, "An empty lead must not be savable in landscape")
@@ -41,9 +41,9 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         shot("compact-save-enabled-keyboard")
 
         save.tap()
-        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5), "Landscape Save did not close the form")
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: .screenTransition), "Landscape Save did not close the form")
         app.buttons["event.viewLeads"].tap()
-        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 5),
+        XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: .screenTransition),
                       "Landscape Save lost the field that was focused when Save was tapped")
     }
 
@@ -63,22 +63,22 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         XCTAssertTrue(save.isEnabled)
 
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(navSave.waitForExistence(timeout: 5), "Landscape Save belongs in the navigation bar")
+        XCTAssertTrue(navSave.waitForExistence(timeout: .screenTransition), "Landscape Save belongs in the navigation bar")
         assertSingleSave()
         XCTAssertTrue(save.isEnabled, "Rotation must not change the enabled rule")
         XCTAssertEqual(first.value as? String, "Grace", "Rotation lost the draft")
 
         XCUIDevice.shared.orientation = .portrait
-        XCTAssertTrue(navSave.waitForNonExistence(timeout: 5), "Back in portrait, Save leaves the navigation bar")
+        XCTAssertTrue(navSave.waitForNonExistence(timeout: .screenTransition), "Back in portrait, Save leaves the navigation bar")
         assertSingleSave()
         XCTAssertEqual(save.label, "Save lead")
         XCTAssertTrue(save.isEnabled)
         XCTAssertEqual(first.value as? String, "Grace", "Rotating back lost the draft")
 
         save.tap()
-        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.viewLeads"].tap()
-        XCTAssertTrue(app.staticTexts["Grace"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Grace"].waitForExistence(timeout: .screenTransition))
     }
 
     /// A required event question blocks Save. Portrait says why under the bar; landscape has no
@@ -92,7 +92,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         let save = app.buttons["capture.save"]
         let message = app.staticTexts.matching(NSPredicate(format: "label == %@", requiredMessage))
         let first = app.textFields["capture.firstName"]
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
         first.tap()
         first.typeOnceFocused("Ada")
         app.buttons["capture.keyboardDone"].tapWhenHittable()
@@ -102,7 +102,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         XCTAssertEqual(message.count, 1, "Portrait shows the required message once, in the Save bar")
 
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(app.navigationBars["New lead"].buttons["capture.save"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["New lead"].buttons["capture.save"].waitForExistence(timeout: .screenTransition))
         XCTAssertFalse(save.isEnabled, "A missing required answer must block landscape Save")
         let form = app.collectionViews.firstMatch
         let budget = app.textFields["custom.budget"]
@@ -121,15 +121,15 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         budget.typeOnceFocused("50000")
         app.buttons["capture.keyboardDone"].tapWhenHittable()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
-        XCTAssertTrue(message.firstMatch.waitForNonExistence(timeout: 5), "The message must go once the question is answered")
+        XCTAssertTrue(message.firstMatch.waitForNonExistence(timeout: .screenTransition), "The message must go once the question is answered")
         XCTAssertTrue(save.isEnabled, "Answering the question must enable landscape Save")
 
         XCUIDevice.shared.orientation = .portrait
-        XCTAssertTrue(app.navigationBars["New lead"].buttons["capture.save"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["New lead"].buttons["capture.save"].waitForNonExistence(timeout: .screenTransition))
         XCTAssertEqual(message.count, 0, "Portrait must not bring back the answered message")
         XCTAssertTrue(save.isEnabled)
         save.tap()
-        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.viewLeads"].waitForExistence(timeout: .screenTransition))
     }
 
     // MARK: - Helpers
@@ -150,14 +150,14 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         launch()
         createEvent(event)
         app.buttons["event.capture"].tapWhenHittable()
-        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: .screenTransition))
     }
 
     private func createEvent(_ title: String) {
         XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 10))
         app.buttons["events.empty.create"].tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused(title)
         app.buttons["createEvent.submit"].tap()
@@ -171,21 +171,21 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         for _ in 0..<8 where !(fields.exists && fields.isHittable) { app.swipeUp() }
         fields.tap()
         let field = app.textFields["fields.label"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.waitForExistence(timeout: .screenTransition))
         field.tap()
         field.typeOnceFocused(label + "\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
         let required = app.switches["fields.required"]
-        XCTAssertTrue(required.waitUntil(XCUIElement.hittable, "become hittable", file: #filePath, line: #line))
+        XCTAssertTrue(required.waitUntilHittable())
         required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         // The switch's value follows the tap a moment later on a slow runner.
         XCTAssertTrue(required.waitUntil("exists == true AND value == '1'", "turn on", file: #filePath, line: #line))
         app.buttons["fields.add"].tap()
-        XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: .screenTransition))
         app.navigationBars["Custom fields"].buttons.firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Edit Event"].waitForExistence(timeout: .screenTransition))
         app.navigationBars["Edit Event"].buttons["Cancel"].tap()
-        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition))
     }
 
     private func shot(_ name: String) {

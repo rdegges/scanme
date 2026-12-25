@@ -25,14 +25,14 @@ final class ContactActionsUITests: XCTestCase {
         // Exercise the real system URL-open failure on a simulator without a mail handler.
         email.tap()
         let alert = app.alerts["Couldn't open an email app"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.waitForExistence(timeout: .screenTransition))
         shot("contact-actions-email-unavailable")
         alert.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(email.isHittable)
         email.tap()
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.waitForExistence(timeout: .screenTransition))
         alert.buttons["lead.action.failure.copy"].firstMatch.tap()
-        XCTAssertTrue(copy.staticTexts["Copied"].waitForExistence(timeout: 5), "copy confirms")
+        XCTAssertTrue(copy.staticTexts["Copied"].waitForExistence(timeout: .screenTransition), "copy confirms")
         XCTAssertEqual(email.frame.minY, copy.frame.minY, accuracy: 1, "confirmation must not reflow the row")
         XCTAssertEqual(email.frame.width, copy.frame.width, accuracy: 1)
         XCTAssertTrue(app.buttons["lead.save"].exists, "a failed launch must leave the lead open")
@@ -61,7 +61,7 @@ final class ContactActionsUITests: XCTestCase {
         shot("contact-actions-accessibility-text")
         email.tap()
         let alert = app.alerts["Couldn't open an email app"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.waitForExistence(timeout: .screenTransition))
         alert.buttons["lead.action.failure.copy"].firstMatch.tap()
         reveal(copy)
         XCTAssertTrue(copy.isHittable)
@@ -76,10 +76,10 @@ final class ContactActionsUITests: XCTestCase {
         phone.typeOnceFocused("+14155550100")
         app.buttons["lead.keyboardDone"].tapWhenHittable()
         app.buttons["lead.save"].tap()
-        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Grace Hopper"].waitForExistence(timeout: .screenTransition))
         app.staticTexts["Grace Hopper"].tap()
         let call = app.buttons["lead.action.call"]
-        XCTAssertTrue(call.waitForExistence(timeout: 5))
+        XCTAssertTrue(call.waitForExistence(timeout: .screenTransition))
         let email = app.buttons["lead.action.email"]
         let copy = app.buttons["lead.action.copy"]
         assertTargets(call, email)
@@ -89,7 +89,7 @@ final class ContactActionsUITests: XCTestCase {
         shot("contact-actions-three-buttons")
         call.tap()
         let alert = app.alerts["Couldn't start a call"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.waitForExistence(timeout: .screenTransition))
         XCTAssertTrue(alert.buttons["Copy number"].firstMatch.exists)
         alert.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(call.isHittable)
@@ -106,19 +106,19 @@ final class ContactActionsUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.tap()
         let name = app.textFields["createEvent.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         name.tap()
         name.typeOnceFocused("Contact Actions QA")
         app.buttons["createEvent.submit"].tap()
         app.openCreatedEvent("Contact Actions QA")
         let leads = app.buttons["event.viewLeads"]
-        XCTAssertTrue(leads.waitForExistence(timeout: 5))
+        XCTAssertTrue(leads.waitForExistence(timeout: .screenTransition))
         reveal(leads)
         leads.tap()
         let grace = app.staticTexts["Grace Hopper"]
         XCTAssertTrue(grace.waitForExistence(timeout: 10))
         grace.tap()
-        XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["lead.action.email"].waitForExistence(timeout: .screenTransition))
     }
 
     private func assertTargets(_ first: XCUIElement, _ second: XCUIElement) {

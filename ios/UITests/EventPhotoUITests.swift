@@ -17,7 +17,7 @@ final class EventPhotoUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["events.empty.create"].waitForExistence(timeout: 10))
         app.buttons["events.empty.create"].tap()
-        XCTAssertTrue(app.textFields["createEvent.name"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["createEvent.name"].waitForExistence(timeout: .screenTransition))
         if largeText { reveal(app.staticTexts["Single-day event"]) }
         XCTAssertTrue(app.staticTexts["Single-day event"].exists)
         XCTAssertFalse(app.datePickers["createEvent.end"].exists)
@@ -35,9 +35,9 @@ final class EventPhotoUITests: XCTestCase {
     func testEventOptionalDatesAndMetadataPersistAndClear() {
         create("Calendar QA")
         app.buttons["event.edit"].tap()
-        XCTAssertTrue(app.switches["editEvent.multiDay"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["editEvent.multiDay"].waitForExistence(timeout: .screenTransition))
         app.switches["editEvent.multiDay"].switches.firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["2-day event"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["2-day event"].waitForExistence(timeout: .screenTransition))
         XCTAssertTrue(app.datePickers["editEvent.end"].exists)
         shot("event-dates")
         let description = app.textFields["editEvent.description"]
@@ -50,9 +50,9 @@ final class EventPhotoUITests: XCTestCase {
         campaign.tap()
         campaign.typeOnceFocused("FY27 Community")
         app.buttons["editEvent.save"].tap()
-        XCTAssertTrue(app.buttons["event.edit"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["event.edit"].waitForExistence(timeout: .screenTransition))
         app.buttons["event.edit"].tapWhenHittable()
-        XCTAssertTrue(app.datePickers["editEvent.end"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.datePickers["editEvent.end"].waitForExistence(timeout: .screenTransition))
         app.switches["editEvent.multiDay"].switches.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Single-day event"].exists)
         reveal(description)
@@ -62,7 +62,7 @@ final class EventPhotoUITests: XCTestCase {
         shot("event-metadata")
         app.buttons["editEvent.save"].tap()
         app.buttons["event.edit"].tapWhenHittable()
-        XCTAssertTrue(app.staticTexts["Single-day event"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Single-day event"].waitForExistence(timeout: .screenTransition))
         XCTAssertFalse(app.datePickers["editEvent.end"].exists)
     }
 
@@ -75,7 +75,7 @@ final class EventPhotoUITests: XCTestCase {
         create(offline ? "Offline Photo QA" : "Photo QA", offline: offline, remotePhoto: remotePhoto, largeText: largeText)
         reveal(app.buttons["event.scan"])
         app.buttons["event.scan"].tap()
-        XCTAssertTrue(app.buttons["capture.shutter"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["capture.shutter"].waitForExistence(timeout: .screenTransition))
         app.buttons["capture.shutter"].tap()
         let review = app.buttons["capture.recent.review"].firstMatch
         XCTAssertTrue(review.waitForExistence(timeout: 10))
@@ -87,12 +87,12 @@ final class EventPhotoUITests: XCTestCase {
         let open = app.buttons["lead.photo.open"]
         reveal(open)
         open.tap()
-        XCTAssertTrue(app.buttons["lead.photo.done"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["lead.photo.done"].waitForExistence(timeout: .screenTransition))
         shot(offline ? "original-offline" : "original-synced")
         app.buttons["lead.photo.zoomIn"].tap()
         shot("original-zoomed")
         app.buttons["lead.photo.done"].tap()
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.waitForExistence(timeout: .screenTransition))
         app.buttons["lead.close"].tapWhenHittable()
         review.tapWhenHittable()
         reveal(open)
