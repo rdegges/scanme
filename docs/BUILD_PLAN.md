@@ -82,7 +82,7 @@ control the cost, the data, and the integrations. There are no seat or per-lead 
 | API | Python, FastAPI, SQLAlchemy 2.0 (async), Alembic | `/v1` API for the app |
 | Portal | Server-rendered FastAPI sub-app at `/admin` | Events, questions, team, leads, exports, storage, Marketo |
 | Workers | ARQ on Redis | Badge reading, photo cleanup, the Marketo push, email lookup |
-| Database | Postgres 18 | Users, events, leads, jobs, activity |
+| Database | Postgres 19 | Users, events, leads, jobs, activity |
 | Photo storage | Any S3-compatible store (RustFS locally) | Badge photos, uploaded by presigned PUT |
 | AI | Anthropic Claude, server-side | Reads badge and card photos |
 

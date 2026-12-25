@@ -68,7 +68,7 @@ flowchart LR
 
 ## Backend (`server/`)
 
-- **Stack.** FastAPI, SQLAlchemy 2.0 (async, asyncpg), Postgres 18, and Alembic migrations.
+- **Stack.** FastAPI, SQLAlchemy 2.0 (async, asyncpg), Postgres 19, and Alembic migrations.
 - **Worker.** An ARQ worker with Redis reads the photos. The `ExtractionJob` table row is the
   durable record, so a lost queue message does not lose work.
 - **Badge reading.** The worker sends the photo to Claude and gets structured fields back.

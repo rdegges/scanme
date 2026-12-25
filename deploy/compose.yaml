@@ -197,10 +197,15 @@ services:
       start_period: 30s
     depends_on: *after-migrate
 
+  # A new major does not start on the old major's data: move it with scripts/upgrade-postgres.sh
+  # (docs/self-hosting.md, "Upgrading PostgreSQL 18 → 19"). On old data, the entrypoint wrapper
+  # stops with a pointer to those docs; otherwise it runs the image's own entrypoint.
   db:
-    image: postgres:18
+    image: postgres:19
     restart: unless-stopped
     logging: *logging
+    entrypoint: ["sh", "/usr/local/bin/scanme-db-entrypoint.sh"]
+    command: ["postgres"]
     environment:
       POSTGRES_USER: scanme
       POSTGRES_DB: scanme
@@ -211,6 +216,7 @@ services:
       # Postgres 18+ images store data in a major-version subdir; mount the parent.
       - db_data:/var/lib/postgresql
       - ./initdb:/docker-entrypoint-initdb.d:ro
+      - ./scripts/db-entrypoint.sh:/usr/local/bin/scanme-db-entrypoint.sh:ro
     # TCP, not the socket: the first-start init server listens on the socket only, so the
     # check turns green only once the real server accepts the app's connections.
     healthcheck:

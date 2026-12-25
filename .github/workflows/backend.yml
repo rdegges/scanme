@@ -26,7 +26,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:18
+        image: postgres:19
         env:
           POSTGRES_USER: scanme
           POSTGRES_PASSWORD: scanme
@@ -144,3 +144,19 @@ jobs:
       # dumps the logs on failure and always runs `docker compose down -v`.
       - name: Boot and check the production stack
         run: .github/scripts/deploy-smoke.sh
+
+  postgres-upgrade:
+    name: PostgreSQL 18 to 19 upgrade (deploy/)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Seeds a deploy/ stack on postgres:18 through the API, runs deploy/scripts/upgrade-postgres.sh,
+      # and checks on 19 that every table, role, and grant matches, alembic is at head, and the api
+      # is healthy. It also runs the rollback, the removal of the old data, and the refusals. It
+      # always runs `docker compose down -v`.
+      - name: Upgrade a seeded stack from 18 to 19
+        run: .github/scripts/test-postgres-upgrade.sh
