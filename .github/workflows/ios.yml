@@ -78,7 +78,7 @@ jobs:
     # installed iOS 26 simulator does not replace the minimum-version physical-device gate.
     runs-on: macos-26
     # One runner took 44.4 min for the tests, and two shards later
-    # hit the 45 min timeout (run 37729138908), so the suite is split by test class into four
+    # hit the 45 min timeout in a hosted run, so the suite is split by test class into four
     # shards. Shards 1 to 3 run only the classes in SHARD1_CLASSES to SHARD3_CLASSES. Shard 4
     # skips exactly those, so it also runs the unit tests and any new or renamed test class. A new
     # class can never be silently left out of every shard.
@@ -117,9 +117,9 @@ jobs:
       HOSTED_QUARANTINE: >-
         NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
         NativeAppearanceUITests/testReducedMotion
-    # With three shards, shard 1 took 49 min in run 41755399096 and 43.7 min on main (the same
+    # With three shards, shard 1 took 49 min in one run and 43.7 min on main (the same
     # tests), so there was no margin. At four shards a typical runner needs 29.5 to 34.7 min. A slow
-    # hosted runner runs the same tests about 1.5 times slower (shard 3 in run 41773314802: 1993 s
+    # hosted runner runs the same tests about 1.5 times slower (shard 3 in one run: 1993 s
     # of tests instead of 1358 s, 44.5 min in all), so the limit is 60 min. A hung test is still
     # stopped after 360 s by the per-test limit below, so this limit only bounds a slow runner.
     timeout-minutes: 60

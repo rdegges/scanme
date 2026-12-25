@@ -30,7 +30,7 @@ extension XCUIElement {
 
     /// True once this element's `value` equals `expected`, polling for up to `timeout`. A value
     /// read right after typing or tapping can still be the old one on a slow runner, because the
-    /// app has not finished applying the input: in snyk-internal/scanme run 41892778067 a field
+    /// app has not finished applying the input: in one CI run a field
     /// still held a partial value after 5 s and the whole text a moment later. The wait ends as
     /// soon as the value matches, so only a failing run pays for the long timeout. Unlike
     /// `waitUntil`, it does not fail the test, so the caller's assertion keeps its own message.

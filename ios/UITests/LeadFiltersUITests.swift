@@ -19,7 +19,7 @@ final class LeadFiltersUITests: XCTestCase {
         XCTAssertTrue(button.waitForExistence(timeout: 5), "filter \(title)")
         button.tapWhenHittable()
         // A tap that lands while the list below is still re-rendering from the previous filter can be
-        // dropped (run 41899364030: "Needs review" stayed unselected for 5 s). Choosing the same
+        // dropped (in one CI run "Needs review" stayed unselected for 5 s). Choosing the same
         // segment twice does nothing more than choosing it once, so tap once more if it did not take,
         // then assert on the filter's content only once the segment shows as chosen.
         if !button.waitForSelected(timeout: 3) { button.tapWhenHittable() }

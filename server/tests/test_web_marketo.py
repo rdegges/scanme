@@ -573,7 +573,7 @@ async def test_counts_holds_and_the_per_lead_table(browser, marketo_on, stub):
     assert "Email belongs to another Marketo person</dt><dd>1" in page.text
     # The collision and the conflict are shown, with what resolves them. PR 9 ships
     # use_existing_person(); the portal action and its activity record are
-    # https://snyksec.atlassian.net/browse/AI-4108.
+    # https://github.com/rdegges/scanme/issues/191.
     assert "Correct this lead’s email" in page.text
     assert "Use existing person" not in page.text
     assert "Added to Marketo, program status not set (Marketo 1013)" in page.text

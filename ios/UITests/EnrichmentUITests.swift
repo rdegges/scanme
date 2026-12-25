@@ -281,7 +281,7 @@ final class EnrichmentLayoutUITests: XCTestCase {
     /// lookup state on the lead screen.
     func testEveryLookupStatePassesTheDescriptionAudit() throws {
         // timing: on a slow runner, reaching the section took longer than the old 12 s lookup, so it
-        // had already landed (run 41892778067). Like the largest-text test, give the lookup longer.
+        // had already landed in one CI run. Like the largest-text test, give the lookup longer.
         launch(enrichment: "written", delay: 30)
         let title = app.staticTexts["lead.enrichment.title"]
         reveal(title)

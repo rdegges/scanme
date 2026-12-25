@@ -361,7 +361,7 @@ final class DemoPolishUITests: XCTestCase {
         let count = anyElement("capture.count")
         let two = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '2 captured'"), object: count)
         // timing: the import reads both photos from the system library, which a cold hosted simulator
-        // does slowly (run 41899364030: the count never showed in 20 s). Reading `count.label` for the
+        // does slowly (in one CI run the count never showed in 20 s). Reading `count.label` for the
         // message fails the test on its own when the element is missing, so check `exists` first.
         XCTAssertEqual(XCTWaiter().wait(for: [two], timeout: 45), .completed,
                        "Count reads \(count.exists ? count.label : "nothing: capture.count is missing")")
