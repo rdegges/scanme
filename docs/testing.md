@@ -275,7 +275,8 @@ It also adds `.github/scripts/deploy-smoke.compose.yaml`, which the smoke uses o
   For any other request it answers 400.
 
 The script checks `/health`, the auth configuration, the migration, the workers, and a presigned
-upload. Then it runs one capture through Caddy over HTTPS, and prints a `---` line for each step:
+upload. Then it runs one capture through Caddy over HTTPS, and one check that the api refuses a
+mail server it does not trust. It prints a `---` line for each step:
 
 1. Start an email sign-in for `owner@example.com`, and read the code from the Mailpit API.
 2. Verify the code. The first user is the owner.
@@ -287,6 +288,13 @@ upload. Then it runs one capture through Caddy over HTTPS, and prints a `---` li
    the lead. This step goes through the api, Redis and ARQ, the worker, the store, the stub, and
    Postgres.
 7. Export the event as CSV, and check that the lead's row is in the file.
+8. Recreate only the api, trusting only an impostor CA (`untrusted-ca.pem`: the same name as the
+   smoke CA, with its own key). Start an email sign-in twice for a new address. Each request must
+   answer 500 `{"detail":"internal server error"}`. The api log must show both requests and
+   `CERTIFICATE_VERIFY_FAILED`, and Mailpit must not get a new message. The second request is a
+   500 and not a 429, so the failed start left no pending code. After each 500, uvicorn closes
+   the connection, and Caddy can answer 502 if it reuses that connection. The script retries a
+   502 only.
 
 On failure, the script prints the container state and logs. It always runs `docker compose down
 -v`. To run it on your computer, run this from the repository root:
@@ -296,12 +304,13 @@ On failure, the script prints the container state and logs. It always runs `dock
 ```
 
 It needs Docker, curl, and openssl, and host ports 8080 and 8443. To use other ports, set
-`SCANME_HTTP_PORT` and `SCANME_HTTPS_PORT`. It uses its own project name (`scanme-smoke`) and a
-generated env file, so it does not touch `deploy/.env` or another stack. The built images stay
-after the run.
+`SCANME_HTTP_PORT` and `SCANME_HTTPS_PORT`. It uses its own project name (`scanme-smoke`; set
+`SCANME_SMOKE_PROJECT` to use another) and a generated env file, so it does not touch
+`deploy/.env` or another stack. The built images stay after the run.
 
-A pass does not prove public certificates, a real mail relay, SSO, or what the real Anthropic API
-answers.
+A pass does not prove public certificates, a real mail relay, what the real Anthropic API answers,
+or sign-in with a real identity provider (SSO). For those, check a real deploy as
+[Check the deploy](self-hosting.md#5-check-the-deploy) describes.
 
 ## Browser portal tests
 

@@ -35,8 +35,9 @@ services:
   api:
     environment:
       # OpenSSL reads this file instead of the system bundle, so ssl.create_default_context()
-      # trusts only the throwaway CA.
-      SSL_CERT_FILE: /tls/ca/ca.pem
+      # trusts only the throwaway CA. The script's negative check sets SMOKE_API_CA to the
+      # impostor CA (untrusted-ca.pem) and recreates the api.
+      SSL_CERT_FILE: /tls/ca/${SMOKE_API_CA:-ca.pem}
     volumes:
       - ${SMOKE_TLS_DIR:?run deploy-smoke.sh}/ca:/tls/ca:ro
     depends_on:
