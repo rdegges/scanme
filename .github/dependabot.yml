@@ -1,9 +1,14 @@
 version: 2
+# Every ecosystem waits 7 days after a release before it opens a version update (the cooldown).
+# A bad release that is pulled in that time does not get a pull request. Security updates do
+# not wait.
 updates:
   - package-ecosystem: uv
     directory: /server
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     ignore:
       # arq (latest 0.28.0) requires redis[hiredis]<6, so a redis major bump can never resolve.
       # Drop this once arq ships a release that allows redis 6+.
@@ -13,6 +18,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: docker
     # server/docker/Dockerfile.browser pins the same uv image as server/Dockerfile.
     # tests/test_toolchain_pins.py fails when only one of them moves, so scan both
@@ -22,6 +29,8 @@ updates:
       - /server/docker
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       uv-image:
         patterns: ["astral-sh/uv"]
@@ -33,6 +42,8 @@ updates:
       - /deploy
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       rustfs-image:
         patterns: ["rustfs/rustfs"]
@@ -47,3 +58,5 @@ updates:
     directory: /ios
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7

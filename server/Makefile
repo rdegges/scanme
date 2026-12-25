@@ -72,8 +72,12 @@ marketo-live-probe: ## Read-only live probe of Marketo programs, folders, channe
 enrichment-live: ## Live enrichment check on the owner's own badge (exports SUMBLE_API_KEY, ANTHROPIC_API_KEY; paid; never run by CI)
 	docker compose run --rm --no-deps -e SUMBLE_API_KEY -e ANTHROPIC_API_KEY -e SUMBLE_BASE_URL -e ENRICHMENT_MODEL_ID api uv run python eval/enrichment_live.py
 
-# .env.example leaves the secrets empty, so the check fills them with placeholders here.
-deploy-check: ## Check ../deploy/compose.yaml + compose.storage.yaml (no real deploy/.env needed)
+# .env.example leaves the secrets empty, so the check fills them with placeholders here. It checks
+# compose.yaml alone (external storage) and with the storage overlay.
+deploy-check: ## Check ../deploy/compose.yaml alone and with compose.storage.yaml (no real deploy/.env needed)
+	JWT_SECRET=deploy-check POSTGRES_PASSWORD=deploy-check SCANME_APP_DB_PASSWORD=deploy-check \
+	  S3_ACCESS_KEY_ID=deploy-check S3_SECRET_ACCESS_KEY=deploy-check \
+	  docker compose --env-file ../deploy/.env.example -f ../deploy/compose.yaml config -q
 	JWT_SECRET=deploy-check POSTGRES_PASSWORD=deploy-check SCANME_APP_DB_PASSWORD=deploy-check \
 	  S3_ACCESS_KEY_ID=deploy-check S3_SECRET_ACCESS_KEY=deploy-check \
 	  docker compose --env-file ../deploy/.env.example -f ../deploy/compose.yaml -f ../deploy/compose.storage.yaml config -q

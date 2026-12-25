@@ -1,36 +1,27 @@
 name: iOS CI
 
-# Scoped to ios/** plus this workflow file (so CI changes self-test). It deliberately does
-# NOT match server/**, so it never runs on backend-only PRs where ScanmeKit isn't present.
+# ci.yml calls this workflow for pull requests and pushes to main, when the changes job finds an
+# iOS input (see .github/scripts/ci-changes.sh). Backend-only changes do not run it.
 on:
-  pull_request:
-    paths:
-      - "ios/**"
-      - ".github/workflows/ios.yml"
-  push:
-    branches: [main]
-    paths:
-      - "ios/**"
-      - ".github/workflows/ios.yml"
-
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ios-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   scanmekit:
     name: ScanmeKit build + checks
     runs-on: macos-latest
+    # A typical run is under 1 min; this bounds a hang instead of the 6 h default.
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: ios/ScanmeKit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Swift toolchain
         run: swift --version
@@ -56,6 +47,8 @@ jobs:
         working-directory: ios
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Reads ios/.ruby-version; bundler-cache runs a frozen `bundle install` against Gemfile.lock.
       - name: Set up Ruby
@@ -68,9 +61,8 @@ jobs:
         run: bundle exec fastlane lanes
 
       - name: Audit the bundle (bundler-audit)
-        run: |
-          gem install bundler-audit --version 0.9.3 --no-document
-          bundle-audit check --update
+        # bundler-audit is in the Gemfile's development group, so Gemfile.lock pins it.
+        run: bundle exec bundle-audit check --update
 
   ui-tests:
     name: Scanme XCUITest (shard ${{ matrix.shard }}/4)
@@ -125,6 +117,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Select a stable Xcode from the runner; log its exact version below. This follows image
       # updates and is not an exact compiler-version pin.
@@ -324,11 +318,15 @@ jobs:
     # i.e. the open-source configuration, and that the version keys flow from the xcconfigs into
     # the built Info.plist. Signing and upload happen from a developer's machine (fastlane).
     runs-on: macos-26
+    # A typical run is under 2 min; this bounds a hang instead of the 6 h default.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: ios
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0

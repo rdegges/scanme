@@ -1,29 +1,9 @@
 name: Backend CI
 
+# ci.yml calls this workflow for pull requests and pushes to main, when the changes job finds a
+# backend input (see .github/scripts/ci-changes.sh).
 on:
-  pull_request:
-    paths:
-      - "server/**"
-      - "README.md"
-      - "docs/**"
-      - "deploy/**"
-      # tests/test_toolchain_pins.py and test_worker_split_deploy.py read these, so a change to
-      # any of them must run the suite.
-      - ".github/**"
-      - "ios/.ruby-version"
-      - "ios/.tool-versions"
-  push:
-    branches: [main]
-    paths:
-      - "server/**"
-      - "README.md"
-      - "docs/**"
-      - "deploy/**"
-      # tests/test_toolchain_pins.py and test_worker_split_deploy.py read these, so a change to
-      # any of them must run the suite.
-      - ".github/**"
-      - "ios/.ruby-version"
-      - "ios/.tool-versions"
+  workflow_call:
 
   # Weekly run on main catches drift a PR never sees: new advisories for pip-audit, runner image
   # changes, and upstream releases the lock does not pin (Playwright's browser, the Postgres image).
@@ -33,10 +13,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: backend-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   test:
@@ -74,6 +50,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -145,6 +123,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check the compose files
         working-directory: server

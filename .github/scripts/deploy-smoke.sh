@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boot the production stack in deploy/ (compose.yaml + compose.storage.yaml) on this machine,
-# check it through Caddy, then remove it with its volumes. Backend CI runs it (deploy-smoke);
+# check it through Caddy, then remove it with its volumes. backend.yml runs it (deploy-smoke);
 # run it the same way from the repository root: .github/scripts/deploy-smoke.sh
 #
 # It needs Docker, curl, and openssl. Caddy publishes host ports 8080 and 8443 (override with

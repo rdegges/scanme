@@ -7,3 +7,6 @@ gem "fastlane"
 # Dependabot only parses string-literal eval_gemfile paths, so keep this one a literal.
 # Bundler resolves it relative to this Gemfile, whatever the working directory is.
 eval_gemfile("fastlane/Pluginfile")
+
+# CI audits Gemfile.lock with `bundle exec bundle-audit check --update`.
+gem "bundler-audit", ">= 0.9.3", group: :development

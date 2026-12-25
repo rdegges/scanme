@@ -1,0 +1,104 @@
+name: CI
+
+# The only pull_request and push entry point. backend.yml and ios.yml run as called workflows,
+# and only when the `changes` job says their inputs changed. `ci-ok` always runs and is the one
+# check that branch protection requires: a path filter would leave a required check pending.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Every push to main gets its own group, so
+# no main run is cancelled, not even a pending one.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || format('ci-{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+      ios: ${{ steps.detect.outputs.ios }}
+    steps:
+      # Full history, so that the base commit is present: with persist-credentials: false a later
+      # `git fetch` cannot authenticate to a private repository.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select the suites to run
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
+          HEAD_SHA: ${{ github.sha }}
+        run: .github/scripts/ci-changes.sh
+
+  # zizmor's self-repository audit asks for `uses: $/...`, but actionlint 1.7.12 rejects that
+  # syntax (rhysd/actionlint#711). A job-level `./` call is read from the commit under test, not
+  # from a runner's files, so the audit's runtime-checkout risk does not apply here.
+  backend:
+    name: backend
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    uses: ./.github/workflows/backend.yml # zizmor: ignore[self-repository]
+
+  ios:
+    name: ios
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    uses: ./.github/workflows/ios.yml # zizmor: ignore[self-repository]
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The image bundles shellcheck and pyflakes, so `run:` scripts are checked too.
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+
+      # The action's default version is pinned in its own tree: v0.9.2 runs zizmor 1.33.1.
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+          annotations: true
+
+      - name: CI gate self-test
+        run: .github/scripts/test-ci-gate.sh
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [changes, backend, ios, lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Every needed job passed or was skipped by the changes decision
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          BACKEND_WANTED: ${{ needs.changes.outputs.backend }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          IOS_WANTED: ${{ needs.changes.outputs.ios }}
+          IOS_RESULT: ${{ needs.ios.result }}
+        run: .github/scripts/ci-ok.sh

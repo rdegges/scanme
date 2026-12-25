@@ -31,6 +31,9 @@ GEM
     base64 (0.3.0)
     benchmark (0.5.0)
     bigdecimal (4.1.4)
+    bundler-audit (0.9.3)
+      bundler (>= 1.2.0)
+      thor (~> 1.0)
     cgi (0.5.2)
     claide (1.1.0)
     colored (1.2)
@@ -230,6 +233,7 @@ GEM
     terminal-notifier (3.1.0)
     terminal-table (4.1.0)
       unicode-display_width (>= 1.1.1, < 4)
+    thor (1.5.0)
     timeout (0.6.1)
     trailblazer-option (0.1.2)
     tsort (0.2.0)
@@ -262,6 +266,7 @@ PLATFORMS
   ruby
 
 DEPENDENCIES
+  bundler-audit (>= 0.9.3)
   fastlane
   fastlane-plugin-xcconfig
 
