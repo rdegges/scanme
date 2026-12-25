@@ -75,9 +75,11 @@ async def test_a_send_the_server_refuses_is_a_503_and_logs_the_step(
     assert await count(AuthRequest) == 0
     lines = [rec.getMessage() for rec in caplog.records if rec.name == "scanme.email"]
     assert len(lines) == 1, lines
-    assert "mail.example.com:587" in lines[0] and f"{step} failed" in lines[0]
-    # The operator gets the domain, never the code, the address, or the password.
-    assert "@example.com" in lines[0]
+    # The operator gets the server, the step, and the domain; never the code, the address, or
+    # the password.
+    server, rest = lines[0].split(": ", 1)
+    assert server == "SMTP mail.example.com:587"
+    assert rest.startswith(f"the sign-in email to @example.com was not sent; {step} failed (")
     for secret in (CODE, "alice@example.com", "hunter2"):
         assert secret not in caplog.text
 
