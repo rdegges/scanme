@@ -73,7 +73,7 @@ When several Simulators share a name, pin one: `SCANME_SIMULATOR_ID=<UDID> bundl
 1. The commit's CI run is green (the `ci-ok` check), and its `ios` jobs ran. When the `ios` jobs
    were skipped, run the iOS CI workflow on that commit's branch from the Actions tab.
 2. Hosted CI skips `NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast` and
-   `testReducedMotion` ([#183](https://github.com/rdegges/scanme/issues/183)). Run
+   `testReducedMotion` ([#19](https://github.com/rdegges/scanme/issues/19)). Run
    `-only-testing:ScanmeUITests/NativeAppearanceUITests` on a local simulator (see
    [testing.md](testing.md)); all three tests pass.
 3. `bundle exec fastlane beta` uploads the build. Processing takes a few minutes.

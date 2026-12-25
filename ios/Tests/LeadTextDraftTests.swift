@@ -2,7 +2,7 @@ import ScanmeKit
 import XCTest
 @testable import Scanme
 
-/// The lead screen can open before extraction lands (rdegges/scanme#136). Save must write only
+/// The lead screen can open before extraction lands. Save must write only
 /// what the rep changed there, and extracted values that arrive later fill only untouched fields.
 @MainActor
 final class LeadTextDraftTests: XCTestCase {

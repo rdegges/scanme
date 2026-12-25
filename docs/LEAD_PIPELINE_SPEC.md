@@ -1336,9 +1336,8 @@ Implementation validation (local Docker, 2026-09-20):
 - Local tests used a separate Docker Compose project with unexposed database/Redis ports because
   the host's PostgreSQL port was occupied. The existing unrelated database was not used.
 
-Hosted CI evidence: [draft PR #78](https://github.com/rdegges/scanme/pull/78), documentation-only
-commit `52b0757` (only `docs/testing.md` changed), triggered
-[Backend CI run 35526016587](https://github.com/rdegges/scanme/actions/runs/35526016587).
+Hosted CI evidence: a draft PR with a documentation-only commit (only `docs/testing.md`
+changed) triggered Backend CI.
 GitHub refused to start its job because of an account-level Actions limit. The runner name is
 empty and the step list is empty; the other job reports the same account blocker. This proves the workflow was triggered by the
 update, **not** that the documentation step or any hosted check executed. PR filtering uses the
@@ -1740,7 +1739,7 @@ Amendments and decisions:
   resolution rebinds a row that the worker leases and checkpoints, so it must follow the
   worker's lease and lock rules. The page shows both holds and says that correcting the email
   resolves them. PR 9 ships `use_existing_person()`; the portal action and its activity record
-  are [#191](https://github.com/rdegges/scanme/issues/191).
+  are [#27](https://github.com/rdegges/scanme/issues/27).
 - `LeadOut` gains `marketo_state`, `marketo_hold_reason`, `marketo_last_attempt_at`,
   `pipeline_updated_at` (the sync row's `updated_at`), and `warnings[]` (`{code, as_of}`). All
   are null or empty for a lead with no sync row. One batched query covers a list. The
@@ -1768,7 +1767,7 @@ Amendments and decisions:
   holds the row `marketo_ambiguous`: nothing is written to Marketo, and the binding is kept.
   Only a 1004 from `update_by_id` forgets an id. A `filterType=id` lookup in the
   `MarketoClient` interface is the follow-up that replaces this hold:
-  [#190](https://github.com/rdegges/scanme/issues/190).
+  [#26](https://github.com/rdegges/scanme/issues/26).
 - The lease is taken before the lookup, so it covers the lookup, the upsert, and the
   checkpoint. A write to a bound person takes the lease too (MKT-3 says first-time writes
   only), so two runs never write one person at once: otherwise one run could send the email
@@ -1803,7 +1802,7 @@ Amendments and decisions:
 - Collision: another person under the connection owns the new email, or the lookup shows another
   Marketo id for it. `use_existing_person()` binds the row to the owner (recorded first when only
   Marketo knows it) and resets the row for a full run. Its portal action and activity record
-  are [#191](https://github.com/rdegges/scanme/issues/191).
+  are [#27](https://github.com/rdegges/scanme/issues/27).
 - Call budget: the run counts the client's `calls` and starts no operation once 40 are spent.
   One operation of the live client can make more than one request (a token fetch, a 601/602
   retry, more lookup pages), so a run can end a few requests above 40. An exact limit needs a
