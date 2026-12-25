@@ -251,8 +251,15 @@ A green `/health` proves the process is up and Postgres answers. It does not pro
 the Anthropic key, or the identity provider work: sign in from the app and scan one badge.
 
 To check the compose files without a real `deploy/.env`, run `make deploy-check` in `server/`.
-The backend suite in CI also boots the whole stack with the storage overlay on `localhost` and
-checks it through Caddy (`.github/scripts/deploy-smoke.sh`).
+
+CI also runs the deploy smoke (`.github/scripts/deploy-smoke.sh`). It boots this stack with the
+storage overlay on `localhost`, a test mail server, and a stand-in for the Anthropic API. Through
+Caddy, it signs in with an emailed code, runs one badge photo through extraction, and exports the
+lead as CSV. Then it checks that the api refuses to send a code to a mail server whose certificate
+it does not trust. To run it on your computer, see
+[Production deploy smoke](testing.md#production-deploy-smoke). A pass does not prove your public
+certificates, your mail relay, the real Anthropic API, or your identity provider, so still do the
+sign-in and badge check above on your deploy.
 
 ### 6. Upgrade
 

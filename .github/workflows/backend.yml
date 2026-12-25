@@ -139,7 +139,8 @@ jobs:
       # Boots compose.yaml + compose.storage.yaml as production with SCANME_DOMAIN=localhost and
       # generated secrets, plus .github/scripts/deploy-smoke.compose.yaml (Mailpit with STARTTLS,
       # an Anthropic API stub). It checks the stack through Caddy, then signs in with an emailed
-      # code and runs one badge photo through extraction to the CSV export. It dumps the logs on
-      # failure and always runs `docker compose down -v`.
+      # code and runs one badge photo through extraction to the CSV export. Last, it recreates the
+      # api trusting another CA, and checks that the api refuses to send a code to Mailpit. It
+      # dumps the logs on failure and always runs `docker compose down -v`.
       - name: Boot and check the production stack
         run: .github/scripts/deploy-smoke.sh

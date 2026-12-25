@@ -6,10 +6,10 @@
 #
 # It needs Docker, curl, and openssl. Caddy publishes host ports 8080 and 8443 (override with
 # SCANME_HTTP_PORT and SCANME_HTTPS_PORT), because a CI runner can already use 80 and 443. It
-# uses its own project name and a generated env file, so it never reads deploy/.env or touches
-# another stack's volumes. deploy-smoke.compose.yaml (next to this script) adds Mailpit, which
-# requires STARTTLS with a certificate from a throwaway CA, and a stand-in for the Anthropic API
-# (anthropic-stub.py).
+# uses its own project name (scanme-smoke; override with SCANME_SMOKE_PROJECT) and a generated
+# env file, so it never reads deploy/.env or touches another stack's volumes.
+# deploy-smoke.compose.yaml (next to this script) adds Mailpit, which requires STARTTLS with a
+# certificate from a throwaway CA, and a stand-in for the Anthropic API (anthropic-stub.py).
 #
 # What a pass proves: the images build, the migrations run as the owner role, the API boots
 # with ENVIRONMENT=production as the app role and answers through Caddy over HTTPS, developer
@@ -17,7 +17,9 @@
 # store. Then, through Caddy: an email code goes out over verified STARTTLS and signs in the
 # first user as owner, a badge photo goes through a presigned upload, the API queues its
 # extraction in Redis, the worker reads the photo from the store, calls the claude provider,
-# and writes the reply to the lead, and the CSV export has the lead. It does not prove public
+# and writes the reply to the lead, and the CSV export has the lead. Last, the api is recreated
+# trusting a different CA, and refuses to send a code to Mailpit: the request fails with a 500,
+# the log has the certificate error, and Mailpit gets no message. It does not prove public
 # certificates, a real mail relay, SSO, or what the real Anthropic API answers.
 set -euo pipefail
 
@@ -27,7 +29,7 @@ work=$(mktemp -d)
 env_file="$work/smoke.env"
 export SCANME_HTTP_PORT="${SCANME_HTTP_PORT:-8080}"
 export SCANME_HTTPS_PORT="${SCANME_HTTPS_PORT:-8443}"
-compose=(docker compose -p scanme-smoke --env-file "$env_file"
+compose=(docker compose -p "${SCANME_SMOKE_PROJECT:-scanme-smoke}" --env-file "$env_file"
   -f "$deploy/compose.yaml" -f "$deploy/compose.storage.yaml"
   -f "$repo/.github/scripts/deploy-smoke.compose.yaml")
 # The overlay's mounts: compose resolves relative paths from deploy/, so these are absolute.
@@ -88,9 +90,16 @@ printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSig
 openssl x509 -req -in "$work/mailpit.csr" -days 1 -CA "$SMOKE_TLS_DIR/ca/ca.pem" \
   -CAkey "$work/ca-key.pem" -CAserial "$work/ca.srl" -CAcreateserial \
   -extfile "$work/mailpit.ext" -out "$SMOKE_TLS_DIR/mailpit/cert.pem"
+# For the negative check at the end: an impostor CA with the same name and its own key. It did
+# not sign Mailpit's certificate, so an api that trusts only this CA must refuse the chain.
+openssl req -x509 "${ec[@]}" -days 1 -subj "/CN=scanme deploy smoke CA" \
+  -keyout "$work/untrusted-ca-key.pem" -out "$SMOKE_TLS_DIR/ca/untrusted-ca.pem" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "subjectKeyIdentifier=hash"
 # The containers run as other users. A throwaway key for one run may be world-readable.
 chmod 755 "$work" "$SMOKE_TLS_DIR" "$SMOKE_TLS_DIR/ca" "$SMOKE_TLS_DIR/mailpit"
-chmod 644 "$SMOKE_TLS_DIR"/ca/ca.pem "$SMOKE_TLS_DIR"/mailpit/*.pem
+chmod 644 "$SMOKE_TLS_DIR"/ca/*.pem "$SMOKE_TLS_DIR"/mailpit/*.pem
 
 "${compose[@]}" up -d --build --wait --wait-timeout 420
 
@@ -164,10 +173,11 @@ new_uuid() {
   echo "${h:0:8}-${h:8:4}-4${h:13:3}-a${h:17:3}-${h:20:12}"
 }
 # Mailpit's API is on the compose network only; the api container has Python.
-mailpit_latest() {
+mailpit_get() {
   "${compose[@]}" exec -T api python -c "import urllib.request; \
-print(urllib.request.urlopen('http://mailpit:8025/api/v1/message/latest').read().decode())"
+print(urllib.request.urlopen('http://mailpit:8025/api/v1/$1').read().decode())"
 }
+mailpit_latest() { mailpit_get message/latest; }
 
 echo "--- email sign-in: the code goes out over STARTTLS to Mailpit"
 email=owner@example.com
@@ -245,5 +255,32 @@ csv=$(call "${bearer[@]}" "https://localhost/v1/events/$event_id/export?format=c
 head -1 <<<"$csv"
 grep -F 'grace.hopper@example.com' <<<"$csv"
 grep -qF 'Grace,Hopper,grace.hopper@example.com,Rear Admiral,Smoke Test Labs,' <<<"$csv"
+
+# --- Negative check: the api refuses a mail server whose certificate it does not trust.
+echo "--- an untrusted mail certificate: the api refuses to send the code"
+# Recreate only the api, trusting only the impostor CA. Mailpit keeps its certificate.
+SMOKE_API_CA=untrusted-ca.pem "${compose[@]}" up -d --no-deps --wait --wait-timeout 120 api
+trusted=$("${compose[@]}" exec -T api printenv SSL_CERT_FILE)
+echo "the api now trusts only $trusted"
+[ "$trusted" = /tls/ca/untrusted-ca.pem ]
+mailpit_total() { mailpit_get messages | grep -o '"total":[0-9]*' | cut -d: -f2; }
+before=$(mailpit_total)
+[ -n "$before" ] || { echo "no message count from Mailpit" >&2; exit 1; }
+# The send raises in the request, so the request transaction rolls back and the 500 handler
+# answers. The second try is a 500 again, not a 429: the failed start left no pending code.
+for attempt in 1 2; do
+  http_status=$(curl -sS -k -o "$work/start.json" -w '%{http_code}' \
+    --connect-to "localhost:443:127.0.0.1:$SCANME_HTTPS_PORT" -H 'Content-Type: application/json' \
+    -X POST -d '{"email":"untrusted-ca@example.com"}' https://localhost/v1/auth/email/start)
+  body=$(cat "$work/start.json")
+  echo "attempt $attempt: HTTP $http_status $body"
+  [ "$http_status" = 500 ] || { echo "expected HTTP 500, got $http_status" >&2; exit 1; }
+  [ "$body" = '{"detail":"internal server error"}' ] || { echo "unexpected body" >&2; exit 1; }
+done
+"${compose[@]}" logs --no-color api | grep -F 'CERTIFICATE_VERIFY_FAILED' ||
+  { echo "the api log has no certificate verification failure" >&2; exit 1; }
+after=$(mailpit_total)
+echo "Mailpit messages: $before before, $after after"
+[ "$after" = "$before" ]
 
 echo "deploy smoke passed"
