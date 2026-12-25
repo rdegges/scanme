@@ -290,9 +290,11 @@ mail server it does not trust. It prints a `---` line for each step:
 7. Export the event as CSV, and check that the lead's row is in the file.
 8. Recreate only the api, trusting only an impostor CA (`untrusted-ca.pem`: the same name as the
    smoke CA, with its own key). Start an email sign-in twice for a new address. Each request must
-   answer 500 `{"detail":"internal server error"}`, the api log must have
+   answer 500 `{"detail":"internal server error"}`. The api log must show both requests and
    `CERTIFICATE_VERIFY_FAILED`, and Mailpit must not get a new message. The second request is a
-   500 and not a 429, so the failed start left no pending code.
+   500 and not a 429, so the failed start left no pending code. After each 500, uvicorn closes
+   the connection, and Caddy can answer 502 if it reuses that connection. The script retries a
+   502 only.
 
 On failure, the script prints the container state and logs. It always runs `docker compose down
 -v`. To run it on your computer, run this from the repository root:

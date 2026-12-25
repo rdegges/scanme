@@ -268,17 +268,30 @@ before=$(mailpit_total)
 [ -n "$before" ] || { echo "no message count from Mailpit" >&2; exit 1; }
 # The send raises in the request, so the request transaction rolls back and the 500 handler
 # answers. The second try is a 500 again, not a 429: the failed start left no pending code.
+# After an unhandled exception uvicorn closes the connection, and Caddy can reuse it before it
+# sees the close: that request never reaches the api, and Caddy answers 502. Only a 502 is
+# retried; the access log check below counts the requests that reached the api.
 for attempt in 1 2; do
-  http_status=$(curl -sS -k -o "$work/start.json" -w '%{http_code}' \
-    --connect-to "localhost:443:127.0.0.1:$SCANME_HTTPS_PORT" -H 'Content-Type: application/json' \
-    -X POST -d '{"email":"untrusted-ca@example.com"}' https://localhost/v1/auth/email/start)
+  for _ in $(seq 1 5); do
+    http_status=$(curl -sS -k -o "$work/start.json" -w '%{http_code}' \
+      --connect-to "localhost:443:127.0.0.1:$SCANME_HTTPS_PORT" \
+      -H 'Content-Type: application/json' -X POST -d '{"email":"untrusted-ca@example.com"}' \
+      https://localhost/v1/auth/email/start)
+    [ "$http_status" = 502 ] || break
+    echo "attempt $attempt: Caddy answered 502; trying again"
+    sleep 1
+  done
   body=$(cat "$work/start.json")
   echo "attempt $attempt: HTTP $http_status $body"
   [ "$http_status" = 500 ] || { echo "expected HTTP 500, got $http_status" >&2; exit 1; }
   [ "$body" = '{"detail":"internal server error"}' ] || { echo "unexpected body" >&2; exit 1; }
 done
-"${compose[@]}" logs --no-color api | grep -F 'CERTIFICATE_VERIFY_FAILED' ||
+api_log=$("${compose[@]}" logs --no-color api)
+grep -F 'CERTIFICATE_VERIFY_FAILED' <<<"$api_log" ||
   { echo "the api log has no certificate verification failure" >&2; exit 1; }
+starts=$(grep -cF '"POST /v1/auth/email/start HTTP/1.1" 500' <<<"$api_log" || true)
+echo "email starts that reached the api: $starts, each a 500"
+[ "$starts" = 2 ]
 after=$(mailpit_total)
 echo "Mailpit messages: $before before, $after after"
 [ "$after" = "$before" ]
