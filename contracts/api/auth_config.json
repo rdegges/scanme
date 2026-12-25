@@ -1,0 +1,17 @@
+{
+  "org_name": "Example Expo Team",
+  "privacy_policy_url": "https://example.com/privacy",
+  "email_otp": true,
+  "dev_bypass": true,
+  "oidc": {
+    "issuer": "https://idp.example.com/oauth2/default",
+    "client_id": "0oa-test-client",
+    "authorization_endpoint": "https://idp.example.com/oauth2/default/v1/authorize",
+    "redirect_uri": "scanme://oidc/callback",
+    "scopes": [
+      "openid",
+      "profile",
+      "email"
+    ]
+  }
+}

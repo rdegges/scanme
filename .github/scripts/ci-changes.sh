@@ -9,7 +9,8 @@
 #
 # The rules are the old path filters of backend.yml and ios.yml. The backend tests read
 # .github/**, ios/.ruby-version, ios/.tool-versions, and deploy/** (test_toolchain_pins.py and
-# test_worker_split_deploy.py), and ci.yml calls both suites, so .github/** runs both.
+# test_worker_split_deploy.py), and ci.yml calls both suites, so .github/** runs both. Both
+# suites check the API contract in contracts/** (test_api_contract.py and ScanmeKitChecks).
 set -euo pipefail
 
 out="${GITHUB_OUTPUT:-/dev/stdout}"
@@ -47,7 +48,7 @@ backend=false
 ios=false
 while IFS= read -r file; do
   case "$file" in
-    .github/* | ios/.ruby-version | ios/.tool-versions) backend=true ios=true ;;
+    .github/* | contracts/* | ios/.ruby-version | ios/.tool-versions) backend=true ios=true ;;
     ios/*) ios=true ;;
     server/* | docs/* | deploy/* | README.md) backend=true ;;
   esac

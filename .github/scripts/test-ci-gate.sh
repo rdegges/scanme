@@ -65,6 +65,7 @@ pr true true ios/.ruby-version
 pr true true ios/.tool-versions
 pr true true .github/dependabot.yml
 pr true true .github/workflows/ci.yml
+pr true true contracts/api/me.json
 pr false false LICENSE
 pr false false misc/README.md
 pr true true docs/api.md ios/Gemfile

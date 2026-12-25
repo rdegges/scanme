@@ -1,0 +1,214 @@
+{
+  "event_id": "00000000-0000-4000-8000-000000000021",
+  "event_name": "Example Expo 2026",
+  "campaign_name": "expo-2026",
+  "event_description": "Booth 12, next to the lantern demo.",
+  "marketo_program_id": null,
+  "marketo_program_name": null,
+  "sfdc_campaign_id": null,
+  "count": 3,
+  "leads": [
+    {
+      "server_lead_id": "00000000-0000-4000-8000-000000000041",
+      "client_uuid": "00000000-0000-4000-8000-000000000051",
+      "event_id": "00000000-0000-4000-8000-000000000021",
+      "captured_by": "00000000-0000-4000-8000-000000000001",
+      "source_type": "manual",
+      "email": "ada.quill@example.com",
+      "first_name": "Ada",
+      "last_name": "Quill",
+      "full_name_raw": null,
+      "company": "Quill & Wick",
+      "company_raw": null,
+      "job_title": "Chief Lantern Officer",
+      "job_title_raw": null,
+      "phone": {
+        "e164": null,
+        "raw": "+1 555 0100"
+      },
+      "mobile": {
+        "e164": null,
+        "raw": null
+      },
+      "country": "Freedonia",
+      "state": null,
+      "city": null,
+      "linkedin_url": "https://linkedin.example/in/ada-quill",
+      "notes": "Asked about the lantern demo, twice",
+      "hot_flag": true,
+      "scorable": true,
+      "custom_fields": {
+        "booth_zone": "B"
+      },
+      "scan_artifact": {
+        "image_object_key": null,
+        "badge_raw_payload": null,
+        "badge_symbology": null
+      },
+      "extraction": {
+        "state": null,
+        "overall_confidence": null,
+        "per_field_confidence": null,
+        "needs_review": false
+      },
+      "consent": {
+        "consent_basis": "consent",
+        "consent_method": "legacy_toggle",
+        "notice_version": "v1",
+        "consent_timestamp": "2026-05-04T18:00:00+00:00",
+        "decision": "granted",
+        "method": "legacy_toggle",
+        "notice_id": null,
+        "notice_region": null,
+        "privacy_notice_version": null,
+        "privacy_url": null,
+        "decided_at": "2026-05-04T18:00:00+00:00",
+        "recorded_at": "2026-05-04T18:00:00+00:00",
+        "decided_by": "00000000-0000-4000-8000-000000000001",
+        "effective_processable": true,
+        "hold_reason": null
+      },
+      "dedup_state": "primary",
+      "captured_at": "2026-05-04T17:15:00+00:00",
+      "synced_at": "2026-05-04T18:00:00+00:00",
+      "created_at": "2026-05-04T18:00:00+00:00",
+      "updated_at": "2026-05-04T18:00:00+00:00"
+    },
+    {
+      "server_lead_id": "00000000-0000-4000-8000-000000000042",
+      "client_uuid": "00000000-0000-4000-8000-000000000052",
+      "event_id": "00000000-0000-4000-8000-000000000021",
+      "captured_by": "00000000-0000-4000-8000-000000000002",
+      "source_type": "manual",
+      "email": "bram.tollen@tollenmaps.example",
+      "first_name": "Bram",
+      "last_name": "Tollen",
+      "full_name_raw": null,
+      "company": "Tollen Maps",
+      "company_raw": null,
+      "job_title": null,
+      "job_title_raw": null,
+      "phone": {
+        "e164": null,
+        "raw": null
+      },
+      "mobile": {
+        "e164": null,
+        "raw": null
+      },
+      "country": null,
+      "state": null,
+      "city": null,
+      "linkedin_url": null,
+      "notes": null,
+      "hot_flag": false,
+      "scorable": true,
+      "custom_fields": {},
+      "scan_artifact": {
+        "image_object_key": null,
+        "badge_raw_payload": null,
+        "badge_symbology": null
+      },
+      "extraction": {
+        "state": null,
+        "overall_confidence": null,
+        "per_field_confidence": null,
+        "needs_review": false
+      },
+      "consent": {
+        "consent_basis": "legitimate_interest",
+        "consent_method": "event_default",
+        "notice_version": "v1",
+        "consent_timestamp": null,
+        "decision": "not_asked",
+        "method": "event_default",
+        "notice_id": null,
+        "notice_region": null,
+        "privacy_notice_version": null,
+        "privacy_url": null,
+        "decided_at": null,
+        "recorded_at": null,
+        "decided_by": null,
+        "effective_processable": true,
+        "hold_reason": null
+      },
+      "dedup_state": "primary",
+      "captured_at": "2026-05-04T18:30:00+00:00",
+      "synced_at": "2026-05-04T18:00:00+00:00",
+      "created_at": "2026-05-04T18:00:00+00:00",
+      "updated_at": "2026-05-04T18:00:00+00:00"
+    },
+    {
+      "server_lead_id": "00000000-0000-4000-8000-000000000043",
+      "client_uuid": "00000000-0000-4000-8000-000000000053",
+      "event_id": "00000000-0000-4000-8000-000000000021",
+      "captured_by": "00000000-0000-4000-8000-000000000001",
+      "source_type": "photo",
+      "email": "ada@analyticalengines.example",
+      "first_name": "Ada",
+      "last_name": "Lovelace",
+      "full_name_raw": "Ada Lovelace",
+      "company": "Analytical Engines",
+      "company_raw": null,
+      "job_title": "Chief Mathematician",
+      "job_title_raw": null,
+      "phone": {
+        "e164": null,
+        "raw": null
+      },
+      "mobile": {
+        "e164": null,
+        "raw": null
+      },
+      "country": "United Kingdom",
+      "state": null,
+      "city": null,
+      "linkedin_url": null,
+      "notes": null,
+      "hot_flag": false,
+      "scorable": true,
+      "custom_fields": {},
+      "scan_artifact": {
+        "image_object_key": "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000071.jpg",
+        "badge_raw_payload": null,
+        "badge_symbology": null
+      },
+      "extraction": {
+        "state": "done",
+        "overall_confidence": 0.95,
+        "per_field_confidence": {
+          "email": 0.95,
+          "company": 0.95,
+          "country": 0.95,
+          "full_name": 0.95,
+          "job_title": 0.95,
+          "last_name": 0.95,
+          "first_name": 0.95
+        },
+        "needs_review": false
+      },
+      "consent": {
+        "consent_basis": "legitimate_interest",
+        "consent_method": "event_default",
+        "notice_version": "v1",
+        "consent_timestamp": null,
+        "decision": "not_asked",
+        "method": "event_default",
+        "notice_id": null,
+        "notice_region": null,
+        "privacy_notice_version": null,
+        "privacy_url": null,
+        "decided_at": null,
+        "recorded_at": null,
+        "decided_by": null,
+        "effective_processable": true,
+        "hold_reason": null
+      },
+      "dedup_state": "primary",
+      "captured_at": "2026-05-04T19:05:00+00:00",
+      "synced_at": "2026-05-04T18:00:00+00:00",
+      "created_at": "2026-05-04T18:00:00+00:00",
+      "updated_at": "2026-05-04T18:00:00+00:00"
+    }
+  ]
+}

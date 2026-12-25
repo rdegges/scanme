@@ -1,0 +1,53 @@
+{
+  "event_id": "00000000-0000-4000-8000-000000000021",
+  "enabled": true,
+  "weights": {
+    "scorable": 1,
+    "notes": 2,
+    "hot": 3,
+    "custom": 2
+  },
+  "my_rank": 1,
+  "most_leads": [
+    {
+      "user_id": "00000000-0000-4000-8000-000000000001",
+      "display_name": "owner",
+      "total_leads": 2,
+      "scorable_leads": 2,
+      "leads_with_notes": 1,
+      "hot_leads": 1,
+      "leads_with_custom_fields": 1,
+      "score": 9,
+      "note_rate": 0.5,
+      "rank": 1
+    },
+    {
+      "user_id": "00000000-0000-4000-8000-000000000002",
+      "display_name": "Alice Liddell",
+      "total_leads": 1,
+      "scorable_leads": 1,
+      "leads_with_notes": 0,
+      "hot_leads": 0,
+      "leads_with_custom_fields": 0,
+      "score": 1,
+      "note_rate": 0.0,
+      "rank": 2
+    }
+  ],
+  "best_notes": [],
+  "most_hot": [
+    {
+      "user_id": "00000000-0000-4000-8000-000000000001",
+      "display_name": "owner",
+      "total_leads": 2,
+      "scorable_leads": 2,
+      "leads_with_notes": 1,
+      "hot_leads": 1,
+      "leads_with_custom_fields": 1,
+      "score": 9,
+      "note_rate": 0.5,
+      "rank": 1
+    }
+  ],
+  "computed_at": "2026-05-04T18:00:00Z"
+}

@@ -1,0 +1,47 @@
+{
+  "event_id": "00000000-0000-4000-8000-000000000021",
+  "total_leads": 3,
+  "unique_reps": 2,
+  "hot_leads": 1,
+  "leads_with_notes": 1,
+  "note_rate": 0.3333333333333333,
+  "leads_over_time": [
+    {
+      "hour": "2026-05-04T10:00:00",
+      "count": 1
+    },
+    {
+      "hour": "2026-05-04T11:00:00",
+      "count": 1
+    },
+    {
+      "hour": "2026-05-04T12:00:00",
+      "count": 1
+    }
+  ],
+  "by_teammate": [
+    {
+      "user_id": "00000000-0000-4000-8000-000000000001",
+      "display_name": "owner",
+      "total_leads": 2,
+      "scorable_leads": 2,
+      "leads_with_notes": 1,
+      "hot_leads": 1,
+      "leads_with_custom_fields": 1,
+      "score": 9,
+      "note_rate": 0.5
+    },
+    {
+      "user_id": "00000000-0000-4000-8000-000000000002",
+      "display_name": "Alice Liddell",
+      "total_leads": 1,
+      "scorable_leads": 1,
+      "leads_with_notes": 0,
+      "hot_leads": 0,
+      "leads_with_custom_fields": 0,
+      "score": 1,
+      "note_rate": 0.0
+    }
+  ],
+  "computed_at": "2026-05-04T18:00:00Z"
+}

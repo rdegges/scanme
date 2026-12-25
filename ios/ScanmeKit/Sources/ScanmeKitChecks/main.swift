@@ -434,6 +434,298 @@ func badgeParserChecks() {
     c.eq(opaque.rawPayload, "ATT-9F3E-2213", "opaque payload preserved")
 }
 
+// MARK: - API contract: the server's golden responses (contracts/api/) through the real client
+
+/// contracts/api/ at the repository root, found from this file, so the check runs from any
+/// working directory (CI runs it from ios/ScanmeKit). SCANME_CONTRACTS_DIR overrides it.
+func contractsDirectory() -> URL {
+    if let dir = ProcessInfo.processInfo.environment["SCANME_CONTRACTS_DIR"], !dir.isEmpty {
+        return URL(fileURLWithPath: dir, isDirectory: true)
+    }
+    var root = URL(fileURLWithPath: #filePath)
+    for _ in 0..<5 { root.deleteLastPathComponent() }  // main.swift, ScanmeKitChecks, Sources, ScanmeKit, ios
+    return root.appendingPathComponent("contracts/api", isDirectory: true)
+}
+
+enum ContractID {
+    static func id(_ n: Int) -> UUID { UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", n))! }
+    static let owner = id(1), member = id(2), authRequest = id(11), event = id(21), field = id(31)
+    static let leadManual = id(41), leadLookup = id(42), leadPhoto = id(43), clientManual = id(51)
+    static let extractionJob = id(61)
+}
+
+/// Serve `body` for the next request, after checking that the client asked for `path` with `method`.
+func serveContract(_ name: String, _ body: Data, path: String, method: String = "GET", status: Int = 200) {
+    MockURLProtocol.handler = { req in
+        c.eq(req.url!.path, path, "\(name): request path")
+        c.eq(req.httpMethod, method, "\(name): request method")
+        return (HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil,
+                                headerFields: ["Content-Type": "application/json"])!, body)
+    }
+}
+
+@MainActor
+func contractChecks() async {
+    let dir = contractsDirectory()
+    print("API contract (\(dir.path))")
+    let authed = { InMemoryTokenStore(accessToken: "t", refreshToken: "r") }
+    let event = "/v1/events/\(ContractID.event.uuidString)"
+    let lead = "/v1/leads/\(ContractID.leadManual.uuidString)"
+    func signedIn(_ name: String, _ store: InMemoryTokenStore, _ t: TokenResponse) {
+        c.eq(t.tokenType, "bearer", "\(name): token type")
+        c.eq(t.expiresIn, 900, "\(name): access token lifetime")
+        c.eq(store.accessToken, "access-token", "\(name): stored the access token")
+        c.eq(store.refreshToken, "refresh-token", "\(name): stored the refresh token")
+    }
+    func leadChecks(_ name: String, _ l: LeadOut) {
+        c.eq(l.id, ContractID.leadManual, "\(name): id")
+        c.eq(l.clientUuid, ContractID.clientManual, "\(name): client uuid")
+        c.eq(l.eventId, ContractID.event, "\(name): event id")
+        c.eq(l.capturedBy, ContractID.owner, "\(name): captured by")
+        c.eq(l.email, "ada.quill@example.com", "\(name): email")
+        c.eq(l.capturedAt, "2026-05-04T17:15:00Z", "\(name): captured at, in UTC")
+        c.eq(l.linkedinUrl, "https://linkedin.example/in/ada-quill", "\(name): linkedin url")
+        c.ok(l.hotFlag && l.scorable, "\(name): hot and scorable")
+        c.eq(l.consentBasis, "consent", "\(name): consent basis")
+        c.eq(l.customValues?.first?.value, .string("B"), "\(name): custom value")
+        c.eq(l.hasCaptureImage, false, "\(name): no photo")
+        c.ok(l.enrichment == nil, "\(name): no email lookup")
+    }
+
+    let checks: [String: @MainActor (Data) async throws -> Void] = [
+        "auth_config": { body in
+            serveContract("auth_config", body, path: "/v1/auth/config")
+            let cfg = try await makeClient(InMemoryTokenStore()).authConfig()
+            c.eq(cfg.orgName, "Example Expo Team", "auth_config: org name")
+            c.eq(cfg.privacyPolicyUrl, "https://example.com/privacy", "auth_config: privacy link")
+            c.ok(cfg.emailOtp && cfg.devBypass, "auth_config: email code and developer sign-in")
+            c.eq(cfg.oidc?.clientId, "0oa-test-client", "auth_config: oidc client")
+            c.eq(cfg.oidc?.redirectUri, "scanme://oidc/callback", "auth_config: oidc redirect")
+            c.eq(cfg.oidc?.scopes, ["openid", "profile", "email"], "auth_config: oidc scopes")
+        },
+        "auth_dev": { body in
+            serveContract("auth_dev", body, path: "/v1/auth/dev", method: "POST")
+            let store = InMemoryTokenStore()
+            signedIn("auth_dev", store, try await makeClient(store).devSignIn(email: "dev.rep@example.com"))
+        },
+        "auth_oidc": { body in
+            serveContract("auth_oidc", body, path: "/v1/auth/oidc", method: "POST")
+            let store = InMemoryTokenStore()
+            signedIn("auth_oidc", store, try await makeClient(store).oidcSignIn(code: "good-code", codeVerifier: "v"))
+        },
+        "auth_email_start": { body in
+            serveContract("auth_email_start", body, path: "/v1/auth/email/start", method: "POST")
+            let start = try await makeClient(InMemoryTokenStore()).emailStart(email: "owner@example.com")
+            c.eq(start.authRequestId, ContractID.authRequest, "auth_email_start: auth request id")
+        },
+        "auth_email_verify": { body in
+            serveContract("auth_email_verify", body, path: "/v1/auth/email/verify", method: "POST")
+            let store = InMemoryTokenStore()
+            signedIn("auth_email_verify", store,
+                     try await makeClient(store).emailVerify(authRequestId: ContractID.authRequest, code: "123456"))
+        },
+        "auth_refresh": { body in
+            serveContract("auth_refresh", body, path: "/v1/auth/refresh", method: "POST")
+            let store = InMemoryTokenStore(accessToken: "old", refreshToken: "r")
+            signedIn("auth_refresh", store, try await makeClient(store).refresh())
+        },
+        "me": { body in
+            serveContract("me", body, path: "/v1/me")
+            let me = try await makeClient(authed()).me()
+            c.eq(me.id, ContractID.owner, "me: id")
+            c.eq(me.role, "owner", "me: role")
+            c.eq(me.orgName, "Example Expo Team", "me: org name")
+        },
+        "company": { body in
+            serveContract("company", body, path: "/v1/company")
+            let co = try await makeClient(authed()).company()
+            c.eq(co.displayName, "Example Expo Team", "company: display name")
+            c.eq(co.supportEmail, "help@example.com", "company: support email")
+            c.eq(co.defaultTimezone, "America/Los_Angeles", "company: default time zone")
+            c.eq(co.revision, 1, "company: revision")
+            c.ok(co.updatedAt != nil, "company: saved settings carry their time")
+        },
+        "events_list": { body in
+            serveContract("events_list", body, path: "/v1/events")
+            let events = try await makeClient(authed()).listEvents()
+            c.eq(events.map(\.id), [ContractID.event], "events_list: ids")
+            c.eq(events.first?.startsAt, "2026-05-04", "events_list: start day")
+            c.eq(events.first?.campaignName, "expo-2026", "events_list: campaign")
+        },
+        "event_create": { body in
+            serveContract("event_create", body, path: "/v1/events", method: "POST")
+            let e = try await makeClient(authed()).createEvent(EventCreate(
+                name: "Example Expo 2026", timezone: "America/Los_Angeles", startsAt: "2026-05-04"))
+            c.eq(e.id, ContractID.event, "event_create: id")
+            c.eq(e.endsAt, "2026-05-06", "event_create: end day")
+            c.eq(e.createdBy, ContractID.owner, "event_create: created by")
+            c.eq(e.description, "Booth 12, next to the lantern demo.", "event_create: description")
+        },
+        "event_detail": { body in
+            serveContract("event_detail", body, path: event)
+            let e = try await makeClient(authed()).event(ContractID.event)
+            c.eq(e.location, "Hall B, Example Convention Center", "event_detail: location")
+            c.eq(e.customFields.map(\.id), [ContractID.field], "event_detail: custom fields")
+            c.eq(e.customFields.first?.options, ["A", "B"], "event_detail: options")
+        },
+        "custom_field_create": { body in
+            serveContract("custom_field_create", body, path: "\(event)/custom-fields", method: "POST")
+            let f = try await makeClient(authed()).addCustomField(eventId: ContractID.event, field: CustomFieldCreate(
+                key: "booth_zone", label: "Booth zone", fieldType: "single_select", options: ["A", "B"]))
+            c.eq(f.id, ContractID.field, "custom_field_create: id")
+            c.eq(f.fieldType, CustomFieldType.singleSelect.rawValue, "custom_field_create: type")
+            c.eq(f.scope, "lead", "custom_field_create: scope")
+        },
+        "event_patch": { body in
+            serveContract("event_patch", body, path: event, method: "PATCH")
+            let e = try await makeClient(authed()).patchEvent(
+                ContractID.event, EventPatch(location: .set("Hall B, Example Convention Center")))
+            c.eq(e.location, "Hall B, Example Convention Center", "event_patch: location")
+            c.eq(e.status, "active", "event_patch: status")
+        },
+        "users_list": { body in
+            serveContract("users_list", body, path: "/v1/users")
+            let users = try await makeClient(authed()).listUsers()
+            c.eq(users.map(\.role), ["owner", "member", "member"], "users_list: roles")
+            c.eq(users.first?.id, ContractID.owner, "users_list: owner id")
+            c.ok(users.allSatisfy { !$0.isDisabled }, "users_list: everyone active")
+        },
+        "user_patch": { body in
+            serveContract("user_patch", body, path: "/v1/users/\(ContractID.member.uuidString)", method: "PATCH")
+            let u = try await makeClient(authed()).patchUser(ContractID.member, UserPatch(role: "admin"))
+            c.eq(u.role, "admin", "user_patch: role")
+            c.eq(u.fullName, "Alice Liddell", "user_patch: name")
+        },
+        "lead_create": { body in
+            serveContract("lead_create", body, path: "\(event)/leads", method: "POST")
+            let out = try await makeClient(authed()).ingestLead(eventId: ContractID.event, lead: LeadCreate(
+                clientUuid: ContractID.clientManual, capturedAt: "2026-05-04T10:15:00-07:00",
+                email: "ada.quill@example.com"))
+            leadChecks("lead_create", out)
+            c.eq(out.notes, "Asked about the lantern demo", "lead_create: notes")
+        },
+        "leads_list": { body in
+            serveContract("leads_list", body, path: "\(event)/leads")
+            let list = try await makeClient(authed()).listLeads(eventId: ContractID.event)
+            c.eq(list.count, 3, "leads_list: count")
+            c.eq(list.leads.map(\.id), [ContractID.leadPhoto, ContractID.leadLookup, ContractID.leadManual],
+                 "leads_list: newest capture first")
+            let photo = list.leads.first
+            c.eq(photo?.hasCaptureImage, true, "leads_list: the photo lead has its photo")
+            c.eq(photo?.extractionState, "done", "leads_list: the photo lead is extracted")
+            let found = list.leads.first { $0.id == ContractID.leadLookup }?.enrichment
+            c.eq(found?.state, .done, "leads_list: the email lookup is done")
+            c.ok(found?.written == true && found?.simulated == true, "leads_list: the lookup wrote a stub email")
+            c.eq(found?.providers, ["sumble", "claude"], "leads_list: lookup providers")
+            c.eq(found?.email, "bram.tollen@tollenmaps.example", "leads_list: lookup email")
+            c.ok(found?.finishedAt != nil, "leads_list: lookup finish time")
+        },
+        "lead_get": { body in
+            serveContract("lead_get", body, path: lead)
+            let out = try await makeClient(authed()).lead(ContractID.leadManual)
+            leadChecks("lead_get", out)
+            c.eq(out.updatedBy, ContractID.member, "lead_get: updated by")
+            c.eq(out.updatedByName, "Alice Liddell", "lead_get: updated by name")
+            c.eq(out.capturedByName, "owner", "lead_get: captured by name")
+        },
+        "lead_patch": { body in
+            serveContract("lead_patch", body, path: lead, method: "PATCH")
+            var patch = LeadPatch()
+            patch.notes = .set("Asked about the lantern demo, twice")
+            let out = try await makeClient(authed()).patchLead(ContractID.leadManual, patch)
+            leadChecks("lead_patch", out)
+            c.eq(out.notes, "Asked about the lantern demo, twice", "lead_patch: notes")
+        },
+        "lead_extraction": { body in
+            serveContract("lead_extraction", body,
+                          path: "/v1/leads/\(ContractID.leadPhoto.uuidString)/extraction")
+            let s = try await makeClient(authed()).extractionStatus(leadId: ContractID.leadPhoto)
+            c.eq(s.jobId, ContractID.extractionJob, "lead_extraction: job id")
+            c.eq(s.extractionState, "done", "lead_extraction: state")
+            c.eq(s.jobState, "done", "lead_extraction: job state")
+            c.eq(s.overallConfidence, 0.95, "lead_extraction: confidence")
+            c.eq(s.attempts, 1, "lead_extraction: attempts")
+        },
+        "upload_create": { body in
+            serveContract("upload_create", body, path: "/v1/uploads", method: "POST")
+            let u = try await makeClient(authed()).presignUpload(contentType: "image/jpeg", ext: "jpg")
+            c.ok(u.objectKey.hasPrefix("\(ContractID.owner.uuidString.lowercased())/"), "upload_create: key under the user")
+            c.ok(URL(string: u.uploadUrl)?.scheme == "https", "upload_create: upload URL")
+            c.eq(u.expiresIn, 300, "upload_create: lifetime")
+        },
+        "event_stats": { body in
+            serveContract("event_stats", body, path: "\(event)/stats")
+            let s = try await makeClient(authed()).eventStats(eventId: ContractID.event)
+            c.eq(s.totalLeads, 3, "event_stats: total")
+            c.eq(s.leadsOverTime.map { LeadsOverTimeBucket.hourLabel($0.hour) }, ["10", "11", "12"],
+                 "event_stats: event-local hour labels")
+            c.eq(s.byTeammate.map(\.userId), [ContractID.owner, ContractID.member], "event_stats: teammates")
+            c.eq(s.byTeammate.first?.noteRate, 0.5, "event_stats: note rate")
+        },
+        "my_stats": { body in
+            serveContract("my_stats", body, path: "\(event)/stats/me")
+            let s = try await makeClient(authed()).myStats(eventId: ContractID.event)
+            c.eq(s.userId, ContractID.owner, "my_stats: user")
+            c.eq(s.myLeads, 2, "my_stats: leads")
+            c.eq(s.myHotLeads, 1, "my_stats: hot leads")
+        },
+        "leaderboard": { body in
+            serveContract("leaderboard", body, path: "\(event)/leaderboard")
+            let b = try await makeClient(authed()).leaderboard(eventId: ContractID.event)
+            c.ok(b.enabled, "leaderboard: enabled")
+            c.eq(b.myRank, 1, "leaderboard: my rank")
+            c.eq(b.weights.hot, 3, "leaderboard: hot weight")
+            c.eq(b.mostLeads.map(\.rank), [1, 2], "leaderboard: ranks")
+            c.eq(b.mostLeads.first?.userId, ContractID.owner, "leaderboard: leader")
+        },
+        "export_json": { body in
+            serveContract("export_json", body, path: "\(event)/export")
+            let data = try await makeClient(authed()).exportLeads(eventId: ContractID.event, format: .json)
+            c.eq(Export.leadCount(in: data, format: .json), 3, "export_json: lead count")
+        },
+        "error_account_disabled": { body in
+            serveContract("error_account_disabled", body, path: "/v1/me", status: 401)
+            do {
+                _ = try await makeClient(InMemoryTokenStore(accessToken: "t")).me()
+                c.ok(false, "error_account_disabled: expected an APIError")
+            } catch let e as APIError {
+                c.ok(e.isAccountDisabled, "error_account_disabled: reads as a removed account (got \(e))")
+            }
+        },
+        "error_capture_image_expired": { body in
+            serveContract("error_capture_image_expired", body, path: "\(event)/leads", method: "POST", status: 422)
+            do {
+                _ = try await makeClient(authed()).ingestLead(eventId: ContractID.event, lead: LeadCreate(
+                    capturedAt: "2026-05-04T12:30:00-07:00", sourceType: "photo", imageObjectKey: "k.jpg"))
+                c.ok(false, "error_capture_image_expired: expected an APIError")
+            } catch let e as APIError {
+                c.ok(e.isCaptureImageExpired, "error_capture_image_expired: reads as an expired photo (got \(e))")
+            }
+        },
+    ]
+
+    // Every fixture has a check and every check has a fixture: a new or renamed file fails here.
+    let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+    let names = files.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent }
+    c.ok(!names.isEmpty, "contracts: no fixtures in \(dir.path)")
+    c.eq(names.sorted(), checks.keys.sorted(), "contracts: fixtures and checks name the same responses")
+    var decoded = 0
+    for name in names.sorted() {
+        guard let check = checks[name] else { continue }
+        let before = c.failed
+        do {
+            try await check(try Data(contentsOf: dir.appendingPathComponent("\(name).json")))
+        } catch {
+            c.ok(false, "\(name): \(error)")
+        }
+        if c.failed == before {
+            decoded += 1
+            print("  decoded contracts/api/\(name).json")
+        }
+    }
+    print("  \(decoded) of \(names.count) fixtures decoded")
+}
+
 // MARK: - run
 
 normalizationChecks()
@@ -443,6 +735,7 @@ await apiChecks()
 await exportRequestChecks()
 await deadSessionChecks()
 await authFlowChecks()
+await contractChecks()
 
 // MARK: - PKCE / OIDC flow (RFC 7636 appendix B test vector)
 

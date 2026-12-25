@@ -1,0 +1,5 @@
+{
+  "upload_url": "https://storage.example/scanme-uploads/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000071.jpg?X-Amz-Algorithm=signed&X-Amz-Credential=signed&X-Amz-Date=signed&X-Amz-Expires=signed&X-Amz-SignedHeaders=signed&X-Amz-Signature=signed",
+  "object_key": "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000071.jpg",
+  "expires_in": 300
+}

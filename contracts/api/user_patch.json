@@ -1,0 +1,8 @@
+{
+  "id": "00000000-0000-4000-8000-000000000002",
+  "email": "alice@example.com",
+  "full_name": "Alice Liddell",
+  "role": "admin",
+  "disabled_at": null,
+  "created_at": "2026-05-04T18:00:00Z"
+}

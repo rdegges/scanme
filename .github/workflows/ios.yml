@@ -31,7 +31,8 @@ jobs:
 
       # ScanmeKit is Foundation-only, so its checks run as a plain executable here without
       # Xcode (XCTest/swift-testing are Xcode-only). The SwiftUI app target's UI tests run in
-      # the ui-tests job below.
+      # the ui-tests job below. The checks also decode the server's golden responses in
+      # contracts/api/ (docs/testing.md, "API contract").
       - name: Run checks
         run: swift run ScanmeKitChecks
 
@@ -72,8 +73,8 @@ jobs:
     # One runner took 44.4 min for the tests, and two shards later
     # hit the 45 min timeout in a hosted run, so the suite is split by test class into four
     # shards. Shards 1 to 3 run only the classes in SHARD1_CLASSES to SHARD3_CLASSES. Shard 4
-    # skips exactly those, so it also runs the unit tests and any new or renamed test class. A new
-    # class can never be silently left out of every shard.
+    # skips exactly those and HOSTED_SKIP_CLASSES, so it also runs the unit tests and any new or
+    # renamed test class. A new class can never be silently left out of every shard.
     strategy:
       fail-fast: false
       matrix:
@@ -85,10 +86,9 @@ jobs:
       # also carries the unit tests (about 25 s) and any new class. To rebalance, move class
       # names between the lists, and read the new times from the same annotations.
       # Shard 1 = 1275 s: DemoPolishUITests 868, LocalDataUITests 206, LeadDetailUITests 70,
-      # EventsAdminUITests 68, TeamUITests 62. LocalBackendUITests ran no timed test.
+      # EventsAdminUITests 68, TeamUITests 62.
       SHARD1_CLASSES: >-
-        DemoPolishUITests EventsAdminUITests LeadDetailUITests LocalBackendUITests
-        LocalDataUITests TeamUITests
+        DemoPolishUITests EventsAdminUITests LeadDetailUITests LocalDataUITests TeamUITests
       # Shard 2 = 1259 s: CaptureFlowUITests 407, SharedLeadSyncUITests 371, ContactActionsUITests
       # 144, ExportUITests 116, LargeTextUITests 71, StatsHourLabelUITests 52, LeadFiltersUITests
       # 49, SignInUITests 49.
@@ -97,10 +97,9 @@ jobs:
         LeadFiltersUITests SharedLeadSyncUITests SignInUITests StatsHourLabelUITests
       # Shard 3 = 1358 s: LeaderboardUITests 382, CaptureReliabilityUITests 264, EventPhotoUITests
       # 208, MidExtractionReviewUITests 126, ManualEntryCompactHeightUITests 124,
-      # ManualEntryLayoutUITests 92, TapHelperUITests 84, TypingHelperUITests 79. LiveBackendUITests
-      # ran no timed test.
+      # ManualEntryLayoutUITests 92, TapHelperUITests 84, TypingHelperUITests 79.
       SHARD3_CLASSES: >-
-        CaptureReliabilityUITests EventPhotoUITests LeaderboardUITests LiveBackendUITests
+        CaptureReliabilityUITests EventPhotoUITests LeaderboardUITests
         ManualEntryCompactHeightUITests ManualEntryLayoutUITests MidExtractionReviewUITests
         TapHelperUITests TypingHelperUITests
       # Settings-app-driven UI tests are unreliable on hosted runners:
@@ -109,6 +108,13 @@ jobs:
       HOSTED_QUARANTINE: >-
         NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
         NativeAppearanceUITests/testReducedMotion
+      # These classes need a real backend and private settings that hosted runners do not have,
+      # so they would only skip. No shard selects them (docs/testing.md has the local runs).
+      HOSTED_SKIP_CLASSES: >-
+        LiveBackendUITests LocalBackendUITests
+      # Every shard must report exactly this many skipped tests in its result bundle, so a test
+      # that starts to skip (a new XCTSkip, a missing setting) fails its shard.
+      EXPECTED_SKIPPED_TESTS: "0"
     # With three shards, shard 1 took 49 min in one run and 43.7 min on main (the same
     # tests), so there was no margin. At four shards a typical runner needs 29.5 to 34.7 min. A slow
     # hosted runner runs the same tests about 1.5 times slower (shard 3 in one run: 1993 s
@@ -204,13 +210,14 @@ jobs:
           read -rd '' -a S1 <<< "$SHARD1_CLASSES" || true
           read -rd '' -a S2 <<< "$SHARD2_CLASSES" || true
           read -rd '' -a S3 <<< "$SHARD3_CLASSES" || true
+          read -rd '' -a NEVER <<< "$HOSTED_SKIP_CLASSES" || true
           for n in 1 2 3; do
             eval "COUNT=\${#S${n}[@]}"
             if [ "$COUNT" -eq 0 ]; then echo "::error::SHARD${n}_CLASSES is empty"; exit 1; fi
           done
-          DUPES="$(printf '%s\n' "${S1[@]}" "${S2[@]}" "${S3[@]}" | sort | uniq -d)"
+          DUPES="$(printf '%s\n' "${S1[@]}" "${S2[@]}" "${S3[@]}" "${NEVER[@]}" | sort | uniq -d)"
           if [ -n "$DUPES" ]; then
-            echo "::error::In more than one SHARD*_CLASSES list: ${DUPES//$'\n'/ }"; exit 1
+            echo "::error::In more than one of SHARD*_CLASSES and HOSTED_SKIP_CLASSES: ${DUPES//$'\n'/ }"; exit 1
           fi
           SELECTION=()
           case "$SHARD" in
@@ -223,7 +230,9 @@ jobs:
           echo "Shard $SHARD: ${SELECTION[*]}"
           QUARANTINE=()
           for test in $HOSTED_QUARANTINE; do QUARANTINE+=("-skip-testing:ScanmeUITests/$test"); done
-          echo "Hosted quarantine (AI-3961): $HOSTED_QUARANTINE"
+          for class in "${NEVER[@]}"; do QUARANTINE+=("-skip-testing:ScanmeUITests/$class"); done
+          echo "Hosted quarantine (#183): $HOSTED_QUARANTINE"
+          echo "Not run on hosted runners: ${NEVER[*]}"
           # A hung test fails after 360 s instead of holding the job until its timeout. That is
           # about twice the slowest observed hosted test (176 s, CaptureReliabilityUITests in run
           # 37522632352).
@@ -248,6 +257,15 @@ jobs:
           echo "Shard $SHARD ran $TOTAL tests"
           if ! [ "$TOTAL" -gt 0 ] 2>/dev/null; then
             echo "::error::Shard $SHARD ran 0 tests; check the class names in the shard lists"; exit 1
+          fi
+          # A skipped test passes xcodebuild, so count the skips: a missing count fails too.
+          SKIPPED="$(jq -r '.skippedTests // "missing"' <<< "$SUMMARY")"
+          echo "Shard $SHARD skipped $SKIPPED tests (expected $EXPECTED_SKIPPED_TESTS)"
+          if [ "$SKIPPED" != "$EXPECTED_SKIPPED_TESTS" ]; then
+            xcrun xcresulttool get test-results tests --path "TestResults-${GITHUB_RUN_ATTEMPT}.xcresult" \
+              | jq -r '.. | objects | select(.nodeType? == "Test Case" and .result? == "Skipped")
+                  | "Skipped: \(.nodeIdentifier // .name)"' || true
+            echo "::error::Shard $SHARD skipped $SKIPPED tests, expected $EXPECTED_SKIPPED_TESTS"; exit 1
           fi
 
       # Per-class test time and failure messages from the result bundle, so the shard lists above can

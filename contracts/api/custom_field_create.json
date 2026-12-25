@@ -1,0 +1,14 @@
+{
+  "id": "00000000-0000-4000-8000-000000000031",
+  "key": "booth_zone",
+  "label": "Booth zone",
+  "field_type": "single_select",
+  "options": [
+    "A",
+    "B"
+  ],
+  "required": false,
+  "scope": "lead",
+  "sort_order": 0,
+  "deleted_at": null
+}

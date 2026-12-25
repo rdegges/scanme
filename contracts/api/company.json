@@ -1,0 +1,9 @@
+{
+  "display_name": "Example Expo Team",
+  "privacy_policy_url": "https://example.com/privacy",
+  "support_email": "help@example.com",
+  "default_timezone": "America/Los_Angeles",
+  "default_leaderboard_enabled": true,
+  "revision": 1,
+  "updated_at": "2026-05-04T18:00:00Z"
+}
