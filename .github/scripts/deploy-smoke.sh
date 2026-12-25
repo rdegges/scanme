@@ -17,10 +17,12 @@
 # store. Then, through Caddy: an email code goes out over verified STARTTLS and signs in the
 # first user as owner, a badge photo goes through a presigned upload, the API queues its
 # extraction in Redis, the worker reads the photo from the store, calls the claude provider,
-# and writes the reply to the lead, and the CSV export has the lead. Last, the api is recreated
-# trusting a different CA, and refuses to send a code to Mailpit: the request fails with a 500,
-# the log has the certificate error, and Mailpit gets no message. It does not prove public
-# certificates, a real mail relay, SSO, or what the real Anthropic API answers.
+# and writes the reply to the lead, and the CSV export has the lead. Then the api is recreated
+# trusting a different CA, and refuses to send a code to Mailpit: the request answers 503 with
+# the documented body, the log has the certificate error, and Mailpit gets no message. Last, an
+# unexpected server error (a revoked table privilege) answers 500, and the POST right after it
+# reaches the api through Caddy: no 502. It does not prove public certificates, a real mail
+# relay, SSO, or what the real Anthropic API answers.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -266,34 +268,59 @@ echo "the api now trusts only $trusted"
 mailpit_total() { mailpit_get messages | grep -o '"total":[0-9]*' | cut -d: -f2; }
 before=$(mailpit_total)
 [ -n "$before" ] || { echo "no message count from Mailpit" >&2; exit 1; }
-# The send raises in the request, so the request transaction rolls back and the 500 handler
-# answers. The second try is a 500 again, not a 429: the failed start left no pending code.
-# After an unhandled exception uvicorn closes the connection, and Caddy can reuse it before it
-# sees the close: that request never reaches the api, and Caddy answers 502. Only a 502 is
-# retried; the access log check below counts the requests that reached the api.
+# The failed send stores no code, so the second try is a 503 again, not a 429. No retries: a
+# 502 here fails the smoke.
+not_sent='{"detail":"could not send the sign-in code; try again later, or ask your administrator to check the mail server settings"}'
 for attempt in 1 2; do
-  for _ in $(seq 1 5); do
-    http_status=$(curl -sS -k -o "$work/start.json" -w '%{http_code}' \
-      --connect-to "localhost:443:127.0.0.1:$SCANME_HTTPS_PORT" \
-      -H 'Content-Type: application/json' -X POST -d '{"email":"untrusted-ca@example.com"}' \
-      https://localhost/v1/auth/email/start)
-    [ "$http_status" = 502 ] || break
-    echo "attempt $attempt: Caddy answered 502; trying again"
-    sleep 1
-  done
+  http_status=$(curl -sS -k -o "$work/start.json" -w '%{http_code}' \
+    --connect-to "localhost:443:127.0.0.1:$SCANME_HTTPS_PORT" \
+    -H 'Content-Type: application/json' -X POST -d '{"email":"untrusted-ca@example.com"}' \
+    https://localhost/v1/auth/email/start)
   body=$(cat "$work/start.json")
   echo "attempt $attempt: HTTP $http_status $body"
-  [ "$http_status" = 500 ] || { echo "expected HTTP 500, got $http_status" >&2; exit 1; }
-  [ "$body" = '{"detail":"internal server error"}' ] || { echo "unexpected body" >&2; exit 1; }
+  [ "$http_status" = 503 ] || { echo "expected HTTP 503, got $http_status" >&2; exit 1; }
+  [ "$body" = "$not_sent" ] || { echo "unexpected body" >&2; exit 1; }
 done
 api_log=$("${compose[@]}" logs --no-color api)
-grep -F 'CERTIFICATE_VERIFY_FAILED' <<<"$api_log" ||
-  { echo "the api log has no certificate verification failure" >&2; exit 1; }
-starts=$(grep -cF '"POST /v1/auth/email/start HTTP/1.1" 500' <<<"$api_log" || true)
-echo "email starts that reached the api: $starts, each a 500"
+grep -F 'starttls failed (SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED]' \
+  <<<"$api_log" || { echo "the api log has no certificate verification failure" >&2; exit 1; }
+starts=$(grep -cF '"POST /v1/auth/email/start HTTP/1.1" 503' <<<"$api_log" || true)
+echo "email starts that reached the api: $starts, each a 503"
 [ "$starts" = 2 ]
 after=$(mailpit_total)
 echo "Mailpit messages: $before before, $after after"
 [ "$after" = "$before" ]
+
+# --- An unexpected server error must not break the next request.
+echo "--- after an unhandled 500, the next POST reaches the api (no 502)"
+# Revoke the app role's privileges on one table, so an email start fails with a database error
+# that nothing handles. The api answers 500 and keeps the connection open. Before, uvicorn closed
+# it, Caddy sent the next request on it, and answered 502: Caddy does not retry a POST. Each
+# curl sends the second POST right after the first, on the same connection to Caddy.
+psql_owner() {
+  "${compose[@]}" exec -T db psql -U scanme -d scanme -v ON_ERROR_STOP=1 -qc "$1"
+}
+psql_owner 'REVOKE ALL ON auth_request FROM scanme_app'
+rounds=20
+pairs=$(for i in $(seq 1 "$rounds"); do
+  curl -sS -k -o /dev/null -w '%{http_code}\n' \
+    --connect-to "localhost:443:127.0.0.1:$SCANME_HTTPS_PORT" \
+    -H 'Content-Type: application/json' -X POST -d "{\"email\":\"error-$i@example.com\"}" \
+    https://localhost/v1/auth/email/start \
+    --next -sS -k -o /dev/null -w '%{http_code}\n' \
+    --connect-to "localhost:443:127.0.0.1:$SCANME_HTTPS_PORT" \
+    -H 'Content-Type: application/json' -X POST -d '{"refresh_token":"not-a-token"}' \
+    https://localhost/v1/auth/refresh | paste -sd' ' -
+done)
+psql_owner 'GRANT SELECT, INSERT, UPDATE, DELETE ON auth_request TO scanme_app'
+echo "status pairs (email start, then refresh): $(sort <<<"$pairs" | uniq -c | xargs)"
+[ "$(grep -cx '500 401' <<<"$pairs")" = "$rounds" ] ||
+  { echo "expected $rounds pairs of 500 then 401" >&2; exit 1; }
+api_log=$("${compose[@]}" logs --no-color api)
+refreshes=$(grep -cF '"POST /v1/auth/refresh HTTP/1.1" 401' <<<"$api_log" || true)
+echo "refresh requests that reached the api: $refreshes"
+[ "$refreshes" = "$rounds" ]
+grep -qF 'unhandled error in POST /v1/auth/email/start' <<<"$api_log" ||
+  { echo "the api log has no unhandled-error line" >&2; exit 1; }
 
 echo "deploy smoke passed"

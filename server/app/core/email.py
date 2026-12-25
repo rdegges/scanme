@@ -10,6 +10,11 @@ from app.config import settings
 log = logging.getLogger("scanme.email")
 
 
+class EmailDeliveryError(Exception):
+    """The mail server did not accept the message: no connection, a failed TLS handshake (an
+    untrusted certificate, for example), refused credentials, or a refused message."""
+
+
 class EmailProvider:
     async def send_otp(self, email: str, code: str) -> None:
         raise NotImplementedError
@@ -45,11 +50,33 @@ class SmtpEmailProvider(EmailProvider):
 
     @staticmethod
     def _send(msg: EmailMessage) -> None:
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
-            server.starttls(context=ssl.create_default_context())
-            if settings.smtp_user:
-                server.login(settings.smtp_user, settings.smtp_password)
-            server.send_message(msg)
+        # The log names the server, the step, and the error for the operator. It never has the
+        # message, the code, or the SMTP password; only the recipient's domain.
+        step = "connect"
+        try:
+            with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+                step = "starttls"
+                server.starttls(context=ssl.create_default_context())
+                if settings.smtp_user:
+                    step = "login"
+                    server.login(settings.smtp_user, settings.smtp_password)
+                step = "send"
+                server.send_message(msg)
+                step = "quit"
+        except (smtplib.SMTPException, OSError) as exc:  # ssl.SSLError is an OSError
+            where = f"{settings.smtp_host}:{settings.smtp_port}"
+            domain = str(msg["To"]).rsplit("@", 1)[-1]
+            detail = str(exc)
+            if isinstance(exc, smtplib.SMTPRecipientsRefused):  # its text has the full address
+                detail = "; ".join(f"{c} {m!r}" for c, m in exc.recipients.values())
+            if step == "quit":
+                # The server accepted the message; only the goodbye failed. It is sent.
+                log.warning("SMTP %s: QUIT failed after the message to @%s was accepted (%s: %s)",
+                            where, domain, type(exc).__name__, detail)
+                return
+            log.error("SMTP %s: the sign-in email to @%s was not sent; %s failed (%s: %s)",
+                      where, domain, step, type(exc).__name__, detail)
+            raise EmailDeliveryError(step) from exc
 
 
 class DisabledEmailProvider(EmailProvider):

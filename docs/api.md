@@ -15,7 +15,7 @@ token (store both; send `Authorization: Bearer <access>` on every other call).
 | Method | Path | Body | Notes |
 |---|---|---|---|
 | `GET`  | `/v1/auth/config` | — | Public. `{org_name, privacy_policy_url, email_otp, dev_bypass, oidc}`: which sign-in methods this deployment offers. The app renders its sign-in screen from this. |
-| `POST` | `/v1/auth/email/start` | `{email}` | Sends a one-time code (gated by `ALLOWED_EMAIL_DOMAINS`). 404 when `EMAIL_PROVIDER=disabled`. |
+| `POST` | `/v1/auth/email/start` | `{email}` | Sends a one-time code (gated by `ALLOWED_EMAIL_DOMAINS`). 404 when `EMAIL_PROVIDER=disabled`. 503 `{"detail": "could not send the sign-in code; try again later, or ask your administrator to check the mail server settings"}` when the mail server cannot be reached or refuses the message (for example, the api does not trust its TLS certificate). Then no code is stored, and a retry for the address is not refused with 429. |
 | `POST` | `/v1/auth/email/verify` | `{auth_request_id, code, device_id?}` | → `{access_token, refresh_token, …}` |
 | `POST` | `/v1/auth/dev` | `{email, device_id?}` | Local development only (`AUTH_DEV_BYPASS` in a development/test environment): signs the email in with no code. 404 otherwise and absent from the OpenAPI schema. |
 | `POST` | `/v1/auth/oidc` | `{code, code_verifier, device_id?}` | Finishes an OIDC authorization-code + PKCE flow started from the `oidc` block of `/v1/auth/config`. The server exchanges the code, checks the id_token, reads `/userinfo`, and issues the same tokens as the email path. 404 when SSO is not configured, 503 when the identity provider is unreachable, 401 on a rejected code or token, 403 when the email domain is not allowed, 409 when the email belongs to a user linked to a different SSO identity. |
@@ -333,3 +333,5 @@ echoes the ID it used in `X-Request-ID`.
   return the original response.
 - **Errors** — standard HTTP status + `{"detail": "..."}`. `401` invalid/expired token, `403`
   insufficient role, `404` not found, `409` in-flight idempotent replay, `422` validation.
+  An unexpected server error is `500 {"detail": "internal server error"}` with `X-Request-ID`;
+  the api log has the traceback under the same ID.

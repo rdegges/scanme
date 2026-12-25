@@ -275,8 +275,9 @@ It also adds `.github/scripts/deploy-smoke.compose.yaml`, which the smoke uses o
   For any other request it answers 400.
 
 The script checks `/health`, the auth configuration, the migration, the workers, and a presigned
-upload. Then it runs one capture through Caddy over HTTPS, and one check that the api refuses a
-mail server it does not trust. It prints a `---` line for each step:
+upload. Then it runs one capture through Caddy over HTTPS, one check that the api refuses a mail
+server it does not trust, and one check that an unexpected error does not break the next request.
+It prints a `---` line for each step:
 
 1. Start an email sign-in for `owner@example.com`, and read the code from the Mailpit API.
 2. Verify the code. The first user is the owner.
@@ -290,11 +291,16 @@ mail server it does not trust. It prints a `---` line for each step:
 7. Export the event as CSV, and check that the lead's row is in the file.
 8. Recreate only the api, trusting only an impostor CA (`untrusted-ca.pem`: the same name as the
    smoke CA, with its own key). Start an email sign-in twice for a new address. Each request must
-   answer 500 `{"detail":"internal server error"}`. The api log must show both requests and
-   `CERTIFICATE_VERIFY_FAILED`, and Mailpit must not get a new message. The second request is a
-   500 and not a 429, so the failed start left no pending code. After each 500, uvicorn closes
-   the connection, and Caddy can answer 502 if it reuses that connection. The script retries a
-   502 only.
+   answer 503 with the body that [API reference](api.md#auth) gives. The api log must show both
+   requests and `CERTIFICATE_VERIFY_FAILED` at the `starttls` step, and Mailpit must not get a new
+   message. The second request is a 503 and not a 429, so the failed start left no pending code.
+   The script does not retry: a 502 fails the step.
+9. Revoke the app role's privileges on the `auth_request` table, so that an email sign-in fails
+   with an error that the api does not handle. Twenty times, send that request and then, on the
+   same connection to Caddy, a `POST /v1/auth/refresh`. Each pair must answer 500 and then 401,
+   and the api log must show all twenty refresh requests. Before the fix, uvicorn closed the
+   connection after the 500, Caddy sent the next request on it, and answered 502. Caddy does not
+   retry a `POST`. Then the script restores the privileges.
 
 On failure, the script prints the container state and logs. It always runs `docker compose down
 -v`. To run it on your computer, run this from the repository root:

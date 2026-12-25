@@ -13,9 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core import oidc, security
-from app.core.email import get_email_provider
+from app.core.email import EmailDeliveryError, get_email_provider
 from app.deps import ACCOUNT_DISABLED
 from app.models import AuthRequest, User
+
+# The 503 body when the mail server did not take the code (docs/api.md). Clients show it as is.
+EMAIL_NOT_SENT = (
+    "could not send the sign-in code; try again later, or ask your administrator to check the "
+    "mail server settings"
+)
 
 
 async def lock_email(db: AsyncSession, email: str) -> None:
@@ -137,9 +143,17 @@ async def start_email_code(db: AsyncSession, email: str) -> AuthRequest:
         code_hash=security.hash_otp(code),
         expires_at=now_ + timedelta(seconds=settings.otp_ttl_seconds),
     )
-    db.add(req)
-    await db.flush()
-    await get_email_provider().send_otp(req.email, code)
+    # A failed send rolls back to the savepoint, so it stores no code and the next start for
+    # this address is not throttled: nothing reached the inbox. The portal returns its error
+    # page, which commits the request transaction, so a rollback of the whole request is not
+    # enough here.
+    try:
+        async with db.begin_nested():
+            db.add(req)
+            await db.flush()
+            await get_email_provider().send_otp(req.email, code)
+    except EmailDeliveryError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, EMAIL_NOT_SENT) from exc
     return req
 
 

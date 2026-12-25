@@ -349,6 +349,31 @@ expires, plus five minutes, and retries storage failures.
 - Point the app at `https://<SCANME_DOMAIN>` (next section).
 - Before you commit a change to the files in `deploy/`, run `make deploy-check` in `server/`.
 
+### Email codes do not arrive
+
+When the api cannot give a code to the mail server, the sign-in request answers 503. The app and
+the portal tell the person to try again later. No code is stored. The api log names the server,
+the step that failed, and the error. It never has the code or the SMTP password:
+
+```sh
+docker compose logs api | grep 'the sign-in email'
+```
+
+- `starttls failed (SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] ...)`: the api
+  does not trust the certificate of `SMTP_HOST`, or the certificate is for another name. Set
+  `SMTP_HOST` to the name in the certificate. For a certificate from a private CA, add the CA's
+  root to the image as [Corporate networks](#corporate-networks) describes, and rebuild.
+- `starttls failed (SMTPNotSupportedError ...)`: the server does not offer STARTTLS on
+  `SMTP_PORT`. Use the submission port of your relay, usually 587. Port 465 (TLS from the first
+  byte) is not supported.
+- `connect failed`: the api cannot reach `SMTP_HOST:SMTP_PORT` in 15 seconds. Check the name, the
+  port, and the firewall of the VM.
+- `login failed (SMTPAuthenticationError ...)`: check `SMTP_USER` and `SMTP_PASSWORD`.
+- `send failed`: the server refused the sender or the recipient. Check that the relay accepts
+  `EMAIL_FROM`.
+
+Run `docker compose up -d` after you change `deploy/.env`.
+
 ## Use the management portal
 
 Open `<ADMIN_BASE_URL>/admin` in a browser and sign in with the same company identity the app

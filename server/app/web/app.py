@@ -245,12 +245,13 @@ async def email_start(request: Request, db: DbSession):
             429: f"A code was sent to this address less than {wait} ago. "
             f"Wait {wait}, then request another.",
         }
-        return login_page(
-            request,
-            secret,
-            status_code=exc.status_code,
-            error=messages.get(exc.status_code, "Sign-in is temporarily unavailable."),
-        )
+        error = messages.get(exc.status_code, "Sign-in is temporarily unavailable.")
+        if exc.detail == auth.EMAIL_NOT_SENT:
+            error = (
+                "We could not send the sign-in code. Try again in a few minutes. If it fails "
+                "again, ask your administrator to check the mail server settings."
+            )
+        return login_page(request, secret, status_code=exc.status_code, error=error)
     transaction.purpose = "email"
     transaction.encrypted_payload = sessions.protect_payload({"auth_request_id": str(proof.id)})
     return RedirectResponse("/admin/auth/email/code", status_code=303)
