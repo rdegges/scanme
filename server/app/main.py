@@ -75,8 +75,9 @@ app.middleware("http")(request_id_middleware)
 
 @app.exception_handler(Exception)
 async def unhandled_error(request: Request, exc: Exception):
-    """Starlette builds the 500 outside the middleware stack, so the correlation ID and the
-    no-store rule are re-applied here. The exception is still re-raised to the server log."""
+    """The 500 body for an unexpected exception. It is built outside the other middleware, so
+    the correlation ID and the no-store rule are re-applied here. AnswerUnexpectedErrors below
+    sends it; Starlette's own 500 path calls it only if that middleware fails itself."""
     return JSONResponse(
         {"detail": "internal server error"},
         status_code=500,
@@ -114,6 +115,51 @@ if settings.cors_origins:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+
+class AnswerUnexpectedErrors:
+    """Answer an unexpected exception with the 500 above, log its traceback, and do not raise
+    it any further.
+
+    Starlette's ServerErrorMiddleware sends the 500 and then re-raises, and uvicorn closes the
+    connection when an exception reaches it after a response. That closed connection is still
+    in Caddy's keep-alive pool for a moment, and Caddy does not retry a POST that fails on it, so
+    the next request (maybe another person's) got a 502 and never reached the api. Caught here,
+    the connection stays open. This is the outermost middleware, so every response passes
+    through it. An exception after the response started is raised as before: that response is
+    incomplete, and the connection must close."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def tracked(message):
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracked)
+        except Exception as exc:
+            if started:
+                raise
+            request = Request(scope, receive)
+            # The path only: a query string can hold a sign-in code or state.
+            logging.getLogger(__name__).exception(
+                "unhandled error in %s %s (%s %s)",
+                scope["method"], scope["path"], REQUEST_ID_HEADER, get_request_id(request),
+            )
+            response = await unhandled_error(request, exc)
+            await response(scope, receive, send)
+
+
+# Added last, so it wraps every other middleware, CORS included.
+app.add_middleware(AnswerUnexpectedErrors)
 
 # /health is unversioned (infra); everything else is mounted under /v1.
 app.include_router(health.router)

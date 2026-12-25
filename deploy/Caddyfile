@@ -1,7 +1,14 @@
 # Caddy terminates HTTPS for the API and gets the certificate itself (Let's Encrypt or ZeroSSL;
 # an internal certificate for localhost). SCANME_DOMAIN comes from deploy/.env.
 {$SCANME_DOMAIN} {
-	reverse_proxy api:8000
+	reverse_proxy api:8000 {
+		# Close an idle connection to the api before the api closes it (75 s, app/serve.py).
+		# Caddy does not retry a POST that fails on a connection the api closed, so a shorter
+		# api timeout would turn the next POST into a 502 that never reached the api.
+		transport http {
+			keepalive 60s
+		}
+	}
 }
 
 # Sites that an overlay mounts, for example compose.storage.yaml's storage.caddy.
