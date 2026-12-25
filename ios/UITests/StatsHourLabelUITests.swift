@@ -3,7 +3,7 @@ import XCTest
 /// The Stats chart labels each bucket with the event-local hour the server sent, whatever zone
 /// the phone is in. The FakeAPI stats are 10:00-12:00 event-local; the app is launched with a
 /// UTC+14 and a UTC-7 process zone, where reading those strings as UTC instants would label
-/// the bars 0-2 or 3-5 instead (rdegges/scanme#121).
+/// the bars 0-2 or 3-5 instead.
 @MainActor
 final class StatsHourLabelUITests: XCTestCase {
     override func setUp() {

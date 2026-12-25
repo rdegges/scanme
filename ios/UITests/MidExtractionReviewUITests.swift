@@ -1,6 +1,6 @@
 import XCTest
 
-/// The review sheet opened before photo extraction lands (rdegges/scanme#136). These
+/// The review sheet opened before photo extraction lands. These
 /// drive the real form wiring (the onChange that takes extracted values into the draft), which
 /// the LeadTextDraft unit tests cannot reach: what the close button offers, rep edits made before
 /// the extraction lands, and a Save sent while extraction is still running.

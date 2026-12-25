@@ -8,7 +8,7 @@ nothing of those kinds that the models lack. So a model column without a migrati
 
 Phase 1 ignores indexes and unique constraints. The models declare almost no indexes, and the
 migrations' raw SQL names unique constraints the Postgres way (`app_user_oidc_sub_key`), not by
-the models' naming convention (`uq_app_user_oidc_sub`). Phase 2 (issue #208) declares them in
+the models' naming convention (`uq_app_user_oidc_sub`). Phase 2 (issue #37) declares them in
 the models and removes `_IGNORED`. It does not compare server defaults or CHECK constraints:
 Alembic's autogenerate does not compare CHECK constraints, and the migrations own both.
 """

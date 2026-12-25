@@ -91,7 +91,7 @@ retries, required answers, exports, consent, and privacy.
 - `tests/test_migration_roundtrip.py` runs every migration up to head, down to base, and up again.
   `tests/test_schema_drift.py` compares `app/models.py` with the migrated schema, so a model
   change needs a migration. It ignores indexes and unique constraints for now
-  ([#208](https://github.com/rdegges/scanme/issues/208)). `tests/test_clean_tables.py` checks
+  ([#37](https://github.com/rdegges/scanme/issues/37)). `tests/test_clean_tables.py` checks
   that the truncate list in `tests/conftest.py` empties every table between tests.
 
 ### Marketo tests (no network)
@@ -275,7 +275,7 @@ skipped tests other than `EXPECTED_SKIPPED_TESTS` (0).
 
 Two tests in `NativeAppearanceUITests` change real Simulator accessibility settings:
 `testReducedTransparencyAndIncreasedContrast` and `testReducedMotion`. They skip on hosted CI
-([#183](https://github.com/rdegges/scanme/issues/183)). Run them on a disposable,
+([#19](https://github.com/rdegges/scanme/issues/19)). Run them on a disposable,
 English-language Simulator before a release. Do not use that Simulator while they run. If a run is
 stopped early, check **Settings → Accessibility → Motion** and **Display & Text Size**.
 

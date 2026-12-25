@@ -103,7 +103,7 @@ jobs:
         ManualEntryCompactHeightUITests ManualEntryLayoutUITests MidExtractionReviewUITests
         TapHelperUITests TypingHelperUITests
       # Settings-app-driven UI tests are unreliable on hosted runners:
-      # https://github.com/rdegges/scanme/issues/183. All shards skip these; they must pass in
+      # https://github.com/rdegges/scanme/issues/19. All shards skip these; they must pass in
       # the local full-suite run before a release (docs/testing.md).
       HOSTED_QUARANTINE: >-
         NativeAppearanceUITests/testReducedTransparencyAndIncreasedContrast
@@ -231,7 +231,7 @@ jobs:
           QUARANTINE=()
           for test in $HOSTED_QUARANTINE; do QUARANTINE+=("-skip-testing:ScanmeUITests/$test"); done
           for class in "${NEVER[@]}"; do QUARANTINE+=("-skip-testing:ScanmeUITests/$class"); done
-          echo "Hosted quarantine (#183): $HOSTED_QUARANTINE"
+          echo "Hosted quarantine (#19): $HOSTED_QUARANTINE"
           echo "Not run on hosted runners: ${NEVER[*]}"
           # A hung test fails after 360 s instead of holding the job until its timeout. That is
           # about twice the slowest observed hosted test (176 s, CaptureReliabilityUITests in run

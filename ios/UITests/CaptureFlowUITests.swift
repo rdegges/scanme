@@ -274,7 +274,7 @@ final class CaptureFlowUITests: XCTestCase {
     /// The rep opens a badge from the capture strip while it is still extracting, extraction lands
     /// while the review sheet is open, and the rep answers the required question and saves. The
     /// extracted contact must survive on the phone and on the server: Save may write only what the
-    /// rep changed, and the open form takes in the extracted values (rdegges/scanme#136).
+    /// rep changed, and the open form takes in the extracted values.
     func testSavingALeadOpenedMidExtractionKeepsTheExtractedContact() {
         let releaseFile = NSTemporaryDirectory() + "extraction-release-\(UUID().uuidString)"
         addTeardownBlock { try? FileManager.default.removeItem(atPath: releaseFile) }
