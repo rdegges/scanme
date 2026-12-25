@@ -20,11 +20,12 @@ dev: ## Build + start the whole stack (api, worker, marketo-worker, db, redis, s
 up: ## Start the stack without rebuilding
 	docker compose up -d --wait
 
+# --remove-orphans also stops the Dex container that `make test` starts.
 down: ## Stop the stack (keep data)
-	docker compose down
+	docker compose down --remove-orphans
 
 reset: ## Stop the stack AND wipe all data (db + uploaded images)
-	docker compose down -v
+	docker compose down -v --remove-orphans
 
 ps: ## Show container status
 	docker compose ps
@@ -46,9 +47,13 @@ otp: ## Print the newest sign-in code from the api log (older codes are not show
 logs: ## Tail the api + worker + marketo-worker logs
 	docker compose logs -f api worker marketo-worker
 
-test: ## Run ruff + pytest the way CI does (needs db+redis up)
-	docker compose up -d --wait db redis
-	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests tools eval && uv run pytest --cov=app --cov-report=term-missing:skip-covered"
+# The test container runs in Dex's network namespace (docker/dex/compose.test.yaml), so the OIDC
+# interop tests reach Dex at localhost:5556, as on the CI runner.
+TEST_COMPOSE := docker compose -f docker-compose.yml -f docker/dex/compose.test.yaml
+
+test: ## Run ruff + pytest the way CI does, with db, redis, and Dex (OIDC interop tests) up
+	$(TEST_COMPOSE) up -d --wait db redis dex
+	$(TEST_COMPOSE) run --rm --no-deps api sh -c "uv run ruff check app tests tools eval && uv run pytest --cov=app --cov-report=term-missing:skip-covered"
 
 docs-check: ## Check local documentation links, images, and heading fragments (no external requests)
 	docker compose run --rm --no-deps -v "$(CURDIR)/..:/repo:ro" api uv run python -m tools.docs_links /repo

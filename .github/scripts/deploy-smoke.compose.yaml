@@ -1,0 +1,51 @@
+# The deploy smoke's overlay (deploy-smoke.sh), on top of deploy/compose.yaml and
+# compose.storage.yaml. Never use it for a real deployment.
+#
+# It adds a mail server and an Anthropic API stand-in, so the smoke can sign in with an email code
+# and read a badge photo end to end. Mailpit requires STARTTLS with a certificate from a throwaway
+# CA that the script makes; the api trusts that CA, so the verifying STARTTLS path in
+# app/core/email.py runs. The worker runs the real claude provider against the stub.
+#
+# Compose resolves relative paths from deploy/ (the first file), so the script exports the
+# absolute paths: SMOKE_SCRIPTS_DIR (this directory) and SMOKE_TLS_DIR (the generated certificates).
+
+services:
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    environment:
+      MP_SMTP_TLS_CERT: /tls/mailpit/cert.pem
+      MP_SMTP_TLS_KEY: /tls/mailpit/key.pem
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+    volumes:
+      - ${SMOKE_TLS_DIR:?run deploy-smoke.sh}/mailpit:/tls/mailpit:ro
+
+  anthropic-stub:
+    image: python:3.15-slim
+    command: ["python", "-I", "/stub/anthropic-stub.py"]
+    environment:
+      STUB_API_KEY: ${ANTHROPIC_API_KEY:?run deploy-smoke.sh}
+    volumes:
+      - ${SMOKE_SCRIPTS_DIR:?run deploy-smoke.sh}/anthropic-stub.py:/stub/anthropic-stub.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  api:
+    environment:
+      # OpenSSL reads this file instead of the system bundle, so ssl.create_default_context()
+      # trusts only the throwaway CA.
+      SSL_CERT_FILE: /tls/ca/ca.pem
+    volumes:
+      - ${SMOKE_TLS_DIR:?run deploy-smoke.sh}/ca:/tls/ca:ro
+    depends_on:
+      mailpit:
+        condition: service_healthy
+
+  worker:
+    environment:
+      ANTHROPIC_BASE_URL: http://anthropic-stub:8080
+    depends_on:
+      anthropic-stub:
+        condition: service_healthy
