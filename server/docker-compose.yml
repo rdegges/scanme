@@ -55,7 +55,7 @@ services:
       retries: 20
 
   s3-init:
-    image: amazon/aws-cli:2.44.6
+    image: amazon/aws-cli:2.44.8
     depends_on:
       s3:
         condition: service_healthy

@@ -211,7 +211,7 @@ jobs:
           read -rd '' -a S2 <<< "$SHARD2_CLASSES" || true
           read -rd '' -a S3 <<< "$SHARD3_CLASSES" || true
           for n in 1 2 3; do
-            eval "COUNT=\${#S$n[@]}"
+            eval "COUNT=\${#S${n}[@]}"
             if [ "$COUNT" -eq 0 ]; then echo "::error::SHARD${n}_CLASSES is empty"; exit 1; fi
           done
           DUPES="$(printf '%s\n' "${S1[@]}" "${S2[@]}" "${S3[@]}" | sort | uniq -d)"

@@ -34,7 +34,7 @@ services:
   # One-shot: creates the bucket. head-bucket first, so a later `up` with the bucket already
   # there still exits 0.
   s3-init:
-    image: amazon/aws-cli:2.44.6
+    image: amazon/aws-cli:2.44.8
     restart: "no"
     depends_on:
       s3:
