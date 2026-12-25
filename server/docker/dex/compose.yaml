@@ -1,0 +1,19 @@
+# Dex, a real OpenID Connect provider, for tests/test_oidc_dex.py (docs/testing.md).
+#
+# CI starts it from server/ and runs pytest on the runner, which reaches it at localhost:5556:
+#   docker compose -f docker/dex/compose.yaml up -d --wait
+# `make test` starts it with compose.test.yaml instead, so the test container shares its network.
+
+services:
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    ports:
+      - "5556:5556"
+    volumes:
+      - ./config.yaml:/etc/dex/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:5558/healthz/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 30

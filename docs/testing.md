@@ -43,14 +43,14 @@ device, or a credential is missing did not run, and it is not a pass.
 
 | Check | Command | Needs |
 |---|---|---|
-| Backend lint and tests | `cd server && make test` | Docker |
+| Backend lint and tests | `cd server && make test` (starts Dex for the [OIDC interop tests](#oidc-interop-tests-dex)) | Docker |
 | Portal browser tests | `cd server && make test-web` | Docker |
 | Documentation links | `cd server && make docs-check` | Docker |
 | Dependency audit | `cd server && make audit` | Docker |
 | ScanmeKit checks | `cd ios/ScanmeKit && swift run ScanmeKitChecks` | Swift toolchain |
 | Simulator tests | [Native Simulator tests](#native-simulator-tests) | macOS and Xcode |
 | Production compose files | `cd server && make deploy-check` | Docker |
-| Production deploy smoke | `.github/scripts/deploy-smoke.sh` (from the repository root) | Docker on Linux, host ports 8080 and 8443 free |
+| Production deploy smoke | `.github/scripts/deploy-smoke.sh` (from the repository root; see [Production deploy smoke](#production-deploy-smoke)) | Docker, curl, and openssl; host ports 8080 and 8443 free |
 | Extraction eval | `cd server && make eval` | Anthropic API key |
 | Marketo read-only check | `cd server && make marketo-live` | Marketo credentials |
 | Marketo asset probe | `cd server && make marketo-live-probe` | Marketo credentials |
@@ -81,11 +81,13 @@ retries, required answers, exports, consent, and privacy.
   too: remove the marker.
 - `make test` does not set `CI` and does not mount the repository, so the skip check is off. The
   tests that read files outside `server/` (`test_toolchain_pins.py`,
-  `test_worker_split_deploy.py`, and `test_api_contract.py`) skip. To run the suite as CI does, run this from `server/`:
+  `test_worker_split_deploy.py`, and `test_api_contract.py`) skip. To run the suite as CI does,
+  with Dex for the OIDC interop tests, run this from `server/`:
 
   ```sh
-  docker compose run --rm --no-deps -v "$PWD/..:/repo:ro" -e CI=true -e SCANME_REPO_ROOT=/repo \
-    api uv run pytest --cov=app
+  docker compose -f docker-compose.yml -f docker/dex/compose.test.yaml up -d --wait db redis dex
+  docker compose -f docker-compose.yml -f docker/dex/compose.test.yaml run --rm --no-deps \
+    -v "$PWD/..:/repo:ro" -e CI=true -e SCANME_REPO_ROOT=/repo api uv run pytest --cov=app
   ```
 
 - `tests/test_migration_roundtrip.py` runs every migration up to head, down to base, and up again.
@@ -93,6 +95,39 @@ retries, required answers, exports, consent, and privacy.
   change needs a migration. It ignores indexes and unique constraints for now
   ([#37](https://github.com/rdegges/scanme/issues/37)). `tests/test_clean_tables.py` checks
   that the truncate list in `tests/conftest.py` empties every table between tests.
+
+### OIDC interop tests (Dex)
+
+`tests/test_auth_oidc.py` and the browser tests use fake identity providers. The fakes come from
+the same reading of the OpenID Connect specification as `app/core/oidc.py`, so a shared mistake
+passes them. `tests/test_oidc_dex.py` signs in against [Dex](https://dexidp.io/), a real
+OpenID Connect provider, with the app's real HTTP client.
+
+- `server/docker/dex/config.yaml` has one fictional user with a password, a public native client
+  (`scanme-native`, PKCE S256, redirect `scanme://oidc/callback`), and a confidential portal
+  client (`scanme-portal`, with a client secret). The issuer is `http://localhost:5556/dex`.
+- The test drives the Dex login with httpx: authorize, the login form, the approval screen, and
+  the redirect with the code. Then it gives the code to `/v1/auth/oidc` (the native flow) and to
+  the portal callback, with `client_secret_basic` and with `client_secret_post`.
+- It also checks that Dex refuses a used code, a wrong PKCE verifier, and a wrong client secret,
+  and that the app then refuses the sign-in.
+
+CI starts Dex from `server/docker/dex/compose.yaml` before pytest, and runs pytest on the runner,
+which reaches Dex at `localhost:5556`. With `CI=true`, a skip of these tests fails the run.
+
+`make test` starts Dex with `server/docker/dex/compose.test.yaml`. That file runs the test
+container in the network namespace of the Dex container, so the tests also reach Dex at
+`localhost:5556`. `make down` stops Dex too. When Dex does not answer, the tests skip, and the skip
+message tells you how to start Dex. To run only these tests, run this from `server/`:
+
+```sh
+docker compose -f docker-compose.yml -f docker/dex/compose.test.yaml up -d --wait db redis dex
+docker compose -f docker-compose.yml -f docker/dex/compose.test.yaml run --rm --no-deps api \
+  uv run pytest tests/test_oidc_dex.py
+```
+
+These tests prove that the app works with one real provider. They do not prove that it works with
+Okta, Entra ID, or Google Workspace.
 
 ### Marketo tests (no network)
 
@@ -224,6 +259,49 @@ not fetch external URLs.
 The checker needs the repository mounted at `/repo`, as `make docs-check` does. Without the mount,
 it exits with code 1. A "missing target" message means the linked file or image moved. A "missing
 fragment" message means that the heading no longer matches the link.
+
+## Production deploy smoke
+
+`.github/scripts/deploy-smoke.sh` boots the production stack in `deploy/` with the storage overlay
+on `localhost`. The `deploy-smoke` job in [backend.yml](../.github/workflows/backend.yml) runs it.
+It also adds `.github/scripts/deploy-smoke.compose.yaml`, which the smoke uses only:
+
+- Mailpit, the mail server. It requires STARTTLS. The script makes a throwaway CA and a certificate
+  for the name `mailpit`. The api trusts only that CA (`SSL_CERT_FILE`), so the email code goes
+  through the verifying STARTTLS path in `app/core/email.py`.
+- `.github/scripts/anthropic-stub.py`, a stand-in for the Anthropic Messages API. The worker runs
+  the real `claude` provider with `ANTHROPIC_BASE_URL` set to the stub. The stub checks the API
+  key, the forced `record_lead` tool, and the JPEG. It answers with one `record_lead` tool call.
+  For any other request it answers 400.
+
+The script checks `/health`, the auth configuration, the migration, the workers, and a presigned
+upload. Then it runs one capture through Caddy over HTTPS, and prints a `---` line for each step:
+
+1. Start an email sign-in for `owner@example.com`, and read the code from the Mailpit API.
+2. Verify the code. The first user is the owner.
+3. Create an event.
+4. Get a presigned upload, and put a fictional badge photo (`server/eval/images/`) through the
+   storage domain.
+5. Capture a photo lead with an `Idempotency-Key`.
+6. Poll the extraction status until it is `done`, and check that the stub's contact fields are on
+   the lead. This step goes through the api, Redis and ARQ, the worker, the store, the stub, and
+   Postgres.
+7. Export the event as CSV, and check that the lead's row is in the file.
+
+On failure, the script prints the container state and logs. It always runs `docker compose down
+-v`. To run it on your computer, run this from the repository root:
+
+```sh
+.github/scripts/deploy-smoke.sh
+```
+
+It needs Docker, curl, and openssl, and host ports 8080 and 8443. To use other ports, set
+`SCANME_HTTP_PORT` and `SCANME_HTTPS_PORT`. It uses its own project name (`scanme-smoke`) and a
+generated env file, so it does not touch `deploy/.env` or another stack. The built images stay
+after the run.
+
+A pass does not prove public certificates, a real mail relay, SSO, or what the real Anthropic API
+answers.
 
 ## Browser portal tests
 

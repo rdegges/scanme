@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
 # Boot the production stack in deploy/ (compose.yaml + compose.storage.yaml) on this machine,
-# check it through Caddy, then remove it with its volumes. backend.yml runs it (deploy-smoke);
-# run it the same way from the repository root: .github/scripts/deploy-smoke.sh
+# check it through Caddy, run one badge capture end to end, then remove it with its volumes.
+# backend.yml runs it (deploy-smoke); run it the same way from the repository root:
+# .github/scripts/deploy-smoke.sh
 #
 # It needs Docker, curl, and openssl. Caddy publishes host ports 8080 and 8443 (override with
 # SCANME_HTTP_PORT and SCANME_HTTPS_PORT), because a CI runner can already use 80 and 443. It
 # uses its own project name and a generated env file, so it never reads deploy/.env or touches
-# another stack's volumes.
+# another stack's volumes. deploy-smoke.compose.yaml (next to this script) adds Mailpit, which
+# requires STARTTLS with a certificate from a throwaway CA, and a stand-in for the Anthropic API
+# (anthropic-stub.py).
 #
 # What a pass proves: the images build, the migrations run as the owner role, the API boots
 # with ENVIRONMENT=production as the app role and answers through Caddy over HTTPS, developer
 # sign-in is off, both workers stay up, and a presigned upload through Caddy reaches the bundled
-# store. It does not prove public certificates, SMTP delivery, SSO, or Claude extraction.
+# store. Then, through Caddy: an email code goes out over verified STARTTLS and signs in the
+# first user as owner, a badge photo goes through a presigned upload, the API queues its
+# extraction in Redis, the worker reads the photo from the store, calls the claude provider,
+# and writes the reply to the lead, and the CSV export has the lead. It does not prove public
+# certificates, a real mail relay, SSO, or what the real Anthropic API answers.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -21,7 +28,11 @@ env_file="$work/smoke.env"
 export SCANME_HTTP_PORT="${SCANME_HTTP_PORT:-8080}"
 export SCANME_HTTPS_PORT="${SCANME_HTTPS_PORT:-8443}"
 compose=(docker compose -p scanme-smoke --env-file "$env_file"
-  -f "$deploy/compose.yaml" -f "$deploy/compose.storage.yaml")
+  -f "$deploy/compose.yaml" -f "$deploy/compose.storage.yaml"
+  -f "$repo/.github/scripts/deploy-smoke.compose.yaml")
+# The overlay's mounts: compose resolves relative paths from deploy/, so these are absolute.
+export SMOKE_SCRIPTS_DIR="$repo/.github/scripts"
+export SMOKE_TLS_DIR="$work/tls"
 
 cleanup() {
   status=$?
@@ -50,9 +61,36 @@ set_env POSTGRES_PASSWORD "$(openssl rand -hex 32)"
 set_env SCANME_APP_DB_PASSWORD "$(openssl rand -hex 32)"
 set_env S3_ACCESS_KEY_ID "$(openssl rand -hex 16)"
 set_env S3_SECRET_ACCESS_KEY "$(openssl rand -hex 32)"
-# The boot checks need a sign-in method; the API connects to SMTP only to send a code.
+# Email codes go to Mailpit, which refuses mail before STARTTLS.
 set_env EMAIL_PROVIDER smtp
-set_env SMTP_HOST smtp.invalid
+set_env SMTP_HOST mailpit
+set_env SMTP_PORT 1025
+# The real claude provider, pointed at anthropic-stub.py by the overlay. The stub accepts only
+# this key.
+set_env EXTRACTION_PROVIDER claude
+set_env ANTHROPIC_API_KEY "smoke-$(openssl rand -hex 16)"
+
+# A throwaway CA and a certificate for the name mailpit. The api trusts only this CA
+# (SSL_CERT_FILE in the overlay), so STARTTLS verifies the chain and the name. The extensions
+# satisfy the strict X.509 checks that Python's default context turns on.
+mkdir -p "$SMOKE_TLS_DIR/ca" "$SMOKE_TLS_DIR/mailpit"
+ec=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes)
+openssl req -x509 "${ec[@]}" -days 1 -subj "/CN=scanme deploy smoke CA" \
+  -keyout "$work/ca-key.pem" -out "$SMOKE_TLS_DIR/ca/ca.pem" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "subjectKeyIdentifier=hash"
+openssl req "${ec[@]}" -subj "/CN=mailpit" \
+  -keyout "$SMOKE_TLS_DIR/mailpit/key.pem" -out "$work/mailpit.csr"
+printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature" \
+  "extendedKeyUsage=serverAuth" "subjectAltName=DNS:mailpit" \
+  "subjectKeyIdentifier=hash" "authorityKeyIdentifier=keyid" >"$work/mailpit.ext"
+openssl x509 -req -in "$work/mailpit.csr" -days 1 -CA "$SMOKE_TLS_DIR/ca/ca.pem" \
+  -CAkey "$work/ca-key.pem" -CAserial "$work/ca.srl" -CAcreateserial \
+  -extfile "$work/mailpit.ext" -out "$SMOKE_TLS_DIR/mailpit/cert.pem"
+# The containers run as other users. A throwaway key for one run may be world-readable.
+chmod 755 "$work" "$SMOKE_TLS_DIR" "$SMOKE_TLS_DIR/ca" "$SMOKE_TLS_DIR/mailpit"
+chmod 644 "$SMOKE_TLS_DIR"/ca/ca.pem "$SMOKE_TLS_DIR"/mailpit/*.pem
 
 "${compose[@]}" up -d --build --wait --wait-timeout 420
 
@@ -103,5 +141,109 @@ size=$("${compose[@]}" exec -T api python -c \
   "from app.core.storage import object_size; print(object_size('$key'))")
 echo "stored size: $size"
 [ "$size" = 5 ]
+
+# --- One badge capture, end to end, through Caddy.
+# No retries here: a repeated POST is not the same request (a second code start is throttled).
+# A failed request prints its body.
+call() {
+  local out
+  if ! out=$(curl -sS -k --fail-with-body \
+    --connect-to "localhost:443:127.0.0.1:$SCANME_HTTPS_PORT" \
+    --connect-to "storage.localhost:443:127.0.0.1:$SCANME_HTTPS_PORT" "$@"); then
+    printf 'request failed: %s\n%s\n' "${*: -1}" "$out" >&2
+    return 1
+  fi
+  printf '%s' "$out"
+}
+api() { call -H 'Content-Type: application/json' "$@"; }
+# The first string value of a JSON key. Enough for the IDs and tokens below.
+field() { grep -o "\"$1\":\"[^\"]*\"" <<<"$2" | head -1 | cut -d'"' -f4; }
+new_uuid() {
+  local h
+  h=$(openssl rand -hex 16)
+  echo "${h:0:8}-${h:8:4}-4${h:13:3}-a${h:17:3}-${h:20:12}"
+}
+# Mailpit's API is on the compose network only; the api container has Python.
+mailpit_latest() {
+  "${compose[@]}" exec -T api python -c "import urllib.request; \
+print(urllib.request.urlopen('http://mailpit:8025/api/v1/message/latest').read().decode())"
+}
+
+echo "--- email sign-in: the code goes out over STARTTLS to Mailpit"
+email=owner@example.com
+start=$(api -X POST -d "{\"email\":\"$email\"}" https://localhost/v1/auth/email/start)
+auth_request_id=$(field auth_request_id "$start")
+[ -n "$auth_request_id" ] || { echo "no auth_request_id: $start" >&2; exit 1; }
+message=""
+for _ in $(seq 1 20); do
+  message=$(mailpit_latest 2>/dev/null) && break
+  sleep 1
+done
+grep -qF "\"Address\":\"$email\"" <<<"$message" || { echo "no message to $email" >&2; exit 1; }
+code=$(grep -o 'verification code is [0-9]*' <<<"$message" | head -1 | grep -o '[0-9]*$')
+[ -n "$code" ] || { echo "no code in the message" >&2; exit 1; }
+echo "Mailpit has the message to $email"
+
+echo "--- email sign-in: verify the code; the first user is the owner"
+tokens=$(api -X POST -d "{\"auth_request_id\":\"$auth_request_id\",\"code\":\"$code\"}" \
+  https://localhost/v1/auth/email/verify)
+token=$(field access_token "$tokens")
+[ -n "$token" ] || { echo "verify returned no access token" >&2; exit 1; }
+bearer=(-H "Authorization: Bearer $token")
+me=$(api "${bearer[@]}" https://localhost/v1/me)
+echo "$me"
+grep -qF '"role":"owner"' <<<"$me"
+
+echo "--- create an event"
+event=$(api "${bearer[@]}" -X POST \
+  -d '{"name":"Deploy smoke","timezone":"UTC","starts_at":"2026-01-01"}' https://localhost/v1/events)
+event_id=$(field id "$event")
+[ -n "$event_id" ] || { echo "no event id: $event" >&2; exit 1; }
+echo "event $event_id"
+
+echo "--- upload a badge photo through the storage domain"
+upload=$(api "${bearer[@]}" -X POST -d '{"content_type":"image/jpeg","ext":"jpg"}' \
+  https://localhost/v1/uploads)
+upload_url=$(field upload_url "$upload")
+object_key=$(field object_key "$upload")
+case "$upload_url" in https://storage.localhost/*) ;; *) echo "unexpected upload URL host" >&2; exit 1 ;; esac
+call -X PUT -H 'Content-Type: image/jpeg' -o /dev/null \
+  --data-binary @"$repo/server/eval/images/img01_clean_card_full.jpg" "$upload_url"
+echo "uploaded $object_key"
+
+echo "--- capture a photo lead (Idempotency-Key)"
+lead=$(api "${bearer[@]}" -X POST -H "Idempotency-Key: $(new_uuid)" \
+  -d "{\"client_uuid\":\"$(new_uuid)\",\"captured_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\
+\"source_type\":\"photo\",\"image_object_key\":\"$object_key\"}" \
+  "https://localhost/v1/events/$event_id/leads")
+lead_id=$(field id "$lead")
+[ -n "$lead_id" ] || { echo "no lead id: $lead" >&2; exit 1; }
+grep -qF '"extraction_state":"pending"' <<<"$lead"
+echo "lead $lead_id is pending extraction"
+
+echo "--- the worker reads the photo through the claude provider (the Anthropic stub)"
+extraction=""
+for _ in $(seq 1 60); do
+  extraction=$(api "${bearer[@]}" "https://localhost/v1/leads/$lead_id/extraction")
+  grep -qF '"extraction_state":"pending"' <<<"$extraction" || break
+  sleep 1
+done
+echo "$extraction"
+for pair in '"extraction_state":"done"' '"job_state":"done"' '"needs_review":false' \
+  '"model_used":"claude-sonnet-4-6"'; do
+  grep -qF "$pair" <<<"$extraction" || { echo "extraction has no $pair" >&2; exit 1; }
+done
+lead=$(api "${bearer[@]}" "https://localhost/v1/leads/$lead_id")
+for pair in '"email":"grace.hopper@example.com"' '"first_name":"Grace"' '"last_name":"Hopper"' \
+  '"company":"Smoke Test Labs"' '"job_title":"Rear Admiral"' '"country":"United States"'; do
+  grep -qF "$pair" <<<"$lead" || { echo "the lead has no $pair: $lead" >&2; exit 1; }
+done
+echo "the stub's contact fields are on the lead"
+
+echo "--- the CSV export has the lead"
+csv=$(call "${bearer[@]}" "https://localhost/v1/events/$event_id/export?format=csv")
+head -1 <<<"$csv"
+grep -F 'grace.hopper@example.com' <<<"$csv"
+grep -qF 'Grace,Hopper,grace.hopper@example.com,Rear Admiral,Smoke Test Labs,' <<<"$csv"
 
 echo "deploy smoke passed"

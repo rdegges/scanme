@@ -1,0 +1,11 @@
+# `make test` only, on top of server/docker-compose.yml: adds Dex (compose.yaml) to the dev
+# project and runs the test container in Dex's network namespace. The test container then
+# reaches Dex at localhost:5556, the issuer in config.yaml, as the CI runner does, and it still
+# reaches db and redis by name. The include path is relative to server/, the project directory.
+
+include:
+  - docker/dex/compose.yaml
+
+services:
+  api:
+    network_mode: service:dex

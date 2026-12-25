@@ -1,0 +1,39 @@
+# Dex for tests/test_oidc_dex.py only: a real OpenID Connect provider with one fictional user.
+# Every value here is a test fixture, not a secret; the test module repeats them.
+issuer: http://localhost:5556/dex
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+telemetry:
+  http: 0.0.0.0:5558
+
+oauth2:
+  responseTypes: ["code"]
+  # Keep the consent screen, so the test drives login, then approval.
+  skipApprovalScreen: false
+
+enablePasswordDB: true
+staticPasswords:
+  - email: dex.user@example.com
+    # bcrypt of scanme-dex-test-password
+    hash: "$2a$10$LAljYD7E7zWJ.ksl78eCx.Afr5dBIlcZFlZPqw4VCY.cH0wWk4nTy"
+    username: Dex User
+    userID: 6c1b7c8e-2f4a-4d43-9a5e-0f5d1c9b8a71
+
+staticClients:
+  # The app: a public native client (authorization code + PKCE S256, no secret).
+  - id: scanme-native
+    name: scanme app
+    public: true
+    redirectURIs:
+      - scanme://oidc/callback
+  # The management portal: a confidential web client (WEB_OIDC_*).
+  - id: scanme-portal
+    name: scanme portal
+    secret: dex-portal-secret+/=
+    redirectURIs:
+      - https://portal.example.com/admin/auth/oidc/callback

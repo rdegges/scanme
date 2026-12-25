@@ -37,9 +37,13 @@ updates:
   - package-ecosystem: docker-compose
     # server/ is the local dev stack; deploy/ is the self-hosted production stack.
     # tests/test_toolchain_pins.py fails when the shared Postgres or RustFS pins drift apart.
+    # server/docker/dex is Dex for the OIDC interop tests; .github/scripts holds the deploy
+    # smoke's overlay (Mailpit and the Anthropic API stub).
     directories:
       - /server
       - /deploy
+      - /server/docker/dex
+      - /.github/scripts
     schedule:
       interval: weekly
     cooldown:

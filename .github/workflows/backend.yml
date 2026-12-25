@@ -89,6 +89,12 @@ jobs:
           printf '%s\n' "$docs_output" | grep -F 'required file missing: /repo/README.md'
           printf '%s\n' "$docs_output" | grep -F 'required file missing: /repo/docs/architecture.md'
 
+      # A real OpenID Connect provider for tests/test_oidc_dex.py, at localhost:5556. A service
+      # container cannot mount its config from the checkout, so compose starts it. With CI=true,
+      # a skip of those tests fails the run.
+      - name: Start Dex (OIDC interop tests)
+        run: docker compose -f docker/dex/compose.yaml up -d --wait
+
       - name: Test (pytest)
         run: uv run pytest --cov=app --cov-report=term-missing:skip-covered --cov-report=markdown-append:"$GITHUB_STEP_SUMMARY"
 
@@ -131,7 +137,9 @@ jobs:
         run: make deploy-check
 
       # Boots compose.yaml + compose.storage.yaml as production with SCANME_DOMAIN=localhost and
-      # generated secrets, checks it through Caddy, dumps the logs on failure, and always runs
-      # `docker compose down -v`.
+      # generated secrets, plus .github/scripts/deploy-smoke.compose.yaml (Mailpit with STARTTLS,
+      # an Anthropic API stub). It checks the stack through Caddy, then signs in with an emailed
+      # code and runs one badge photo through extraction to the CSV export. It dumps the logs on
+      # failure and always runs `docker compose down -v`.
       - name: Boot and check the production stack
         run: .github/scripts/deploy-smoke.sh
