@@ -105,6 +105,12 @@ def integration_violations(s: Settings) -> list[str]:
         problems += live_marketo_problems(s)
     elif s.marketo_provider == "stub" and is_hosted(s):
         problems.append("MARKETO_PROVIDER=stub is for tests and local development; use disabled")
+    # The extraction stub answers every photo with the same canned contact, so a hosted
+    # deployment that set it by mistake would store fake leads instead of reading badges.
+    if (s.extraction_provider or "").strip().lower() == "stub" and is_hosted(s):
+        problems.append(
+            "EXTRACTION_PROVIDER=stub is for tests and local development; use claude or disabled"
+        )
     problems += enrichment_key_problems(s)
     if s.alert_webhook_url.strip():
         # The URL is a credential: the message never repeats it.

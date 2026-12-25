@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from app.config import settings
+from app.core.guardrails import is_hosted
 
 # Single source of truth mapping each extraction contact key to the Lead column it writes.
 # `full_name`/`phone` map to `full_name_raw`/`phone_raw`; CONTACT_FIELDS and
@@ -111,6 +112,12 @@ class StubExtractionProvider:
         "country": "United Kingdom",
         "phone": None,
     }
+
+    def __init__(self) -> None:
+        # Backstop for the boot check: a hosted process never builds the stub, whatever path
+        # reaches it.
+        if is_hosted(settings):
+            raise RuntimeError("the extraction stub is for tests and local development only")
 
     def extract(self, image_bytes: bytes, *, media_type: str = "image/jpeg") -> ExtractionResult:
         try:
