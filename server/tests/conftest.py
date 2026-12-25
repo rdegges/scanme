@@ -92,6 +92,52 @@ _config.settings = _config.get_settings()
 _PROVIDER_KEYS = ("SUMBLE_API_KEY", "ANTHROPIC_API_KEY")
 
 
+# With CI=true, a run that skips a test not listed here fails, and so does a listed test that
+# runs and passes (remove its entry). Each entry says why the test may skip. CI sets CI=true and
+# runs from a checkout, so the tests that read files outside server/ run there. `make test` sets
+# no CI and mounts only server/, so those tests skip there and this check stays off.
+# tests/browser/conftest.py fails a browser run on any skip.
+SKIP_ALLOWLIST = {
+    "tests/test_enrichment_jobs_edges.py::"
+    "test_proposed_contract_consent_granted_later_queues_the_lookup": (
+        "proposed contract, not built: no lookup is queued after a PATCH grants consent "
+        "(docs/operations.md limits lookups to capture and extraction)"
+    ),
+}
+
+
+def _skip_budget(reporter) -> tuple[list[str], list[str]]:
+    """The unlisted skips, and the listed tests that ran and passed."""
+    skipped = {r.nodeid for r in reporter.stats.get("skipped", [])}
+    passed = {r.nodeid for r in reporter.stats.get("passed", []) if r.when == "call"}
+    return sorted(skipped - SKIP_ALLOWLIST.keys()), sorted(passed & SKIP_ALLOWLIST.keys())
+
+
+def _skip_budget_on(config) -> bool:
+    return os.environ.get("CI") == "true" and config.pluginmanager.has_plugin("terminalreporter")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if not _skip_budget_on(session.config):
+        return
+    unlisted, stale = _skip_budget(session.config.pluginmanager.get_plugin("terminalreporter"))
+    if (unlisted or stale) and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    if not _skip_budget_on(config):
+        return
+    unlisted, stale = _skip_budget(terminalreporter)
+    if not (unlisted or stale):
+        return
+    terminalreporter.section("skip budget (CI=true)", red=True)
+    for nodeid in unlisted:
+        terminalreporter.line(f"skipped, not in SKIP_ALLOWLIST: {nodeid}", red=True)
+    for nodeid in stale:
+        terminalreporter.line(f"in SKIP_ALLOWLIST but passed; remove it: {nodeid}", red=True)
+
+
 @pytest.fixture(autouse=True)
 def no_provider_keys(monkeypatch):
     """No test starts with a provider key in its environment, whatever a previous test or the

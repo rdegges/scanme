@@ -10,3 +10,4 @@ __pycache__/
 docker/certs/*
 !docker/certs/*.crt
 !docker/certs/.gitkeep
+.coverage

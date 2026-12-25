@@ -31,6 +31,7 @@ dev = [
     "markdown-it-py>=4,<5",
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
+    "pytest-cov>=7.1.0",
     "ruff>=0.9",
 ]
 
@@ -58,8 +59,15 @@ asyncio_default_fixture_loop_scope = "fixture-scope"
 testpaths = ["tests"]
 norecursedirs = ["browser"]
 addopts = "-q"
+# An xfail that starts to pass fails the run: the bug is fixed, so remove the marker.
+xfail_strict = true
 
 [tool.coverage.run]
 # SQLAlchemy's asyncio layer runs handler bodies under greenlet switches; without this, coverage
 # reports executed code as missed.
 concurrency = ["greenlet", "thread"]
+
+[tool.coverage.report]
+# The measured total of `pytest --cov=app` in CI mode (97.9%), rounded down. Raise it when the
+# total rises (docs/testing.md).
+fail_under = 97

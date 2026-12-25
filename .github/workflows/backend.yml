@@ -90,7 +90,7 @@ jobs:
           printf '%s\n' "$docs_output" | grep -F 'required file missing: /repo/docs/architecture.md'
 
       - name: Test (pytest)
-        run: uv run pytest
+        run: uv run pytest --cov=app --cov-report=term-missing:skip-covered --cov-report=markdown-append:"$GITHUB_STEP_SUMMARY"
 
       - name: Install browser test dependencies
         run: |

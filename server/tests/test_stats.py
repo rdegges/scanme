@@ -318,7 +318,7 @@ async def test_best_notes_ignores_whitespace_and_duplicate_only_notes(client, db
 @pytest.mark.xfail(
     reason="PROPOSED CONTRACT: _notes_nonempty uses Postgres `~ '\\S'`, which treats U+00A0 "
     "(a Unicode White_Space char) as content, so an NBSP-only note earns Best Notes credit.",
-    strict=False,
+    strict=True,
 )
 async def test_proposed_contract_nbsp_only_notes_do_not_count(client):
     """PROPOSED CONTRACT: a note made only of Unicode whitespace (NBSP, as pasted from a

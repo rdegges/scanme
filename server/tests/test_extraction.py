@@ -499,7 +499,7 @@ async def test_clearing_an_empty_field_extraction_never_writes_stays_a_no_op(cli
     "takes the 'teammate already finished this lead' branch and skips review_reasons; the "
     "lead ends 'done' with no company and needs_review False. A manual lead re-derives the "
     "flag on the same clear and ends needs_review True.",
-    strict=False,
+    strict=True,
 )
 async def test_proposed_contract_a_pending_clear_of_company_still_flags_review(
     client, monkeypatch

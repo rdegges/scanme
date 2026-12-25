@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     MetaData,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -181,7 +182,8 @@ class CompanySettings(Base):
 
     __tablename__ = "company_settings"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    # SMALLINT with CHECK (id = 1), as migration 0013 creates it.
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
     display_name: Mapped[str] = mapped_column(String(200), nullable=False)
     privacy_policy_url: Mapped[str | None] = mapped_column(String(2048))
     support_email: Mapped[str | None] = mapped_column(String(320))
