@@ -45,7 +45,7 @@ final class LeadFiltersUITests: XCTestCase {
         let save = app.buttons["capture.save"]
         XCTAssertTrue(save.waitForExistence(timeout: .screenTransition))
         var scrolls = 0
-        while !save.isHittable, scrolls < 4 { app.swipeUp(); scrolls += 1 }  // the keyboard can cover the save bar
+        while !save.isHittableNow, scrolls < 4 { app.swipeUp(); scrolls += 1 }  // the keyboard can cover the save bar
         save.tap()
         let viewLeads = app.buttons["event.viewLeads"]
         XCTAssertTrue(viewLeads.waitForExistence(timeout: .screenTransition))

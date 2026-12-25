@@ -32,7 +32,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         XCTAssertGreaterThan(form.frame.height, app.frame.height * 0.5, "Without the keyboard the form gets the screen")
 
         let optedIn = app.switches["Attendee opted in"]
-        for _ in 0..<8 where !(optedIn.exists && optedIn.isHittable && optedIn.frame.maxY <= save.frame.minY) {
+        for _ in 0..<8 where !(optedIn.exists && optedIn.isHittableNow && optedIn.frame.maxY <= save.frame.minY) {
             dragForm(form, by: -form.frame.height * 0.5)
         }
         XCTAssertLessThanOrEqual(optedIn.frame.maxY, save.frame.minY, "Save covers the last control")
@@ -47,7 +47,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
 
         // Notes is the last text input; focusing it raises the keyboard over the form's end.
         let notes = app.descendants(matching: .any)["capture.notes"].firstMatch
-        for _ in 0..<4 where !(notes.exists && notes.isHittable) { dragForm(form, by: 120) }
+        for _ in 0..<4 where !(notes.exists && notes.isHittableNow) { dragForm(form, by: 120) }
         notes.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: .screenTransition))
         notes.typeOnceFocused("Wants a demo")
@@ -88,8 +88,8 @@ final class ManualEntryEdgeUITests: XCTestCase {
         // Scroll until the question is the lowest visible row: it then sits where the keyboard
         // will rise, the case UIKit does not resolve on its own.
         let budget = app.textFields["custom.budget"]
-        for _ in 0..<8 where !(budget.exists && budget.isHittable) { dragForm(form, by: -form.frame.height * 0.3) }
-        XCTAssertTrue(budget.isHittable, "Could not reach the event question")
+        for _ in 0..<8 where !(budget.exists && budget.isHittableNow) { dragForm(form, by: -form.frame.height * 0.3) }
+        XCTAssertTrue(budget.isHittableNow, "Could not reach the event question")
         for _ in 0..<8 where budget.frame.maxY < save.frame.minY - 140 { dragForm(form, by: 60) }
         XCTAssertGreaterThanOrEqual(budget.frame.maxY, save.frame.minY - 140,
                                     "Could not scroll the event question down to the keyboard's spot")
@@ -124,7 +124,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
         last.typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Lovelace")
         XCTAssertEqual(last.value as? String, "Lovelace", "Next did not move focus to Last name")
         shot("edge-landscape-keyboard")
-        XCTAssertTrue(save.isHittable, "Save is off screen in landscape")
+        XCTAssertTrue(save.isHittableNow, "Save is off screen in landscape")
         XCTAssertGreaterThanOrEqual(form.frame.height, last.frame.height, "No room for even one row: \(form.frame)")
         XCTAssertTrue(form.frame.contains(CGPoint(x: last.frame.midX, y: last.frame.midY)),
                       "Focused Last name is off screen: \(last.frame) vs \(form.frame)")
@@ -162,7 +162,7 @@ final class ManualEntryEdgeUITests: XCTestCase {
     private func addTextQuestion(_ label: String, toEvent title: String) {
         app.buttons["event.edit"].tap()
         let fields = app.buttons["editEvent.fields"]
-        for _ in 0..<8 where !(fields.exists && fields.isHittable) { app.swipeUp() }
+        for _ in 0..<8 where !(fields.exists && fields.isHittableNow) { app.swipeUp() }
         fields.tap()
         let field = app.textFields["fields.label"]
         XCTAssertTrue(field.waitForExistence(timeout: .screenTransition))

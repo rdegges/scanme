@@ -37,7 +37,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         last.typeAfterMovingFocus(with: app.keyboards.buttons["next"], "Lovelace")
         XCTAssertTrue(app.keyboards.firstMatch.exists, "The keyboard must still be up for this case")
         XCTAssertTrue(save.isEnabled, "Typed content must enable landscape Save")
-        XCTAssertTrue(save.isHittable)
+        XCTAssertTrue(save.isHittableNow)
         shot("compact-save-enabled-keyboard")
 
         save.tap()
@@ -108,11 +108,11 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
         let budget = app.textFields["custom.budget"]
         // Keyboard is down, so an element swipe scrolls the form (a coordinate drag does not
         // map reliably once the device is rotated).
-        for _ in 0..<10 where !(message.firstMatch.exists && message.firstMatch.isHittable && budget.isHittable) {
+        for _ in 0..<10 where !(message.firstMatch.exists && message.firstMatch.isHittableNow && budget.isHittableNow) {
             form.swipeUp(velocity: .slow)
         }
         XCTAssertEqual(message.count, 1, "Landscape shows the required message once, in the Details footer")
-        XCTAssertTrue(message.firstMatch.isHittable, "The landscape required message is off screen")
+        XCTAssertTrue(message.firstMatch.isHittableNow, "The landscape required message is off screen")
         XCTAssertGreaterThan(message.firstMatch.frame.minY, budget.frame.minY,
                              "The message belongs under the event questions")
         shot("compact-required-footer")
@@ -168,7 +168,7 @@ final class ManualEntryCompactHeightUITests: XCTestCase {
     private func addRequiredQuestion(_ label: String) {
         app.buttons["event.edit"].tap()
         let fields = app.buttons["editEvent.fields"]
-        for _ in 0..<8 where !(fields.exists && fields.isHittable) { app.swipeUp() }
+        for _ in 0..<8 where !(fields.exists && fields.isHittableNow) { app.swipeUp() }
         fields.tap()
         let field = app.textFields["fields.label"]
         XCTAssertTrue(field.waitForExistence(timeout: .screenTransition))

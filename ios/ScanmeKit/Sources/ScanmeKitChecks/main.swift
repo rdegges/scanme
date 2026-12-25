@@ -1888,4 +1888,63 @@ do {
     c.ok(gone, "a deleted lead reads as 404, not a running lookup")
 } catch { c.ok(false, "FakeAPI enrichment edges threw: \(error)") }
 
+// MARK: - UI tests read hittability only through XCUIElement+Tapping.swift
+
+/// ios/UITests, found from this file like `contractsDirectory`. SCANME_UITESTS_DIR overrides it.
+func uiTestsDirectory() -> URL {
+    if let dir = ProcessInfo.processInfo.environment["SCANME_UITESTS_DIR"], !dir.isEmpty {
+        return URL(fileURLWithPath: dir, isDirectory: true)
+    }
+    var root = URL(fileURLWithPath: #filePath)
+    for _ in 0..<4 { root.deleteLastPathComponent() }  // main.swift, ScanmeKitChecks, Sources, ScanmeKit
+    return root.appendingPathComponent("UITests", isDirectory: true)
+}
+
+/// The 1-based lines of `source` whose code reads `isHittable` directly: a property read or a
+/// predicate string. While a sheet covers an element, that read can fail the test with "Failed to
+/// determine hittability" instead of returning false. `isHittableNow`, `waitUntilHittable`, and
+/// `tapWhenHittable` read it safely. Text after `//` is a comment and is skipped.
+func directHittabilityReads(in source: String) -> [Int] {
+    let read = try! NSRegularExpression(pattern: "isHittable(?![A-Za-z0-9_])")
+    var lines: [Int] = []
+    for (index, line) in source.components(separatedBy: "\n").enumerated() {
+        let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
+        if read.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil {
+            lines.append(index + 1)
+        }
+    }
+    return lines
+}
+
+func uiTestHittabilityChecks() {
+    print("UI tests: hittability")
+    // The guard itself: these must be found, so a broken pattern cannot pass every file.
+    let sample = """
+        let a = button.isHittableNow
+        // A comment that names isHittable is fine.
+        while !button.isHittable { app.swipeUp() }
+        XCTAssertFalse(sheet.isHittable, "covered")
+        let p = NSPredicate(format: "exists == true AND isHittable == true")
+        button.tapWhenHittable(); _ = button.waitUntilHittable()
+        """
+    c.eq(directHittabilityReads(in: sample), [3, 4, 5], "the guard finds direct reads and skips comments and helpers")
+
+    let dir = uiTestsDirectory()
+    let helper = "XCUIElement+Tapping.swift"
+    let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+        .filter { $0.hasSuffix(".swift") }.sorted()
+    c.ok(names.contains(helper), "UI tests: \(helper) is in \(dir.path)")
+    c.ok(names.count > 1, "UI tests: no test files in \(dir.path)")
+    for name in names where name != helper {
+        let source = (try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)) ?? ""
+        c.ok(!source.isEmpty, "UI tests: cannot read \(name)")
+        let lines = directHittabilityReads(in: source)
+        c.ok(lines.isEmpty, "UI tests: \(name) reads isHittable directly on line(s) \(lines); "
+             + "use isHittableNow, waitUntilHittable, or tapWhenHittable")
+    }
+    print("  checked \(names.count - 1) files in \(dir.path)")
+}
+
+uiTestHittabilityChecks()
+
 c.summary()

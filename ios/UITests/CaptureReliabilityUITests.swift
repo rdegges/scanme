@@ -157,7 +157,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         createEvent()
         app.buttons["event.edit"].tap()
         for _ in 0..<8 {
-            if app.buttons["editEvent.fields"].isHittable { break }
+            if app.buttons["editEvent.fields"].isHittableNow { break }
             app.swipeUp()
         }
         app.buttons["editEvent.fields"].tap()
@@ -193,7 +193,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         app.buttons["capture.keyboardDone"].tapWhenHittable()
         let answer = app.textFields["custom.product_interest"]
         var scrolls = 0
-        while !answer.isHittable, scrolls < 5 { app.swipeUp(); scrolls += 1 }
+        while !answer.isHittableNow, scrolls < 5 { app.swipeUp(); scrolls += 1 }
         XCTAssertTrue(answer.waitForExistence(timeout: .screenTransition))
         answer.tap()
         answer.typeOnceFocused("Platform")

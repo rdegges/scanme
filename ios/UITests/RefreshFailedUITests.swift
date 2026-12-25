@@ -56,7 +56,7 @@ final class RefreshFailedUITests: XCTestCase {
         XCTAssertTrue(notice(id).exists, "still failing: the notice stays")
         XCTAssertTrue(retry.exists, "and Retry is still offered")
         for _ in 0..<3 where notice(id).exists {
-            if retry.isHittable, retry.isEnabled { retry.tap() }
+            if retry.isHittableNow, retry.isEnabled { retry.tap() }
             _ = gone(notice(id), timeout: 3)
         }
         XCTAssertTrue(gone(notice(id)), "a read that succeeds removes the notice")
@@ -72,7 +72,7 @@ final class RefreshFailedUITests: XCTestCase {
         shot("refresh-failed-notice-event-ax5")
 
         let leads = app.buttons["event.viewLeads"]
-        for _ in 0..<6 where !leads.isHittable { app.swipeUp() }
+        for _ in 0..<6 where !leads.isHittableNow { app.swipeUp() }
         leads.tapWhenHittable()
         XCTAssertTrue(notice("leads").waitForExistence(timeout: 10))
         assertRetryBelowMessage("leads")

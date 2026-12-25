@@ -35,7 +35,7 @@ final class ExportUITests: XCTestCase {
         first.typeOnceFocused("Ada")
         let save = app.buttons["capture.save"]
         var scrolls = 0
-        while !save.isHittable, scrolls < 4 { app.swipeUp(); scrolls += 1 }
+        while !save.isHittableNow, scrolls < 4 { app.swipeUp(); scrolls += 1 }
         save.tap()
     }
 

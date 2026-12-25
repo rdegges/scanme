@@ -43,9 +43,8 @@ final class LargeTextUITests: XCTestCase {
         app.buttons["lead.save"].tap()
         app.navigationBars.buttons.firstMatch.tap()  // leads -> event
         let stats = app.buttons["event.stats"]
-        for _ in 0..<8 where !stats.isHittable { app.swipeUp() }
-        XCTAssertTrue(stats.isHittable)
-        stats.tap()
+        for _ in 0..<8 where !stats.isHittableNow { app.swipeUp() }
+        stats.tapWhenHittable()
         XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: .screenTransition))
         XCTAssertTrue(app.descendants(matching: .any)["stats.myLeads"].waitForExistence(timeout: .screenTransition))
         shot(app, "large-text-stats")
@@ -53,12 +52,11 @@ final class LargeTextUITests: XCTestCase {
         app.buttons["event.scan"].tap()
         let shutter = app.buttons["capture.shutter"]
         XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition))
-        XCTAssertTrue(shutter.isHittable)
-        shutter.tap()
+        shutter.tapWhenHittable()
         let recent = app.buttons["capture.recent.review"].firstMatch
         XCTAssertTrue(recent.waitForExistence(timeout: .screenTransition))
-        XCTAssertTrue(recent.isHittable)
-        XCTAssertTrue(app.buttons["capture.done"].isHittable)
+        XCTAssertTrue(recent.isHittableNow)
+        XCTAssertTrue(app.buttons["capture.done"].isHittableNow)
         shot(app, "large-text-scanner")
         app.buttons["capture.done"].tap()
     }

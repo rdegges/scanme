@@ -219,7 +219,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         // do not assume a below-the-fold Notes field already exists in the accessibility tree.
         for _ in 0..<8 {
             let field = app.textViews["lead.notes"].exists ? app.textViews["lead.notes"] : app.textFields["lead.notes"]
-            if field.exists, field.isHittable { return field }
+            if field.exists, field.isHittableNow { return field }
             app.swipeUp()
         }
         return app.textViews["lead.notes"].exists ? app.textViews["lead.notes"] : app.textFields["lead.notes"]

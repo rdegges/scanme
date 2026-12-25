@@ -20,7 +20,7 @@ final class LiveBackendUITests: XCTestCase {
             app.buttons["events.accountMenu"].tap()
             app.buttons["Settings"].tap()
             let signOut = app.buttons["settings.signOut"]
-            if !signOut.isHittable { app.swipeUp() }
+            if !signOut.isHittableNow { app.swipeUp() }
             signOut.tap()
             app.buttons["settings.signOut.confirm"].firstMatch.tap()
         }

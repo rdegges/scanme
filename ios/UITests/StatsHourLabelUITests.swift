@@ -42,7 +42,7 @@ final class StatsHourLabelUITests: XCTestCase {
                       file: file, line: line)
 
         let chartHeader = app.staticTexts["Leads over time"]
-        for _ in 0..<6 where !chartHeader.isHittable { app.swipeUp() }
+        for _ in 0..<6 where !chartHeader.isHittableNow { app.swipeUp() }
         XCTAssertTrue(chartHeader.waitForExistence(timeout: .screenTransition), "Leads over time card missing.", file: file, line: line)
 
         // Swift Charts exposes one accessibility element per bar inside the chart, labeled with
