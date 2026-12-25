@@ -296,7 +296,7 @@ def test_cli_seed_then_teammates_end_to_end(monkeypatch, capsys):
     )
     assert code == 0
     out = capsys.readouterr().out
-    assert "teammates capturing at 'Snyk at DevSecCon 2026'" in out
+    assert "teammates capturing at 'Acme Cloud at HarborConf 2026'" in out
     assert re.search(r"stopped after [1-9]\d* new lead", out), out
 
 
@@ -553,7 +553,9 @@ async def test_run_stops_at_duration_and_prints_a_summary(api, db_session):
     assert elapsed < timedelta(seconds=5)
     made = await _lead_count(db_session) - before
     assert made == sim.captured >= 1
-    assert lines[0].endswith("teammates capturing at 'Snyk at DevSecCon 2026'; Ctrl-C to stop")
+    assert lines[0].endswith(
+        "teammates capturing at 'Acme Cloud at HarborConf 2026'; Ctrl-C to stop"
+    )
     assert f"stopped after {made} new lead" in lines[-1]
 
 

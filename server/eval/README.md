@@ -1,8 +1,8 @@
 # Extraction eval
 
 A small, fixed, **synthetic-contact** corpus for validating the server-side Claude vision
-extraction (M1 §15). Each image has known ground truth; the harness scores the configured
-`ExtractionProvider` against it.
+extraction ([BUILD_PLAN §6.2](../../docs/BUILD_PLAN.md#62-badge-reading-on-the-server)). Each
+image has known ground truth; the harness scores the configured `ExtractionProvider` against it.
 
 ## Corpus
 

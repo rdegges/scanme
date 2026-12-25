@@ -3,8 +3,8 @@ import Network
 import Observation
 import SwiftUI
 
-/// App-wide network reachability (BUILD_PLAN §11/§17). The app auto-switches to offline mode with
-/// no user action; the UI observes `isOnline`. Starts optimistic (online) and flips on the first
+/// App-wide network reachability (BUILD_PLAN §6.3/§6.12). The app auto-switches to offline mode
+/// with no user action; the UI observes `isOnline`. Starts optimistic (online) and flips on the first
 /// `NWPathMonitor` update so the offline banner never flashes on a normal launch.
 @MainActor
 @Observable
@@ -31,8 +31,8 @@ final class Connectivity {
     }
 }
 
-/// Persistent, non-blocking offline affordance (BUILD_PLAN §11/§17). Renders only when offline,
-/// and surfaces the queued-capture count so the rep knows captures aren't lost — the honest
+/// Persistent, non-blocking offline affordance (BUILD_PLAN §6.3/§6.12). Renders only when
+/// offline, and surfaces the queued-capture count so the rep knows captures aren't lost — the honest
 /// offline-first message ("we're saving locally; nothing's gone").
 struct OfflineBanner: View {
     @Environment(Connectivity.self) private var connectivity

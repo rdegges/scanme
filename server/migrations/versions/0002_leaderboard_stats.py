@@ -5,8 +5,8 @@ Revises: 0001
 Create Date: 2026-06-25
 
 Adds event.leaderboard_enabled (the competitive view is per-event toggleable; stats stay
-always-on, §13.6) and the two composite indexes §12.3 recommends for the per-teammate
-rollup and the event-local "leads over time" buckets. The indexes are PARTIAL on
+always-on, BUILD_PLAN §6.7) and the two composite indexes the original build plan recommended
+for the per-teammate rollup and the event-local "leads over time" buckets. The indexes are PARTIAL on
 `dedup_state = 'primary'` because every stats/leaderboard query carries that predicate, so
 the index never has to scan deduped rows.
 """

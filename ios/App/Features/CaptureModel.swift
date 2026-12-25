@@ -3,7 +3,7 @@ import Observation
 import ScanmeKit
 import SwiftData
 
-/// Holds the editable state for a single manual lead capture (BUILD_PLAN §10).
+/// Holds the editable state for a single manual lead capture (BUILD_PLAN §6.1).
 /// Capture is offline-first: this model only builds and persists a `LeadRecord`;
 /// it never touches the network. The view fires `sync.sync(_:)` after dismiss.
 @MainActor

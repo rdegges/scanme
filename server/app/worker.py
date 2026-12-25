@@ -1,6 +1,6 @@
 """ARQ worker.
 
-Hosts the background jobs. `extract_vision` (M1 §15) pulls a captured badge/card image
+Hosts the background jobs. `extract_vision` (BUILD_PLAN §6.2) pulls a captured badge/card image
 from object storage, runs the configured `ExtractionProvider` (Claude in prod, a stub in
 tests), and writes the structured result back to the lead — filling only fields the rep
 hasn't already edited, routing low-confidence/incomplete results to needs_review, and

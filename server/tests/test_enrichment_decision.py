@@ -766,14 +766,17 @@ def test_live_check_fails_when_a_leg_finds_no_address(empty_leg, monkeypatch, ca
     live = _live_module()
     monkeypatch.setenv("SUMBLE_API_KEY", "k")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
+    monkeypatch.setenv("ENRICHMENT_LIVE_FIRST_NAME", "Ann")
+    monkeypatch.setenv("ENRICHMENT_LIVE_LAST_NAME", "Lee")
+    monkeypatch.setenv("ENRICHMENT_LIVE_COMPANY", "Acme")
     # The researcher below gets a fake client; this stops the real one from being built.
     monkeypatch.setattr(anthropic, "Anthropic", lambda **kwargs: object())
     if empty_leg == "sumble":
-        sumble_fake = SumbleFake(search=hits("Bob Smith", "Snyk"))
-        claude_fake = FakeAnthropic(*claude_replies("randall@snyk.io", 0.9))
+        sumble_fake = SumbleFake(search=hits("Bob Smith", "Acme"))
+        claude_fake = FakeAnthropic(*claude_replies("ann.lee@acme.com", 0.9))
     else:
         sumble_fake = SumbleFake(
-            search=hits("Randall Degges", "Snyk"), reveal=revealed("r@snyk.io")
+            search=hits("Ann Lee", "Acme"), reveal=revealed("ann.lee@acme.com")
         )
         claude_fake = FakeAnthropic(message(stop_reason="refusal"))
     monkeypatch.setattr(
@@ -786,5 +789,5 @@ def test_live_check_fails_when_a_leg_finds_no_address(empty_leg, monkeypatch, ca
     )
     assert live.main() == 1
     out = capsys.readouterr().out
-    assert f"{empty_leg}: FAILED no address for the owner's badge" in out
+    assert f"{empty_leg}: FAILED no address for the test badge" in out
     assert "PASS" not in out

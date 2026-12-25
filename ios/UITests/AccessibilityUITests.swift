@@ -1,6 +1,6 @@
 import XCTest
 
-/// Automated accessibility audit over the core screens (BUILD_PLAN §17 a11y gate). XCTest's
+/// Automated accessibility audit over the core screens (BUILD_PLAN §6.12 a11y gate). XCTest's
 /// `performAccessibilityAudit` is run on the simulator in CI; it catches missing VoiceOver
 /// descriptions across the capture + review surfaces. The fuller gate — live VoiceOver flow,
 /// 4.5:1 contrast, Dynamic Type at AX5, Reduce Transparency/Motion — is the on-device check.

@@ -1,11 +1,11 @@
-"""Stats + leaderboard read layer (M2, §12/§13).
+"""Stats + leaderboard read layer (M2, BUILD_PLAN §6.7).
 
 Stats are a pure read over leads — no separate store. Everything here is a SQLAlchemy 2.0
 aggregate; the worker/API own writes. The design invariant from the build plan: the
 per-teammate rollup is the *single source of truth* that both `/stats` (`by_teammate`) and
 `/leaderboard` project, and the four-term score expression (`_score_expr`) is defined once
 so the two surfaces can never drift. Every query filters `dedup_state='primary'` so a
-deduped second capture of the same person is counted once (§13.4).
+deduped second capture of the same person is counted once (BUILD_PLAN §6.7).
 """
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ def _meaningful(v):
 
 
 def _score_expr(scorable_col, notes_col, hot_col, custom_col, w: Weights):
-    """The canonical four-term score — the ONLY place it's written (§12.3/§13/§18)."""
+    """The canonical four-term score — the ONLY place it's written (BUILD_PLAN §6.7)."""
     return (
         w.scorable * scorable_col
         + w.notes * notes_col
@@ -298,10 +298,10 @@ async def leaderboard(
         else best_notes_min_leads
     )
 
-    # Primary board: score desc, notes break ties (matches the §13 RANK() expression).
+    # Primary board: score desc, notes break ties (the RANK() rule in docs/M2_STATS.md).
     most_leads = _competition_rank(rollup, key=lambda t: (-t.score, -t.leads_with_notes))
-    # Best notes: highest note rate among reps with enough leads to qualify (§13.2). A rep
-    # with no notes never qualifies, so a 0% rate can't top the board when nobody else is
+    # Best notes: highest note rate among reps with enough leads to qualify (docs/M2_STATS.md).
+    # A rep with no notes never qualifies, so a 0% rate can't top the board when nobody else is
     # eligible; the board is empty instead.
     eligible = [t for t in rollup if t.total_leads >= min_leads and t.leads_with_notes > 0]
     best_notes = _competition_rank(

@@ -3,7 +3,7 @@ import Observation
 import ScanmeKit
 import SwiftData
 
-/// Drains the offline lead queue to the backend (BUILD_PLAN §11). Every send carries the record's
+/// Drains the offline lead queue to the backend (BUILD_PLAN §6.3). Every send carries the record's
 /// `clientUUID` as the Idempotency-Key, so retries are safe.
 ///
 /// Hardened against the ways a booth lead gets lost or stranded (red-team findings):

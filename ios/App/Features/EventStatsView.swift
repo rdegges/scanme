@@ -2,10 +2,10 @@ import Charts
 import ScanmeKit
 import SwiftUI
 
-/// In-app Stats & Leaderboard for one event (BUILD_PLAN §12/§13). A read-only
+/// In-app Stats & Leaderboard for one event (BUILD_PLAN §6.7). A read-only
 /// view over the server-computed rollup, but presented as the competitive hook it needs to be: a hero
 /// rank card, a medal podium, a leads-over-time chart, and a celebration when the rep takes #1. Scores
-/// stay authoritative server-side (§13.3); this screen renders the latest snapshot.
+/// stay authoritative server-side (BUILD_PLAN §6.7); this screen renders the latest snapshot.
 struct EventStatsView: View {
     let eventID: UUID
 

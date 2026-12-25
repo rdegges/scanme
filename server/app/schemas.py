@@ -487,7 +487,7 @@ class ExtractionStatusOut(BaseModel):
     error: str | None = None
 
 
-# --- stats & leaderboard (M2, §12/§13) ---
+# --- stats & leaderboard (M2, BUILD_PLAN §6.7) ---
 class TeammateStat(BaseModel):
     """Per-rep rollup row — the single source of truth shared by /stats and /leaderboard."""
 
@@ -543,7 +543,7 @@ class LeaderboardWeightsOut(BaseModel):
 
 class LeaderboardResponse(BaseModel):
     event_id: uuid.UUID
-    enabled: bool  # the competitive view is per-event toggleable (§13.6); stats stay on
+    enabled: bool  # the competitive view is per-event toggleable (BUILD_PLAN §6.7); stats stay on
     weights: LeaderboardWeightsOut
     my_rank: int | None  # the caller's rank on the primary (most-leads) board
     most_leads: list[LeaderboardStanding]

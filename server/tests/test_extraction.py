@@ -512,7 +512,7 @@ async def test_proposed_contract_a_pending_clear_of_company_still_flags_review(
     r = await client.patch(f"/v1/leads/{lead_id}", json={"company": None}, headers=auth(teammate))
     assert r.status_code == 200, r.text
     poll = await _run_worker(client, token, lead_id, key)
-    assert poll["needs_review"] is True, "missing_company is a review reason (M1 §15)"
+    assert poll["needs_review"] is True, "missing_company is a review reason (BUILD_PLAN §6.2)"
 
 
 async def test_transient_failure_retries_then_succeeds(client, monkeypatch):

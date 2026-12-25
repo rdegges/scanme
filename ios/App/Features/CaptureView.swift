@@ -3,7 +3,7 @@ import SwiftData
 import SwiftUI
 import UIKit
 
-/// Manual lead-entry form (BUILD_PLAN §10). Scanner-first and fully offline: Save inserts a
+/// Manual lead-entry form (BUILD_PLAN §6.1). Scanner-first and fully offline: Save inserts a
 /// `LeadRecord`, persists, and dismisses *immediately* — no network on the save path. The
 /// SyncService drains the record afterward (idempotent via `clientUUID`).
 struct CaptureView: View {

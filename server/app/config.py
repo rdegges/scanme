@@ -97,7 +97,7 @@ class Settings(BaseSettings):
     # otherwise sign-in grants access to the company's lead data.
     allowed_email_domains: str = ""
 
-    # AI extraction (Claude vision, server-side; M1 §15). The provider is swappable:
+    # AI extraction (Claude vision, server-side; BUILD_PLAN §6.2). The provider is swappable:
     # "claude" (real), "stub" (deterministic, for tests/dev), or "disabled". When "claude"
     # is selected but no API key is set (self-host without a key), extraction degrades
     # gracefully — the lead still syncs and is routed to needs_review for manual entry.
@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     # Calibrated against the labeled eval corpus (server/eval, 2026-06-25, claude-sonnet-4-6):
     # clean images score >=0.95 and a blurry/degraded card ~0.72, so 0.85 routes degraded
     # captures to needs_review while leaving good ones auto-accepted. Re-run the eval to re-tune
-    # when the model id changes (M1 §15.5).
+    # when the model id changes (BUILD_PLAN §6.2).
     extraction_confidence_threshold: float = 0.85
     extraction_max_tries: int = 3
     # A job stuck 'running' longer than this (worker killed/timed-out mid-flight) is
@@ -174,16 +174,16 @@ class Settings(BaseSettings):
     enrichment_max_tries: int = 3
     enrichment_concurrency: int = 2
 
-    # Leaderboard scoring (§13). The quality-weighted score is the four-term expression
+    # Leaderboard scoring (BUILD_PLAN §6.7). The quality-weighted score is the four-term expression
     #   score = w_scorable*scorable + w_notes*notes + w_hot*hot + w_custom*custom_fields
     # surfaced identically by /stats by_teammate and /leaderboard. Tunable per deploy so a
-    # self-hoster can reweight without a release; ship the §13.1 defaults.
+    # self-hoster can reweight without a release; ship the BUILD_PLAN §6.7 defaults.
     leaderboard_weight_scorable: int = 1
     leaderboard_weight_notes: int = 2
     leaderboard_weight_hot: int = 3
     leaderboard_weight_custom: int = 2
     # Min leads a rep needs to qualify for the "Best Notes" category, so one perfect-note
-    # lead can't top the note-rate board (§13.2).
+    # lead can't top the note-rate board (docs/M2_STATS.md).
     leaderboard_best_notes_min_leads: int = 3
 
     # This is a native, bearer-token API — no browser origin is involved, so ship no CORS

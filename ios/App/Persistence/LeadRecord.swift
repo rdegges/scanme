@@ -2,7 +2,7 @@ import Foundation
 import ScanmeKit
 import SwiftData
 
-/// On-device source of truth for a captured lead (BUILD_PLAN §11). Every capture writes one
+/// On-device source of truth for a captured lead (BUILD_PLAN §6.3). Every capture writes one
 /// of these immediately and offline; the SyncService drains them to the backend with retries.
 /// `clientUUID` is the stable id + Idempotency-Key, unique on-device.
 @Model
@@ -24,7 +24,7 @@ final class LeadRecord {
     var optedIn: Bool
     var sourceType: String
 
-    // Photo capture + server-side extraction (M1 §15). The image is stored on disk and
+    // Photo capture + server-side extraction (BUILD_PLAN §6.2). The image is stored on disk and
     // uploaded out-of-band; `extractionStateRaw` tracks the async Claude extraction.
     var imageLocalPath: String?
     var imageObjectKey: String?

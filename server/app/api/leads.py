@@ -390,7 +390,7 @@ async def ingest_batch(
     event = await _get_event(db, event_id)
     results = []
     for item in items:
-        # client_uuid is the per-item idempotency key for an offline flush (§18).
+        # client_uuid is the per-item idempotency key for an offline flush (BUILD_PLAN §6.3).
         status_code, out, enqueue = await ingest_lead(
             db, event, user, item, item.client_uuid, request_id
         )

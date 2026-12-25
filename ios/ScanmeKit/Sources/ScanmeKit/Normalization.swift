@@ -1,6 +1,6 @@
 import Foundation
 
-/// Light, lossless, client-side normalization for capture preview (BUILD_PLAN §10/§20).
+/// Light, lossless, client-side normalization for capture preview (BUILD_PLAN §6.8).
 /// Heavy canonicalization (company-suffix stripping, Marketo dropdown mapping, dedup) is
 /// deliberately deferred downstream — this only trims, collapses whitespace, and tidies
 /// obvious casing so the rep sees a clean draft. The raw value is always preserved upstream.

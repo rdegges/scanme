@@ -69,8 +69,8 @@ marketo-live: ## Read-only live Marketo contract check (exports MARKETO_* privat
 marketo-live-probe: ## Read-only live probe of Marketo programs, folders, channel, fields (exports MARKETO_*; at most 25 calls; never run by CI)
 	docker compose run --rm --no-deps -e MARKETO_BASE_URL -e MARKETO_CLIENT_ID -e MARKETO_CLIENT_SECRET -e MARKETO_FIELD_CONFERENCE_NOTES -e MARKETO_FIELD_LIST_UPLOAD_OPT_IN -e MARKETO_PROBE_CHANNEL -e MARKETO_PROBE_FOLDER_ID api uv run python eval/marketo_live_readonly.py --probe
 
-enrichment-live: ## Live enrichment check on the owner's own badge (exports SUMBLE_API_KEY, ANTHROPIC_API_KEY; paid; never run by CI)
-	docker compose run --rm --no-deps -e SUMBLE_API_KEY -e ANTHROPIC_API_KEY -e SUMBLE_BASE_URL -e ENRICHMENT_MODEL_ID api uv run python eval/enrichment_live.py
+enrichment-live: ## Live enrichment check on one test badge (exports ENRICHMENT_LIVE_*, SUMBLE_API_KEY, ANTHROPIC_API_KEY; paid; never run by CI)
+	docker compose run --rm --no-deps -e ENRICHMENT_LIVE_FIRST_NAME -e ENRICHMENT_LIVE_LAST_NAME -e ENRICHMENT_LIVE_COMPANY -e SUMBLE_API_KEY -e ANTHROPIC_API_KEY -e SUMBLE_BASE_URL -e ENRICHMENT_MODEL_ID api uv run python eval/enrichment_live.py
 
 # .env.example leaves the secrets empty, so the check fills them with placeholders here. It checks
 # compose.yaml alone (external storage) and with the storage overlay.

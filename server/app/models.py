@@ -221,7 +221,7 @@ class Event(Base):
     consent_mode: Mapped[str] = mapped_column(
         String(20), default="event_default", server_default="event_default", nullable=False
     )
-    # The competitive view is per-event toggleable (§13.6); stats are always on.
+    # The competitive view is per-event toggleable (BUILD_PLAN §6.7); stats are always on.
     leaderboard_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # Bumped by every metadata or question change (spec EVT-3); portal saves send the value
     # they were built from and get a 409 instead of overwriting a colleague's change.

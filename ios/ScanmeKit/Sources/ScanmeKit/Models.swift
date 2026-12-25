@@ -1,6 +1,6 @@
 import Foundation
 
-// DTOs mirroring the backend /v1 contract (BUILD_PLAN §19/§20). JSON is snake_case;
+// DTOs mirroring the backend /v1 contract (docs/api.md). JSON is snake_case;
 // decoding/encoding uses convert*SnakeCase, so Swift properties stay camelCase.
 // Timestamps are kept as ISO-8601 strings here — the app layer formats them for display.
 
@@ -473,7 +473,7 @@ public struct LeadCustomValueOut: Codable, Sendable, Equatable {
     public let value: JSONValue?
 }
 
-// MARK: - Stats & leaderboard (M2, BUILD_PLAN §12/§13)
+// MARK: - Stats & leaderboard (M2, BUILD_PLAN §6.7)
 
 /// One rep's rollup row — the single source of truth shared by /stats and /leaderboard.
 public struct TeammateStat: Codable, Sendable, Equatable, Identifiable {
@@ -563,7 +563,7 @@ public struct LeaderboardWeights: Codable, Sendable, Equatable {
 
 public struct LeaderboardResponse: Codable, Sendable, Equatable {
     public let eventId: UUID
-    public let enabled: Bool  // the competitive view is per-event toggleable (§13.6)
+    public let enabled: Bool  // the competitive view is per-event toggleable (BUILD_PLAN §6.7)
     public let weights: LeaderboardWeights
     public let myRank: Int?  // the caller's rank on the primary (most-leads) board
     public let mostLeads: [LeaderboardStanding]

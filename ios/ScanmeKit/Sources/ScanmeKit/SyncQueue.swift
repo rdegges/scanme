@@ -1,6 +1,6 @@
 import Foundation
 
-/// Per-lead sync state surfaced in the UI (BUILD_PLAN §11).
+/// Per-lead sync state surfaced in the UI (BUILD_PLAN §6.3).
 public enum SyncStatus: String, Codable, Sendable {
     case pending    // captured locally, not yet sent
     case syncing    // in flight

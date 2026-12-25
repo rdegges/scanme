@@ -1,8 +1,8 @@
-"""Lead export — CSV (Marketo template order) + JSON (lossless). BUILD_PLAN §19/§20.
+"""Lead export — CSV (Marketo template order) + JSON (lossless). See docs/M4_EXPORT.md.
 
 Pure functions over Lead rows + a `{key: value}` custom-value map per lead; the API layer owns
-the DB query and the HTTP response. The CSV column order is a hard contract: the downstream
-`normalize-marketo-list` tool consumes it with zero connector code, so a reorder must fail tests.
+the DB query and the HTTP response. The CSV column order is a hard contract: downstream CRM import
+tooling consumes it with zero connector code, so a reorder must fail tests.
 scanme exports clean-but-raw values and never invents Campaign Member Status — canonicalization
 and dedup are downstream concerns. List Upload Opt-In follows `core.consent.processing_holds`:
 blank for any held lead, so the existing downstream HOLD on a blank cell covers the new consent
@@ -31,7 +31,7 @@ from app.deps import CurrentUser
 from app.models import ConsentNotice, Event, Lead
 from app.schemas import DashboardHotLead, EventDashboard
 
-# The live-event Marketo template column order (§20). Order is contractual.
+# The live-event Marketo template column order (docs/M4_EXPORT.md). Order is contractual.
 MARKETO_COLUMNS = [
     "First Name", "Last Name", "Email", "Job Title", "Company", "Phone", "Mobile",
     "Country", "State", "Campaign Member Status", "List Upload Opt-In", "Conference Notes",
@@ -45,13 +45,14 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 def _csv_safe(value: str) -> str:
     """Neutralize CSV/formula injection by prefixing a single quote so spreadsheets treat the
-    cell as text. The downstream normalize-marketo-list reads cells as text and canonicalizes,
+    cell as text. Downstream CRM import tooling reads cells as text and canonicalizes,
     so this only guards the human-opens-in-a-spreadsheet path."""
     return "'" + value if value and value[0] in _FORMULA_PREFIXES else value
 
 
 def _opt_in(hold: str | None) -> str:
-    # Processable -> opted in; any consent hold -> blank so downstream HOLDs the row (§20). For
+    # Processable -> opted in; any consent hold -> blank so downstream HOLDs the row
+    # (docs/M4_EXPORT.md). For
     # an event-default lead with no decision this is the old basis rule (none -> blank).
     return "Yes" if hold is None else ""
 
@@ -139,7 +140,7 @@ def marketo_values(lead: Lead, custom: dict[str, Any], opt_in: str) -> dict[str,
         "Mobile": lead.mobile_e164 or "",
         "Country": lead.country or "",
         "State": lead.state or "",
-        "Campaign Member Status": "",  # scanme never invents it (§20)
+        "Campaign Member Status": "",  # scanme never invents it (docs/M4_EXPORT.md)
         "List Upload Opt-In": opt_in,
         "Conference Notes": conference_notes(lead, custom),
     }
@@ -150,7 +151,7 @@ def csv_row(lead: Lead, custom: dict[str, Any], hold: str | None) -> dict[str, s
 
 
 def exportable(lead: Lead) -> bool:
-    """Email is the hard exportability gate for the Marketo CSV (§20)."""
+    """Email is the hard exportability gate for the Marketo CSV (docs/M4_EXPORT.md)."""
     return bool(lead.email and lead.email.strip())
 
 
@@ -203,9 +204,9 @@ def consent_block(lead: Lead, notice: ConsentNotice | None, hold: str | None) ->
 def lead_to_json(
     lead: Lead, custom: dict[str, Any], notice: ConsentNotice | None, hold: str | None
 ) -> dict:
-    """The lossless record (§20 canonical JSON), faithful to what's stored. Normalization scanme
-    does NOT do (phone E.164, ISO country) is left to normalize-marketo-list, so those reflect
-    raw capture here rather than inventing values."""
+    """The lossless record (the canonical JSON in docs/M4_EXPORT.md), faithful to what's stored.
+    Normalization scanme does NOT do (phone E.164, ISO country) is left to downstream CRM import
+    tooling, so those reflect raw capture here rather than inventing values."""
     return {
         "server_lead_id": str(lead.id),
         "client_uuid": str(lead.client_uuid),

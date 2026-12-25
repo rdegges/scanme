@@ -3,7 +3,7 @@ import ScanmeKit
 import Security
 
 /// TokenStoring backed by the iOS Keychain. Uses `kSecAttrAccessibleAfterFirstUnlock` so the
-/// background sync worker can read the access token while the device is locked (BUILD_PLAN §6.2).
+/// background sync worker can read the access token while the device is locked (BUILD_PLAN §6.4).
 /// Tokens never touch UserDefaults.
 ///
 /// Simulator caveat: an adhoc-signed Simulator build (the norm for `xcodebuild`/CI, which can't

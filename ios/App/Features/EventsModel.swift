@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import ScanmeKit
 
-/// View-model for the events home (BUILD_PLAN §6.3). Owns the async list/create state and
+/// View-model for the events home (BUILD_PLAN §6.6). Owns the async list/create state and
 /// talks to the API through the injected client — it can't read `@Environment` itself, so the
 /// View passes `env.api` into each method.
 @MainActor

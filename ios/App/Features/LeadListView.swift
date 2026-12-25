@@ -2,7 +2,7 @@ import ScanmeKit
 import SwiftData
 import SwiftUI
 
-/// Live, offline-first roster of leads captured for one event (BUILD_PLAN §11). The local
+/// Live, offline-first roster of leads captured for one event (BUILD_PLAN §6.3). The local
 /// `LeadRecord` store is the source of truth: rows render straight from `@Query`, so the list
 /// works with no connection and reflects sync state the instant the `SyncService` mutates a
 /// record. Pull-to-refresh re-drains the queue; the header surfaces total + still-queued counts.

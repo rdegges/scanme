@@ -28,10 +28,11 @@ async def export_leads(
     user: CurrentUser = Depends(require_role("admin", "owner")),
     request_id: str = Depends(get_request_id),
 ):
-    """Export an event's leads (BUILD_PLAN §19/§20). `format=csv` → Marketo-template CSV
+    """Export an event's leads (docs/M4_EXPORT.md). `format=csv` → Marketo-template CSV
     (email-gated rows, the booth handoff); `format=json` → the lossless full record of every
     primary lead. Only `dedup_state='primary'` rows export (duplicates are provenance-only).
-    Admin/owner only — a bulk PII extract is the event owner's Marketo-handoff action (§19).
+    Admin/owner only — a bulk PII extract is the event owner's Marketo-handoff action
+    (BUILD_PLAN §6.9).
 
     The generation lives in `core.export.generate_export`, which the portal shares; the response
     carries the actual row count and generation time (`X-Export-Rows`, `X-Export-Generated-At`)

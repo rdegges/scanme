@@ -18,7 +18,7 @@ public enum HTTPMethod: String, Sendable {
     case delete = "DELETE"
 }
 
-/// Client for the scanme `/v1` API (BUILD_PLAN §19). Foundation/URLSession only, so it
+/// Client for the scanme `/v1` API (docs/api.md). Foundation/URLSession only, so it
 /// builds and unit-tests on macOS and links unchanged into the iOS app.
 public final class APIClient: Sendable {
     private let baseURLProvider: @Sendable () -> URL

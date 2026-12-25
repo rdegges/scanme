@@ -1,7 +1,7 @@
 import ScanmeKit
 import SwiftUI
 
-/// Events home (BUILD_PLAN §6.3): the landing screen after org setup. Lists the team's events,
+/// Events home (BUILD_PLAN §6.6): the landing screen after org setup. Lists the team's events,
 /// supports pull-to-refresh, a create sheet, and surfaces sync/org status in the toolbar.
 struct EventsView: View {
     @Environment(AppEnvironment.self) private var env

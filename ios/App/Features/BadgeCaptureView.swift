@@ -5,7 +5,7 @@ import SwiftData
 import SwiftUI
 import Vision
 
-/// Continuous badge capture (M1 §9.2/§15) — the booth loop.
+/// Continuous badge capture (BUILD_PLAN §6.1/§6.2) — the booth loop.
 ///
 /// The old flow shot one badge and dismissed to a menu; a rep working a line then paid a nav
 /// round-trip + camera cold-start per person. This stays live: shoot → a success flash + haptic

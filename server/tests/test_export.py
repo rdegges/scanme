@@ -1,6 +1,6 @@
-"""Lead export: CSV (Marketo template order) + JSON (lossless) — BUILD_PLAN §19/§20.
+"""Lead export: CSV (Marketo template order) + JSON (lossless) — docs/M4_EXPORT.md.
 
-The CSV is the booth handoff to `normalize-marketo-list` (zero connector code), so its column
+The CSV is the booth handoff to downstream CRM import tooling (zero connector code), so its column
 order is a hard contract; the JSON is the lossless source of truth. Email is the export gate for
 the CSV (Marketo upserts on email); the JSON keeps every primary lead.
 """
@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 
 from tests.helpers import auth, create_event, otp_login
 
-# The exact live-event Marketo template order (§20). Pinned here so a column reorder fails loudly.
+# The exact live-event Marketo template order (docs/M4_EXPORT.md). Pinned here so a column
+# reorder fails loudly.
 MARKETO_COLUMNS = [
     "First Name", "Last Name", "Email", "Job Title", "Company", "Phone", "Mobile",
     "Country", "State", "Campaign Member Status", "List Upload Opt-In", "Conference Notes",
@@ -193,7 +194,8 @@ async def test_csv_neutralizes_formula_injection(client):
 
 
 async def test_export_forbidden_for_non_owner(client):
-    """Bulk PII export is the event owner's handoff action — a plain member is forbidden (§19)."""
+    """Bulk PII export is the event owner's handoff action; a plain member is forbidden
+    (BUILD_PLAN §6.9)."""
     owner = (await otp_login(client, "owner@example.com"))["access_token"]  # first user -> owner
     eid = (await create_event(client, owner))["id"]
     member = (await otp_login(client, "member@example.com"))["access_token"]  # later user -> member

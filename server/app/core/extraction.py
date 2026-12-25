@@ -1,4 +1,4 @@
-"""Server-side vision extraction of leads from badge/business-card images (M1 §15).
+"""Server-side vision extraction of leads from badge/business-card images (BUILD_PLAN §6.2).
 
 The `ExtractionProvider` is swappable so tests run a deterministic stub (no token burn)
 and production calls Claude. The provider is intentionally *pure* — it takes image bytes
@@ -267,9 +267,9 @@ def review_reasons(
     overall_confidence: float,
     threshold: float,
 ) -> list[str]:
-    """Pre-calibration needs_review policy (M1 §15): a lead needs human review if a required
-    field is missing/invalid or overall confidence is below threshold. Tuned against the
-    labeled eval set before these thresholds are trusted."""
+    """Pre-calibration needs_review policy (BUILD_PLAN §6.2): a lead needs human review if a
+    required field is missing/invalid or overall confidence is below threshold. Tuned against
+    the labeled eval set before these thresholds are trusted."""
     reasons: list[str] = []
     if not valid_email(email):
         reasons.append("missing_or_invalid_email")
