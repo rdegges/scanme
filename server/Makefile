@@ -48,7 +48,7 @@ logs: ## Tail the api + worker + marketo-worker logs
 
 test: ## Run ruff + pytest the way CI does (needs db+redis up)
 	docker compose up -d --wait db redis
-	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests tools eval/live_smoke.py eval/marketo_live_readonly.py eval/enrichment_live.py && uv run pytest"
+	docker compose run --rm --no-deps api sh -c "uv run ruff check app tests tools eval && uv run pytest"
 
 docs-check: ## Check local documentation links, images, and heading fragments (no external requests)
 	docker compose run --rm --no-deps -v "$(CURDIR)/..:/repo:ro" api uv run python -m tools.docs_links /repo

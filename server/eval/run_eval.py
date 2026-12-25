@@ -22,8 +22,8 @@ from pathlib import Path
 # Make `app` importable however this script is invoked (server/ on the path).
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.config import settings  # noqa: E402
-from app.core.extraction import get_extraction_provider, valid_email  # noqa: E402
+from app.config import settings
+from app.core.extraction import get_extraction_provider, valid_email
 
 HERE = Path(__file__).resolve().parent
 IMAGES = HERE / "images"
@@ -92,7 +92,10 @@ def main() -> int:
     print(f"provider={settings.extraction_provider} model={settings.extraction_model_id} "
           f"threshold={THRESHOLD}")
     if provider is None:
-        print("No extraction provider configured (set EXTRACTION_PROVIDER=claude + ANTHROPIC_API_KEY).")
+        print(
+            "No extraction provider configured "
+            "(set EXTRACTION_PROVIDER=claude + ANTHROPIC_API_KEY)."
+        )
         return 2
 
     images = sorted(IMAGES.glob("*.jpg")) + sorted((HERE / "real").glob("*.jpg"))
@@ -122,7 +125,8 @@ def main() -> int:
             result.refused or bool(result.error), gt["expect_needs_review"],
         ))
     if skipped:
-        print(f"  (skipped {len(skipped)} image(s) with no ground-truth label: {', '.join(skipped)})")
+        names = ", ".join(skipped)
+        print(f"  (skipped {len(skipped)} image(s) with no ground-truth label: {names})")
 
     n = len(rows)
     print("\n  image                              fields  review  conf  mismatches")

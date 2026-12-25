@@ -654,7 +654,8 @@ def test_the_make_target_passes_exactly_the_scripts_inputs():
     assert not re.search(r"-e \w+=", recipe)
     assert "--no-deps" in recipe and "eval/marketo_live_readonly.py" in recipe
     test_recipe = makefile.split("\ntest:", 1)[1].split("\n\n", 1)[0]
-    assert "eval/marketo_live_readonly.py" in test_recipe
+    # The lint covers the script by name or through the whole eval/ directory.
+    assert re.search(r"ruff check [^&\n]*\beval(/marketo_live_readonly\.py)?\b", test_recipe)
     assert "marketo-live" not in test_recipe
 
 

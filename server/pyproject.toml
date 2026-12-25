@@ -47,6 +47,10 @@ select = ["E", "F", "I", "UP", "B", "ASYNC", "BLE001", "PLC0414", "RUF100"]
 # intended idiom, not a bug.
 ignore = ["B008"]
 
+[tool.ruff.lint.per-file-ignores]
+# Synthetic badge fixtures: one record per line reads better than wrapped dict literals.
+"eval/generate_images.py" = ["E501"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 # pytest-asyncio 1.5 warns when this is unset; "fixture-scope" keeps its existing behavior.

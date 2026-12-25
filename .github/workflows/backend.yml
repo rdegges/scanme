@@ -7,8 +7,11 @@ on:
       - "README.md"
       - "docs/**"
       - "deploy/**"
-      - ".github/workflows/backend.yml"
-      - ".github/scripts/deploy-smoke.sh"
+      # tests/test_toolchain_pins.py and test_worker_split_deploy.py read these, so a change to
+      # any of them must run the suite.
+      - ".github/**"
+      - "ios/.ruby-version"
+      - "ios/.tool-versions"
   push:
     branches: [main]
     paths:
@@ -16,8 +19,17 @@ on:
       - "README.md"
       - "docs/**"
       - "deploy/**"
-      - ".github/workflows/backend.yml"
-      - ".github/scripts/deploy-smoke.sh"
+      # tests/test_toolchain_pins.py and test_worker_split_deploy.py read these, so a change to
+      # any of them must run the suite.
+      - ".github/**"
+      - "ios/.ruby-version"
+      - "ios/.tool-versions"
+
+  # Weekly run on main catches drift a PR never sees: new advisories for pip-audit, runner image
+  # changes, and upstream releases the lock does not pin (Playwright's browser, the Postgres image).
+  schedule:
+    - cron: "17 14 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,6 +42,8 @@ jobs:
   test:
     name: ruff + pytest
     runs-on: ubuntu-latest
+    # A typical run is 20 to 30 min; this bounds a hung service or test instead of the 6 h default.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: server
@@ -79,7 +93,7 @@ jobs:
             -c "CREATE ROLE scanme_app LOGIN PASSWORD 'scanme_app';"
 
       - name: Lint (ruff)
-        run: uv run ruff check app tests tools eval/live_smoke.py eval/marketo_live_readonly.py eval/enrichment_live.py
+        run: uv run ruff check app tests tools eval
 
       - name: Documentation links
         run: |
@@ -96,11 +110,6 @@ jobs:
           test "$docs_status" -eq 1
           printf '%s\n' "$docs_output" | grep -F 'required file missing: /repo/README.md'
           printf '%s\n' "$docs_output" | grep -F 'required file missing: /repo/docs/architecture.md'
-
-      - name: Audit production dependencies
-        run: |
-          uv export --frozen --no-hashes --no-emit-project --no-dev -o /tmp/scanme-requirements.txt
-          uv tool run pip-audit==2.10.1 --disable-pip --no-deps -r /tmp/scanme-requirements.txt
 
       - name: Test (pytest)
         run: uv run pytest
@@ -121,6 +130,14 @@ jobs:
           path: output/playwright/*.png
           if-no-files-found: error
           retention-days: 7
+
+      # Last, and run even when a test step failed: a new advisory still turns the job red, but it
+      # never stops the tests from running, so a PR's test results are always visible.
+      - name: Audit production dependencies
+        if: ${{ !cancelled() }}
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --no-dev -o /tmp/scanme-requirements.txt
+          uv tool run pip-audit==2.10.1 --disable-pip --no-deps -r /tmp/scanme-requirements.txt
 
   deploy-smoke:
     name: production deploy smoke (deploy/)
