@@ -464,7 +464,7 @@ def test_portal_stylesheet_defines_every_custom_property_it_uses():
     assert used_without_fallback - defined == set(), sorted(used_without_fallback - defined)
 
 
-# --- AI-4124: every refusal names its field in the form's own words ----------------------- #
+# --- Every refusal names its field in the form's own words ----------------------- #
 
 
 @pytest.mark.parametrize(

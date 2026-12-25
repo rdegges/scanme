@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-/// Edges of the event-demo fixes (AI-4124) that `DemoPolishUITests` does not reach: the synced row
+/// Edges of the event-demo fixes that `DemoPolishUITests` does not reach: the synced row
 /// that lost its pill must still be Synced, an email emptied after the error is optional again,
 /// and the new toolbar and event title hold up at the largest text size.
 @MainActor

@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-/// The event-demo fixes (AI-4124): the How scanme works tour, manual email checks and Next focus,
+/// The event-demo fixes: the How scanme works tour, manual email checks and Next focus,
 /// a Stats screen whose numbers agree, multi-day chart bars, the not-a-badge and merged capture
 /// states, multi-photo import, full event names, and the clearer events toolbar.
 /// Screenshots named `after-*` are kept for the demo review.

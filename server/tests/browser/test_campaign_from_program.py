@@ -1,4 +1,4 @@
-"""The campaign from the Marketo program in a real browser (AI-4170, P15): the events list shows
+"""The campaign from the Marketo program in a real browser (P15): the events list shows
 the program's name and a differently named SFDC campaign, and the settings form shows the
 campaign read-only and still saves the other fields, at desktop and 375 px in both appearances.
 

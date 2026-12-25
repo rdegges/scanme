@@ -794,7 +794,7 @@ async def test_a_save_that_lands_after_the_page_loaded_the_event_still_conflicts
     assert after["configuration_revision"] == 7 and after["name"] == "RSAC 2026"
 
 
-# --- AI-4124: human dates and zone names ----------------------------------------------- #
+# --- Human dates and zone names ----------------------------------------------- #
 
 
 def test_every_selectable_zone_reads_as_words_on_any_day():
@@ -853,7 +853,7 @@ async def test_the_events_flash_shows_only_its_known_outcomes(browser):
 
 
 async def test_a_stale_archive_or_restore_does_not_arm_the_unsaved_warning(browser, client):
-    """AI-4124: a refused Archive (or Restore) re-renders the settings form with the current
+    """A refused Archive (or Restore) re-renders the settings form with the current
     values, not entries the admin typed, so leaving that page must not ask first."""
     headers = await _signed_in(browser, client)
     ev = await create_event(client, (await otp_login(client, "owner@example.com"))["access_token"])

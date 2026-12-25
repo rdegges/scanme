@@ -239,7 +239,7 @@ async def test_enable_waits_for_a_passing_check_and_every_step_is_recorded(
 async def test_the_marketo_page_reads_in_working_order_and_plain_words(
     browser, marketo_on, stub
 ):
-    """AI-4124: Settings came after the Check that needs them; the simulated banner spoke of
+    """Settings came after the Check that needs them; the simulated banner spoke of
     environment variables and an in-memory stand-in; and the empty state promised leads
     "within a minute" on a page that never refreshes."""
     _, event_id = await _signed_in(browser, marketo_on, enabled=False)
@@ -678,7 +678,7 @@ async def test_the_preview_is_rendered_live_and_never_stored(browser, marketo_on
     assert "company" in page.text and "Fictional Preview Co" in page.text
     assert "listUploadOptIn__c" in page.text
     # Plain words first; Marketo's API names, the request type, and sizes only in the
-    # technical disclosure (AI-4124).
+    # technical disclosure.
     plain, technical = page.text.split("<summary>Technical details</summary>")
     assert "builds this preview from the lead when you open the page and does not store" in (
         technical

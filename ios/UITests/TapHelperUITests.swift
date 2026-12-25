@@ -1,6 +1,6 @@
 import XCTest
 
-/// Pins the contract of `tapWhenHittable` in XCUIElement+Tapping.swift (AI-3964): it taps exactly
+/// Pins the contract of `tapWhenHittable` in XCUIElement+Tapping.swift: it taps exactly
 /// once when the element is hittable, and when the element never becomes hittable it fails the
 /// test loudly, within its timeout, at the caller's line, without tapping.
 @MainActor

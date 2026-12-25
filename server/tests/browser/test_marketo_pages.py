@@ -119,7 +119,7 @@ async def test_check_unlocks_the_push_and_retry_resets_attempts(
 
     # A passing Check unlocks the push; turning it on is a separate, explicit save.
     await page.get_by_role("button", name="Run Check").click()
-    # One line says the Check passed, and when (AI-4124: no second "Check passed." line).
+    # One line says the Check passed, and when (no second "Check passed." line).
     await expect(page.get_by_role("status")).to_have_text(
         re.compile(r"^Check passed at .+ for this connection, program, and status\.$")
     )

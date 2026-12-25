@@ -1,4 +1,4 @@
-"""Picking the Marketo program from the list, and the program as Check saw it (AI-4169, P11).
+"""Picking the Marketo program from the list, and the program as Check saw it (P11).
 
 No test reaches Marketo: the list is filled from a `StubMarketoClient`, and Check calls the stub
 or the live client over httpx.MockTransport. What a pass proves: the event Marketo page lists

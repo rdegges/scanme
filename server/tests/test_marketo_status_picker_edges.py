@@ -1,4 +1,4 @@
-"""Edges of picking the member and hot-lead statuses from the channel (AI-4171, P13), beyond
+"""Edges of picking the member and hot-lead statuses from the channel (P13), beyond
 tests/test_marketo_status_picker.py.
 
 No test reaches Marketo: Check calls `StubMarketoClient.check()`. What a pass proves: status

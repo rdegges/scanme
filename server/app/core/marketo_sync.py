@@ -2627,8 +2627,8 @@ class _Run:
         in Marketo, the person was merged, or another instance answers behind the same
         settings) holds the row `marketo_ambiguous`: nothing is written to Marketo and the
         binding is kept. A lookup by id (`filterType=id`) in the client interface is the
-        follow-up that replaces this hold (AI-4105). Only a 1004 from `update_by_id` forgets
-        an id."""
+        follow-up that replaces this hold (rdegges/scanme#190). Only a 1004 from
+        `update_by_id` forgets an id."""
         found, sent = [], []
         for start in range(0, len(pushes), _LOOKUP_ROWS):
             rows, result, error = await self._send(

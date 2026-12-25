@@ -473,7 +473,7 @@ async def test_renaming_someone_to_the_name_they_already_have_records_nothing(br
     assert renames == 0
 
 
-# --- AI-4124: each Team change names what changed ------------------------------------------ #
+# --- Each Team change names what changed ------------------------------------------ #
 
 
 def test_every_team_action_has_its_own_confirmation():

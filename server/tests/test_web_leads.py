@@ -434,7 +434,7 @@ def _checked_options(page, field_id) -> list[str]:
 
 
 async def test_a_phone_multi_select_ticks_only_its_exact_options(browser, client):
-    """AI-4124: the phone stores a multiple-choice answer as "GenAI, ML". The page tested
+    """The phone stores a multiple-choice answer as "GenAI, ML". The page tested
     `"AI" in "GenAI, ML"`, so AI showed ticked too, and an untouched save stored it."""
     o, ev = await _setup(browser, client)
     multi = (
@@ -469,7 +469,7 @@ async def test_a_phone_multi_select_ticks_only_its_exact_options(browser, client
 
 
 async def test_an_email_refusal_keeps_every_answer_on_the_form(browser, client):
-    """AI-4124: email was checked before the answers were read, so its refusal page showed
+    """Email was checked before the answers were read, so its refusal page showed
     every question blank and the next save erased the stored answers."""
     o, ev = await _setup(browser, client)
     fields = {}
@@ -616,7 +616,7 @@ async def _with_photo(browser, client, key="x/y.jpg"):
 async def test_the_photo_is_offered_only_while_storage_still_has_it(
     browser, client, monkeypatch
 ):
-    """AI-4124: the detail page offered "Download original photo" for an original that storage
+    """The detail page offered "Download original photo" for an original that storage
     no longer held, and the download then 404ed. The page asks storage first, shows the photo
     inline when it is there, and says plainly when it is gone or storage is down."""
     from app.core import storage
@@ -685,7 +685,7 @@ async def test_the_photo_is_named_and_shown_by_its_real_type(browser, client, mo
 
 
 async def test_the_badge_reading_is_described_in_plain_words(browser, client, monkeypatch):
-    """AI-4124: the page showed "Extraction: failed" with no reason, and kept showing the raw
+    """The page showed "Extraction: failed" with no reason, and kept showing the raw
     "needs_review · confidence 95%" after a person had cleared review."""
     from app.core import storage
     from app.models import ExtractionJob
@@ -728,7 +728,7 @@ async def test_the_badge_reading_is_described_in_plain_words(browser, client, mo
 
 
 async def test_the_consent_decision_and_its_time_are_shown(browser, client):
-    """AI-4124: the Consent row showed only the basis and the method, never what the
+    """The Consent row showed only the basis and the method, never what the
     attendee decided."""
     o, ev = await _setup(browser, client)
     lead = await _ingest(client, o, ev, email="ada@example.com")
@@ -755,7 +755,7 @@ async def test_the_consent_decision_and_its_time_are_shown(browser, client):
 
 
 async def test_a_lead_without_a_name_goes_by_one_name_everywhere(browser, client):
-    """AI-4124: the same lead was "(no name)" in the list, its email or "Lead" on its page,
+    """The same lead was "(no name)" in the list, its email or "Lead" on its page,
     and "Unnamed lead" on the Marketo page."""
     o, ev = await _setup(browser, client)
     lead = await _ingest(client, o, ev, email="nameless@example.com")
@@ -769,7 +769,7 @@ async def test_a_lead_without_a_name_goes_by_one_name_everywhere(browser, client
 
 
 async def test_an_error_page_keeps_the_navigation_for_a_signed_in_manager(browser, client):
-    """AI-4124: every error page offered "Return to sign-in" and hid the navigation, even to
+    """Every error page offered "Return to sign-in" and hid the navigation, even to
     an admin who was signed in and had only followed a stale link."""
     missing = f"/admin/leads/{uuid.uuid4()}"
     page = await browser.get("/admin/no-such-page")
@@ -1026,7 +1026,7 @@ async def test_odd_dates_and_tampered_cursors_are_form_errors(browser, client):
 @pytest.mark.filterwarnings("error::FutureWarning")
 @pytest.mark.parametrize("cursor", ["ab+/", "////", "a+b/c+d/"])
 def test_a_cursor_with_standard_base64_characters_is_refused_without_a_warning(cursor):
-    # DEFECT PROOF (AI-5062). Python 3.15 warns that urlsafe_b64decode will discard '+' and
+    # DEFECT PROOF. Python 3.15 warns that urlsafe_b64decode will discard '+' and
     # '/' in a future release; app.core.activity.decode_cursor now refuses them before it
     # decodes, but this sibling still hands them to the decoder. A hand-edited page marker
     # must be refused (LeadInvalid, the existing contract) without the warning.

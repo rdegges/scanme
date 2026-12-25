@@ -2,8 +2,8 @@ import UIKit
 import XCTest
 
 /// iPhone landscape (compact height) moves manual-entry Save from the bottom bar to the
-/// navigation bar, and moves the required-answers message into the Details section footer
-/// (AI-3938). These pin that move: one Save at a time, in the right place, with the same rule,
+/// navigation bar, and moves the required-answers message into the Details section footer.
+/// These pin that move: one Save at a time, in the right place, with the same rule,
 /// and the draft survives the rotation that swaps them.
 @MainActor
 final class ManualEntryCompactHeightUITests: XCTestCase {

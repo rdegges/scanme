@@ -1,4 +1,4 @@
-"""Picking the Marketo program from the list in a real browser (AI-4169, P11): search, pick,
+"""Picking the Marketo program from the list in a real browser (P11): search, pick,
 save, Check, and the program's name on the Marketo page, the event overview, and the events
 list, at desktop and 375 px in both appearances. Without JavaScript the same steps run through
 Search and the plain list, and a typed id that Marketo does not have fails Check by name.

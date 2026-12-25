@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-/// Edge cases of the manual-entry layout where Save sits below the form (AI-3938): the bottom
+/// Edge cases of the manual-entry layout where Save sits below the form: the bottom
 /// controls with the keyboard down, a tapped field the keyboard would cover (event questions,
 /// which have no scroll anchor), and the short landscape screen.
 @MainActor

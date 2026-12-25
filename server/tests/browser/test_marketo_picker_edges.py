@@ -1,5 +1,5 @@
-"""The program picker's script under failure and racing answers, in a real browser (AI-4169,
-P11), beyond tests/browser/test_marketo_picker.py.
+"""The program picker's script under failure and racing answers, in a real browser
+(P11), beyond tests/browser/test_marketo_picker.py.
 
 No test reaches Marketo: the list is filled from a `StubMarketoClient`. What a pass proves:
 when the in-page search fails, the plain Search still runs (the page reloads with the matches);

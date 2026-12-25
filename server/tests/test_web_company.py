@@ -165,7 +165,7 @@ async def test_a_stale_and_invalid_form_still_meets_the_conflict_when_corrected(
 
 
 async def test_a_refused_field_is_named_in_plain_words(browser):
-    """AI-4124: the form showed core's API wording, such as "privacy_policy_url must be an
+    """The form showed core's API wording, such as "privacy_policy_url must be an
     https URL of at most 2048 characters"."""
     await web_login(browser, "owner@example.com")
     page = await browser.get("/admin/company")

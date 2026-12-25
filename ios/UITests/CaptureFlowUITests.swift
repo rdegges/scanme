@@ -81,7 +81,7 @@ final class CaptureFlowUITests: XCTestCase {
         // below. Email/normalization stay covered by the ScanmeKit unit checks + backend pytest.
         type(into: "capture.firstName", "Ada")
         // Tap each field instead of using the keyboard's Next key. On hosted runners the Next key
-        // often did not become hittable, or did not move focus (AI-3969). ManualEntryEdgeUITests
+        // often did not become hittable, or did not move focus. ManualEntryEdgeUITests
         // and ManualEntryLayoutUITests still cover the Next-key focus chain.
         // A field's accessibility frame can extend behind the sticky Save bar, so do not tap an
         // occluded row using its stale coordinates. Hide the keyboard first (with it up, the next

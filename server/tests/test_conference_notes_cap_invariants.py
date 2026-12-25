@@ -1,4 +1,4 @@
-"""Invariants of the Conference Notes cap (AI-4178), hammered over generated inputs, plus the
+"""Invariants of the Conference Notes cap, hammered over generated inputs, plus the
 end-to-end pins the main suite leaves open: a record that the old size guard failed now syncs
 cut at the default limit, a full request of cut records fits Marketo's request bounds, and the
 event page asks for the custom values once however many rows it shows.

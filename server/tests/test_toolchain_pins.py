@@ -1,4 +1,4 @@
-"""The toolchain pins that live in more than one file agree (AI-5062).
+"""The toolchain pins that live in more than one file agree.
 
 Dependabot moves one pin at a time (a Dockerfile FROM line, a compose image, the uv lock), and
 nothing else notices when its twin stays behind: the image and CI then run different Pythons,

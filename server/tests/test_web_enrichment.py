@@ -225,10 +225,10 @@ async def test_every_card_state(browser, client, enrich_on):
     assert "<dt>Best match</dt><dd>pat.lane@fictionalco.example</dd>" in card
     assert "<dt>Confidence</dt><dd>93%</dd>" in card
     assert "<dt>Found by</dt><dd>Sumble and Claude</dd>" in card
-    # The footnote says why it was saved; the same reason is not repeated above it (AI-4124).
+    # The footnote says why it was saved; the same reason is not repeated above it.
     assert "Sumble and Claude independently returned the same address." not in card
     assert "<strong>Simulated</strong>" in card and WRITE_RULE in card
-    # One name per service on the card: Claude, never Anthropic (AI-4124).
+    # One name per service on the card: Claude, never Anthropic.
     assert "Nothing was sent to Sumble or Claude." in card and "Anthropic" not in card
 
     card = await card_of("review")

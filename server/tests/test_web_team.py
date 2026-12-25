@@ -24,7 +24,7 @@ async def _id_of(email: str) -> str:
 
 
 async def test_the_sign_in_policy_reads_plainly_without_a_domain_list(browser, monkeypatch):
-    """AI-4124: "Any email address can sign in and becomes a member automatically (no domain
+    """The page said "Any email address can sign in and becomes a member automatically (no domain
     restriction is configured)" and "does not send an invitation" read as alarms. Same
     behavior, plain words, and what an admin can do about it."""
     monkeypatch.setattr(settings, "allowed_email_domains", "")
@@ -95,7 +95,7 @@ async def test_rename_role_remove_restore_and_transfer(browser, client):
     assert "Name changed." in (await browser.get(r.headers["location"])).text
     r = await _post(browser, f"/admin/team/{rep_id}", page, action="role", role="admin")
     assert r.status_code == 303
-    # AI-4124: the confirmation names the change instead of a bare "Saved.".
+    # The confirmation names the change instead of a bare "Saved.".
     assert "Role changed." in (await browser.get(r.headers["location"])).text
     listed = {
         u["email"]: u

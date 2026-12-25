@@ -943,7 +943,7 @@ async def test_a_storage_failure_that_is_not_a_client_error_is_still_a_plain_mes
         assert secret not in response.text, secret
 
 
-# --- AI-4124: the badge photo, its name and type, the badge reading, multiple choice ------ #
+# --- The badge photo, its name and type, the badge reading, multiple choice ------ #
 
 
 async def _photo_lead(browser, client, key="owner/badge.jpg") -> str:
@@ -1055,7 +1055,7 @@ async def test_a_lead_without_a_photo_asks_storage_nothing(browser, client, monk
 async def test_a_photo_error_page_keeps_the_navigation_for_the_signed_in_manager(
     browser, client, monkeypatch
 ):
-    """AI-4124 item 14 promises that a live owner or admin keeps the navigation on error
+    """The portal polish promises that a live owner or admin keeps the navigation on error
     pages. The photo route builds its error pages itself (no photo, gone, too large, storage
     down, not showable inline) and tells the admin who just opened it to "Return to sign-in".
     """

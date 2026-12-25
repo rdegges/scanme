@@ -1,4 +1,4 @@
-""""Notes cut to fit" in a real browser (AI-4178): the Marketo lead preview and the event's
+""""Notes cut to fit" in a real browser: the Marketo lead preview and the event's
 Marketo page label a lead whose push cuts its Conference Notes, and only that lead, at desktop
 and 390 px, in both appearances. The cut notes include an unbroken 600-character run and
 unicode, so the pages must still fit the viewport with no horizontal scroll.

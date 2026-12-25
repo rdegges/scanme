@@ -1,4 +1,4 @@
-"""Picking the member status and the hot-lead status from the program's channel (AI-4171, P13,
+"""Picking the member status and the hot-lead status from the program's channel (P13,
 BDFL M12 as re-ruled on 2026-10-28).
 
 No test reaches Marketo: Check calls `StubMarketoClient.check()`, or the live client over

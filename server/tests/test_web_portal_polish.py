@@ -1,4 +1,4 @@
-"""Display and copy fixes from the portal dry run (AI-4124). Each test pins one finding: what
+"""Display and copy fixes from the portal dry run. Each test pins one finding: what
 a marketer reads on the page. No Marketo sync, enrichment, payload, or export logic changes
 here, and no test reaches Marketo, Sumble, or Anthropic."""
 

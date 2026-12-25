@@ -369,7 +369,7 @@ async def test_an_event_form_holding_unsaved_entries_warns_before_it_is_abandone
 async def test_a_one_button_form_after_a_refused_entry_submits_without_a_leave_prompt(
     portal, browser_page
 ):
-    """AI-4124: after a refused Add (the page starts armed to keep the typed entry), pressing
+    """After a refused Add (the page starts armed to keep the typed entry), pressing
     Move up, Retire, or Restore popped the browser's "Leave site?" dialog, because those small
     forms carry no data-warn-unsaved and so never told the guard a submit was under way. The
     same happened to Sign out after a Company error. A submit is never an accidental exit."""
@@ -448,7 +448,7 @@ async def test_the_event_pages_work_with_scripting_switched_off(
 
 
 async def test_the_settings_column_lines_up_with_its_row(portal, browser_page):
-    """AI-4124: `.row-actions { display: flex }` turned the Settings cell of the Events and
+    """`.row-actions { display: flex }` turned the Settings cell of the Events and
     Team tables into a flex box, so it left the row's table grid and its bottom border sat
     above the rest of the row."""
     page = browser_page

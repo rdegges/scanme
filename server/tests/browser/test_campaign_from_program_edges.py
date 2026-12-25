@@ -1,4 +1,4 @@
-"""The program's campaign at its widest, in a real browser (AI-4170, P15): a long non-ASCII
+"""The program's campaign at its widest, in a real browser (P15): a long non-ASCII
 program and SFDC name on the events list and the read-only settings field, and the conflict
 panel's Campaign name row, at desktop and 375 px in both appearances, with no page overflow.
 

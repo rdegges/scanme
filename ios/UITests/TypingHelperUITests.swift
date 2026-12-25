@@ -1,6 +1,6 @@
 import XCTest
 
-/// Pins the contract of the typing helpers in XCUIElement+Typing.swift (AI-3938): they type
+/// Pins the contract of the typing helpers in XCUIElement+Typing.swift: they type
 /// exactly once when focus is there, and when it never arrives they fail the test loudly,
 /// within their timeout, at the caller's line, without tapping the target as a hidden retry.
 @MainActor

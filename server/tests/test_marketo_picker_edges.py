@@ -1,4 +1,4 @@
-"""Edges of the event Marketo page's program picker and the Check snapshot (AI-4169, P11),
+"""Edges of the event Marketo page's program picker and the Check snapshot (P11),
 beyond tests/test_marketo_picker.py.
 
 No test reaches Marketo: the list is filled from a `StubMarketoClient`, and Check calls the

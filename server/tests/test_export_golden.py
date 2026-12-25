@@ -125,7 +125,7 @@ async def test_csv_export_bytes_match_the_golden_literal(client, db_session):
 
 
 # Everything before the leads. With Marketo off the stored campaign (none here) and no program;
-# with a Checked program its name is the campaign (AI-4170).
+# with a Checked program its name is the campaign.
 GOLDEN_JSON_HEAD = (
     '{{"event_id":"{eid}","event_name":"Golden Booth","campaign_name":null,'
     '"event_description":null,"marketo_program_id":null,"marketo_program_name":null,'

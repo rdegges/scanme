@@ -1,4 +1,4 @@
-"""Edges of the campaign-from-program rule (AI-4170, P15) that the main file leaves out.
+"""Edges of the campaign-from-program rule (P15) that the main file leaves out.
 
 No test reaches Marketo: the snapshot is written directly, or a Check runs against the
 `StubMarketoClient`. What a pass proves: a hostile or non-ASCII program name is escaped and

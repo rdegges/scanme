@@ -1,4 +1,4 @@
-"""Conference Notes capped at a UTF-8 byte limit in the Marketo push (AI-4178).
+"""Conference Notes capped at a UTF-8 byte limit in the Marketo push.
 
 The push cuts the notes to `MARKETO_CONFERENCE_NOTES_MAX_BYTES` (default 30000): the free-text
 Notes segment first, so the short answers and `Hot lead: yes` after it survive whole, on a

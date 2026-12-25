@@ -1,4 +1,4 @@
-"""Badge extraction over the real Anthropic SDK (AI-5062: anthropic 1 -> 2). test_extraction.py
+"""Badge extraction over the real Anthropic SDK (anthropic 1 -> 2). test_extraction.py
 fakes the client object, so it cannot see how the SDK serializes the vision request, which
 header carries the key, how it parses the reply, or what it raises for an HTTP status. Here the
 real SDK runs over `httpx2.MockTransport`, as in test_enrichment_claude_sdk.py: no request

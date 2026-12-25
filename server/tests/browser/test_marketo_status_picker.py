@@ -1,5 +1,5 @@
 """Picking the member status and the hot-lead status from the program's channel in a real
-browser (AI-4171, P13): the lists show each status's step and success mark and leave hidden
+browser (P13): the lists show each status's step and success mark and leave hidden
 ones out, a hot status equal to the member status is refused, and the Check sentence names the
 hot status, at desktop and 375 px in both appearances.
 

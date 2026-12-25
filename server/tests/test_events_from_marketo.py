@@ -1,4 +1,4 @@
-"""Create a scanme event from a Marketo program (AI-4177, P16), and one program per event.
+"""Create a scanme event from a Marketo program (P16), and one program per event.
 
 No test reaches Marketo: the program list is filled from a `StubMarketoClient`, and nothing on
 these pages builds a client. What a pass proves: New from Marketo lists only the programs a

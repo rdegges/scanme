@@ -64,7 +64,7 @@ async def test_list_create_and_overview(browser, client):
     overview = await browser.get(r.headers["location"])
     assert overview.status_code == 200 and "RSAC 2027" in overview.text
     assert "Event saved." in overview.text
-    # Human dates in the event's own zone, not ISO dates, an IANA id, or UTC (AI-4124).
+    # Human dates in the event's own zone, not ISO dates, an IANA id, or UTC.
     assert "May 3–5, 2027 · Los Angeles time (PDT)" in overview.text and "Moscone" in overview.text
     counted = r"Counts as of [A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M "
     assert re.search(counted + r"Los Angeles time \(P[DS]T\)\.", overview.text)
@@ -149,7 +149,7 @@ async def test_settings_save_conflict_archive_restore(browser, client):
     assert r.status_code == 303 and r.headers["location"] == "/admin/events?saved=archived"
     listed = await browser.get("/admin/events?saved=archived")
     assert "Nothing archived yet" not in listed.text and "No active events" in listed.text
-    assert 'role="status">Event archived.</p>' in listed.text  # names what happened (AI-4124)
+    assert 'role="status">Event archived.</p>' in listed.text  # names what happened
     api = (await client.get(f"/v1/events/{ev['id']}", headers=o)).json()
     assert api["status"] == "archived" and api["configuration_revision"] == 4
     page = await browser.get(f"/admin/events/{ev['id']}/settings")

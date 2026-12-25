@@ -1,4 +1,4 @@
-"""The campaign comes from the Marketo program (AI-4170, P15).
+"""The campaign comes from the Marketo program (P15).
 
 No test reaches Marketo: the program snapshot is written directly, or by a Check against the
 `StubMarketoClient`. What a pass proves: with Marketo on and a program whose Check passed, every

@@ -422,7 +422,7 @@ async def test_a_dry_run_row_says_so_and_blank_settings_clear_the_program(
     assert (event.marketo_enabled, event.marketo_checked_at) == (False, None)
 
 
-# --- AI-4124: a refused Check comes back as a code in the URL, never as text -------------- #
+# --- A refused Check comes back as a code in the URL, never as text -------------- #
 
 
 @pytest.mark.parametrize(

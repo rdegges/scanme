@@ -1,4 +1,4 @@
-"""New from Marketo (AI-4177, P16): the edges tests/test_events_from_marketo.py leaves open.
+"""New from Marketo (P16): the edges tests/test_events_from_marketo.py leaves open.
 
 No test reaches Marketo (the `listed` fixture refuses to build a client). What a pass proves:
 the pick page needs a portal session; its search treats LIKE wildcards as text, trims and caps

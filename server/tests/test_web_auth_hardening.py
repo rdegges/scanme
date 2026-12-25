@@ -805,7 +805,7 @@ async def test_throttled_resend_reuses_the_pending_code_and_issues_one_proof(bro
 
 
 async def test_the_local_code_page_says_where_the_code_is(browser, browser_idp, monkeypatch):
-    """AI-4124: with the console provider in development no email is sent, yet the page said
+    """With the console provider in development no email is sent, yet the page said
     "Check your email". It names the server log and `make otp` there, and nowhere else."""
     await start_email(browser)
     page = await browser.get("/admin/auth/email/code")
@@ -999,7 +999,7 @@ def test_admin_log_filter_is_installed_on_the_shared_logger():
     assert any(isinstance(f, RedactAdminQuery) for f in installed), installed
 
 
-# --- error pages keep the navigation only for a live manager session (AI-4124) ------------ #
+# --- error pages keep the navigation only for a live manager session ------------ #
 
 NAV = 'aria-label="Management"'
 

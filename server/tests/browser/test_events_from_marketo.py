@@ -1,4 +1,4 @@
-"""Creating an event from a Marketo program in a real browser (AI-4177, P16): New from Marketo,
+"""Creating an event from a Marketo program in a real browser (P16): New from Marketo,
 one click to the prefilled New event form, create, then member status and Check on the event's
 Marketo page, at desktop and 375 px in both appearances. A program another event takes first
 is refused with a link to that event.

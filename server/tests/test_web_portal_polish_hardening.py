@@ -1,4 +1,4 @@
-"""Edges of the AI-4124 portal polish that the happy-path pins in test_web_portal_polish.py do
+"""Edges of the portal polish that the happy-path pins in test_web_portal_polish.py do
 not reach: the signed-out redirect's scope and wording, the short time format's boundaries,
 every Marketo outcome combination, and the short Check flag against a changed connection.
 No test reaches Marketo, Sumble, or Anthropic."""

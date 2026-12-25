@@ -310,7 +310,7 @@ async def test_the_landing_page_redirects_expires_revokes_and_denies(browser, cl
 async def test_a_signed_out_page_read_goes_to_sign_in_and_a_post_keeps_its_401(
     browser, client
 ):
-    """AI-4124: an expired session opened any portal page as a dead end ("Unable to
+    """An expired session opened any portal page as a dead end ("Unable to
     continue"). Every page read now goes to sign-in, which says the session ended; a form post
     keeps its 401 page, so nothing typed is silently dropped by a redirect."""
     _, event, lead = await _portal(browser, client)
