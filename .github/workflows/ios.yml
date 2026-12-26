@@ -89,19 +89,22 @@ jobs:
       # EventsAdminUITests 68, TeamUITests 62.
       SHARD1_CLASSES: >-
         DemoPolishUITests EventsAdminUITests LeadDetailUITests LocalDataUITests TeamUITests
-      # Shard 2 = 1259 s: CaptureFlowUITests 407, SharedLeadSyncUITests 371, ContactActionsUITests
-      # 144, ExportUITests 116, LargeTextUITests 71, StatsHourLabelUITests 52, LeadFiltersUITests
-      # 49, SignInUITests 49.
+      # Shard 2 = 1338 s: CaptureFlowUITests 407, SharedLeadSyncUITests 371, ContactActionsUITests
+      # 144, ExportUITests 116, TypingHelperUITests 79, LargeTextUITests 71, StatsHourLabelUITests
+      # 52, LeadFiltersUITests 49, SignInUITests 49.
       SHARD2_CLASSES: >-
         CaptureFlowUITests ContactActionsUITests ExportUITests LargeTextUITests
         LeadFiltersUITests SharedLeadSyncUITests SignInUITests StatsHourLabelUITests
-      # Shard 3 = 1358 s: LeaderboardUITests 382, CaptureReliabilityUITests 264, EventPhotoUITests
+        TypingHelperUITests
+      # Shard 3 = 1279 s: LeaderboardUITests 382, CaptureReliabilityUITests 264, EventPhotoUITests
       # 208, MidExtractionReviewUITests 126, ManualEntryCompactHeightUITests 124,
-      # ManualEntryLayoutUITests 92, TapHelperUITests 84, TypingHelperUITests 79.
+      # ManualEntryLayoutUITests 92, TapHelperUITests 84. TypingHelperUITests moved to shard 2
+      # when its tests grew to 160 to 300 s: in four later runs shard 3 had 1715 to 1872 s of
+      # test time (up to 42 min per job) and shard 2 had 1040 to 1475 s.
       SHARD3_CLASSES: >-
         CaptureReliabilityUITests EventPhotoUITests LeaderboardUITests
         ManualEntryCompactHeightUITests ManualEntryLayoutUITests MidExtractionReviewUITests
-        TapHelperUITests TypingHelperUITests
+        TapHelperUITests
       # Settings-app-driven UI tests are unreliable on hosted runners:
       # https://github.com/rdegges/scanme/issues/19. All shards skip these; they must pass in
       # the local full-suite run before a release (docs/testing.md).
