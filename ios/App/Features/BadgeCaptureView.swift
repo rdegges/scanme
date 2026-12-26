@@ -429,7 +429,9 @@ struct BadgeCaptureView: View {
 
     /// Import the picked photos one at a time, in order, each as its own capture. A photo that
     /// cannot be read is skipped and counted; a capture this phone cannot save stops the batch, and
-    /// its alert offers to try that one again.
+    /// its alert offers to try that one again. A photo that does not load within
+    /// `env.libraryLoadLimit` stops the batch too, because the photos after it would hang the same
+    /// way: the screen then says so instead of staying busy.
     private func importFromLibrary(_ items: [PhotosPickerItem]) async {
         pickerItems = []
         guard !capturing else { return }
@@ -442,7 +444,7 @@ struct BadgeCaptureView: View {
         for (index, item) in items.enumerated() {
             if items.count > 1 { importProgress = (index + 1, items.count) }
             do {
-                guard let data = try await item.loadTransferable(type: Data.self) else {
+                guard let data = try await loadFromLibrary(item) else {
                     unreadable += 1
                     continue
                 }
@@ -457,6 +459,12 @@ struct BadgeCaptureView: View {
                     addPhotoLead(imageLocalPath: photo.fileURL.path)
                 }
                 if captureError != nil { return }
+            } catch is TimedOut {
+                let saved = index - unreadable
+                captureError = items.count == 1
+                    ? "That photo took too long to load. Choose it again, or choose another image."
+                    : "A photo took too long to load, so the import stopped. \(saved) of \(items.count) photos were saved. Choose the others again."
+                return
             } catch {
                 unreadable += 1
             }
@@ -467,6 +475,18 @@ struct BadgeCaptureView: View {
             case (let n, let total) where n == total: "Couldn't read those \(total) photos. Choose other images and try again."
             case (let n, let total): "\(n) of \(total) photos couldn't be read. The other \(total - n) were saved."
             }
+        }
+    }
+
+    /// One photo's bytes from the library, or `TimedOut` after `env.libraryLoadLimit`. A load can
+    /// stop answering: in one CI run the system ended the photo picker while it converted a photo,
+    /// and `loadTransferable` never returned. It also ignores cancellation, so `withTimeLimit` does
+    /// not wait for it.
+    private func loadFromLibrary(_ item: PhotosPickerItem) async throws -> Data? {
+        let hangs = env.libraryLoadHangs
+        return try await withTimeLimit(env.libraryLoadLimit) {
+            if hangs { await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in } }
+            return try await item.loadTransferable(type: Data.self)
         }
     }
 

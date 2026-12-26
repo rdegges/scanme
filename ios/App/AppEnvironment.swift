@@ -96,6 +96,11 @@ final class AppEnvironment {
     private(set) var forcedColorScheme: ColorScheme?
     /// How long "Copied" stays up after copying an email; nil keeps the release 1.5 s.
     private(set) var copyConfirmHold: Duration?
+    /// How long the capture screen waits for one photo to load from the library before it gives up.
+    private(set) var libraryLoadLimit: Duration = .seconds(30)
+    /// A UI test seam: every photo-library load hangs and ignores cancellation, as a load does
+    /// when the system ends the photo picker mid-load.
+    private(set) var libraryLoadHangs = false
 
     init() {
         #if DEBUG
@@ -181,6 +186,10 @@ final class AppEnvironment {
             forcedColorScheme = uiEnv["UITEST_APPEARANCE"] == "dark" ? .dark : nil
             // UITEST_COPY_CONFIRM_HOLD=<seconds> keeps "Copied" up long enough for a slow runner to see it.
             copyConfirmHold = uiEnv["UITEST_COPY_CONFIRM_HOLD"].flatMap(Double.init).map { .seconds($0) }
+            // UITEST_LIBRARY_LOAD=hang makes every photo-library load hang;
+            // UITEST_LIBRARY_LOAD_LIMIT=<seconds> sets how long the capture screen waits for one.
+            libraryLoadHangs = uiEnv["UITEST_LIBRARY_LOAD"] == "hang"
+            if let limit = uiEnv["UITEST_LIBRARY_LOAD_LIMIT"].flatMap(Double.init) { libraryLoadLimit = .seconds(limit) }
             if uiEnv["UITEST_KEEP_EVENTS_CACHE"] != "1" {
                 EventsCache.clear()
                 EventDetailCache.clear()

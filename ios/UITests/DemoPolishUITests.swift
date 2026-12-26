@@ -124,7 +124,6 @@ final class DemoPolishUITests: XCTestCase {
         var previous = (first, "Ada")
         for (key, value) in values {
             let field = app.textFields["capture." + key]
-            dismissSlideToTypeTip()
             field.typeAfterMovingFocus(with: next, value)
             if previous.0.exists { XCTAssertTrue(previous.0.waitForValue(previous.1), "\(previous.0) lost its text") }
             XCTAssertTrue(field.waitForValue(value), "\(key) did not take the typed text")
@@ -367,6 +366,35 @@ final class DemoPolishUITests: XCTestCase {
                        "Count reads \(count.exists ? count.label : "nothing: capture.count is missing")")
     }
 
+    /// A library load that never returns (the system ended the picker mid-load) used to leave the
+    /// screen busy for good: the shutter and the library button stayed disabled. It now ends with
+    /// an error after the load limit, and the screen works again.
+    func testLibraryImportThatNeverLoadsEndsWithAnError() {
+        launch(["UITEST_LIBRARY_LOAD": "hang", "UITEST_LIBRARY_LOAD_LIMIT": "3"])
+        openNewEvent("Stuck Import Booth")
+        app.buttons["event.scan"].tapWhenHittable()
+        let shutter = app.buttons["capture.shutter"]
+        let library = app.buttons["capture.library"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition))
+        library.tapWhenHittable()
+        let photos = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
+        // A cold hosted simulator took over 15 s to show the system picker.
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 40), "The photo picker did not open.")
+        photos.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let add = app.buttons["Add"]
+        XCTAssertTrue(add.waitForExistence(timeout: .screenTransition), "A multi-photo picker confirms with Add.")
+        add.tap()
+        let alert = app.alerts["Badge not saved"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 20), "A load that never returns must end with an error.")
+        XCTAssertTrue(alert.staticTexts["That photo took too long to load. Choose it again, or choose another image."].exists,
+                      "The error says what happened.")
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: .screenTransition))
+        XCTAssertTrue(shutter.isEnabled, "The shutter works again after the error.")
+        XCTAssertTrue(library.isEnabled, "The library button works again after the error.")
+        XCTAssertFalse(anyElement("capture.count").exists, "Nothing was captured.")
+    }
+
     // MARK: - Event screen and events home
 
     func testLongEventNameIsShownInFull() throws {
@@ -468,13 +496,6 @@ final class DemoPolishUITests: XCTestCase {
         let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element)
         XCTAssertEqual(XCTWaiter().wait(for: [match], timeout: .dataSettled), .completed,
                        "Expected \(identifier) to read “\(label)”; got “\(element.label)”.")
-    }
-
-    /// A fresh simulator can replace the keyboard with the system's one-time "slide to type" tip
-    /// after a few words (seen on hosted CI). It is not part of the app; close it and go on.
-    private func dismissSlideToTypeTip() {
-        let tip = app.buttons["Continue"]
-        if tip.waitForExistence(timeout: 1), tip.isHittableNow { tip.tap() }
     }
 
     /// Form rows are built only near the screen, so drag the form (in its right margin, above
