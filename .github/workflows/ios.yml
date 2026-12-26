@@ -299,10 +299,11 @@ jobs:
             OR (process == "backboardd" AND eventMessage CONTAINS "skipping event")
             OR (process == "SpringBoard" AND eventMessage CONTAINS "assertions remaining, disconnecting")' \
             > "$LOG" 2>&1 || true
-          count() { grep -c -- "$1" "$LOG" || true; }
-          APSD="$(grep -c ' apsd\[' "$LOG" || true)"
-          echo "::notice title=Shard $SHARD simulator log since $SIM_READY_AT::apsd lines: $APSD; hardware keyboard seen by an app: $(count '_hardwareKeyboardAvailable = YES'); dropped tap events: $(count 'skipping event'); dropped keyboard connections: $(count 'assertions remaining, disconnecting')"
-          grep -E 'skipping event|assertions remaining' "$LOG" | head -5 || true
+          # Only log entries start with a date; the header repeats the predicate.
+          grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' "$LOG" > "$LOG.entries" || true
+          count() { grep -c -- "$1" "$LOG.entries" || true; }
+          echo "::notice title=Shard $SHARD simulator log since $SIM_READY_AT::apsd lines: $(count ' apsd\['); hardware keyboard seen by an app: $(count '_hardwareKeyboardAvailable = YES'); dropped tap events: $(count 'skipping event'); dropped keyboard connections: $(count 'assertions remaining, disconnecting')"
+          grep -v ' apsd\[' "$LOG.entries" | cut -c1-400 | head -10 || true
 
       # Per-class test time and failure messages from the result bundle, so the shard lists above can
       # be balanced and a failed shard diagnosed from the job's annotations. Runs after a timeout too.
