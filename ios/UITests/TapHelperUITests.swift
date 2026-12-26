@@ -2,7 +2,8 @@ import XCTest
 
 /// Pins the contract of `tapWhenHittable` in XCUIElement+Tapping.swift: it taps exactly
 /// once when the element is hittable, and when the element never becomes hittable it fails the
-/// test loudly, within its timeout, at the caller's line, without tapping.
+/// test loudly, within its timeout, at the caller's line, without tapping. It also pins when the
+/// dropped-tap guard (DroppedTapGuard.swift) taps again.
 @MainActor
 final class TapHelperUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -74,6 +75,45 @@ final class TapHelperUITests: XCTestCase {
         expectOnlyHelperFailure(containing: "did not become hittable within 1 s", timeout: 1) {
             app.buttons["no.such.button"].tapWhenHittable(timeout: 1)
         }
+    }
+
+    /// The dropped-tap guard (DroppedTapGuard.swift) taps once more only for a backboardd
+    /// "skipping event" message from during the tap. Here a fake message log stands in for the
+    /// stream CI reads. Opted in is a switch, so its value counts the taps: one tap turns it on,
+    /// and a second turns it off again.
+    func testDroppedTapGuardTapsAgainOnlyForADropDuringTheTap() throws {
+        openCapture(event: "Guard Expo")
+        app.buttons["capture.keyboardDone"].tapWhenHittable()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
+        let optedIn = app.switches["Attendee opted in"]
+        let control = optedIn.switches.firstMatch
+        for _ in 0..<8 where !control.isHittableNow { app.swipeUp() }
+        XCTAssertEqual(optedIn.value as? String, "0", "precondition: Opted in must start off")
+
+        let path = NSTemporaryDirectory() + "dropped-taps-\(UUID().uuidString).ndjson"
+        let header = "Filtering the log data using \"process == backboardd\"\n"
+        try Data(header.utf8).write(to: URL(fileURLWithPath: path))
+        let saved = DroppedTapGuard.log
+        DroppedTapGuard.install(DroppedTapLog(path: path))
+        defer {
+            DroppedTapGuard.install(saved)
+            try? FileManager.default.removeItem(atPath: path)
+            try? FileManager.default.removeItem(atPath: path + ".retaps")
+        }
+
+        // A message from before the tap is from an earlier event: one tap.
+        appendDropMessage(to: path, at: Date().addingTimeInterval(-5))
+        XCTAssertTrue(control.waitUntilHittable())
+        control.tap()
+        XCTAssertEqual(optedIn.value as? String, "1", "a message from before the tap must not repeat it")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path + ".retaps"), "no repeat is recorded")
+
+        // A message written while the tap runs: the guard taps once more, and records it.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { appendDropMessage(to: path, at: Date()) }
+        control.tap()
+        XCTAssertEqual(optedIn.value as? String, "1", "a drop during the tap must repeat it exactly once")
+        let notes = try String(contentsOfFile: path + ".retaps", encoding: .utf8)
+        XCTAssertEqual(notes.split(separator: "\n").count, 1, "the repeat is recorded once: \(notes)")
     }
 
     // MARK: - Helpers
@@ -155,4 +195,20 @@ final class TapHelperUITests: XCTestCase {
         app.buttons["event.capture"].tapWhenHittable()
         XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: .screenTransition))
     }
+}
+
+/// Appends one backboardd drop message, as `log stream --style ndjson` writes it, to `path`.
+private func appendDropMessage(to path: String, at time: Date) {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = DroppedTapLog.timestampFormat
+    let entry: [String: String] = [
+        "timestamp": formatter.string(from: time),
+        "eventMessage": "didn't see a previous touch down or range-in event for pathIndex:2; skipping event",
+    ]
+    guard let json = try? JSONSerialization.data(withJSONObject: entry),
+          let file = FileHandle(forWritingAtPath: path) else { return }
+    defer { try? file.close() }
+    _ = try? file.seekToEnd()
+    try? file.write(contentsOf: json + Data("\n".utf8))
 }

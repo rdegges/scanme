@@ -128,6 +128,15 @@ jobs:
     # stopped after 360 s by the per-test limit below, so this limit only bounds a slow runner.
     timeout-minutes: 60
     steps:
+      # Spotlight indexes what the job writes (the checkout, the build, the simulator's files)
+      # and competes with the tests for the runner's 3 cores and its disk. With it off, the
+      # same 24 tests took 927 s instead of 1130 s in one probe run of each. The runner is discarded after
+      # the job.
+      - name: Turn off Spotlight indexing on the runner
+        run: |
+          sudo mdutil -a -i off > /dev/null
+          mdutil -a -s
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -218,8 +227,16 @@ jobs:
           # screenshot request on a slow runner can time out and fail the test, and CI keeps no
           # passing result bundle, so CI takes no screenshots (ios/UITests/XCTestCase+Screenshots.swift).
           TEST_RUNNER_SCANME_UI_SCREENSHOTS: "0"
+          # backboardd's message for a tap it split and dropped. The dropped-tap guard in the test
+          # runner reads it and taps once more (ios/UITests/DroppedTapGuard.swift).
+          TEST_RUNNER_SCANME_DROPPED_TAP_LOG: ${{ runner.temp }}/dropped-taps.ndjson
         run: |
           set -o pipefail
+          xcrun simctl spawn "$DEST_ID" log stream --style ndjson --predicate \
+            'process == "backboardd" AND eventMessage CONTAINS "skipping event"' \
+            > "$TEST_RUNNER_SCANME_DROPPED_TAP_LOG" 2> "$RUNNER_TEMP/dropped-taps.err" &
+          STREAM_PID=$!
+          trap 'kill "$STREAM_PID" 2> /dev/null || true' EXIT
           read -rd '' -a S1 <<< "$SHARD1_CLASSES" || true
           read -rd '' -a S2 <<< "$SHARD2_CLASSES" || true
           read -rd '' -a S3 <<< "$SHARD3_CLASSES" || true
@@ -286,7 +303,8 @@ jobs:
       # Evidence that the simulator setup held for the whole run, from the simulator's own log
       # since the setup finished: apsd stays stopped, and no app process sees a hardware keyboard.
       # It also counts the two hosted-runner faults: a tap whose events backboardd dropped
-      # ("skipping event"), and a keyboard connection that SpringBoard dropped.
+      # ("skipping event"), and a keyboard connection that SpringBoard dropped. Each tap that the
+      # dropped-tap guard tapped again is listed.
       - name: Simulator log summary
         if: always() && env.DEST_ID != '' && env.SIM_READY_AT != ''
         env:
@@ -302,8 +320,12 @@ jobs:
           # Only log entries start with a date; the header repeats the predicate.
           grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' "$LOG" > "$LOG.entries" || true
           count() { grep -c -- "$1" "$LOG.entries" || true; }
-          echo "::notice title=Shard $SHARD simulator log since $SIM_READY_AT::apsd lines: $(count ' apsd\['); hardware keyboard seen by an app: $(count '_hardwareKeyboardAvailable = YES'); dropped tap events: $(count 'skipping event'); dropped keyboard connections: $(count 'assertions remaining, disconnecting')"
+          RETAPS="$RUNNER_TEMP/dropped-taps.ndjson.retaps"
+          TAPPED_AGAIN=0
+          if [ -f "$RETAPS" ]; then TAPPED_AGAIN="$(wc -l < "$RETAPS" | tr -d ' ')"; fi
+          echo "::notice title=Shard $SHARD simulator log since $SIM_READY_AT::apsd lines: $(count ' apsd\['); hardware keyboard seen by an app: $(count '_hardwareKeyboardAvailable = YES'); dropped tap events: $(count 'skipping event'); taps tapped again: $TAPPED_AGAIN; dropped keyboard connections: $(count 'assertions remaining, disconnecting')"
           grep -v ' apsd\[' "$LOG.entries" | cut -c1-400 | head -10 || true
+          if [ -f "$RETAPS" ]; then cut -c1-400 "$RETAPS"; fi
 
       # Per-class test time and failure messages from the result bundle, so the shard lists above can
       # be balanced and a failed shard diagnosed from the job's annotations. Runs after a timeout too.

@@ -62,6 +62,8 @@ targets:
         TEST_TARGET_NAME: Scanme
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
+        # Installs the dropped-tap guard before the first test (UITests/DroppedTapGuard.swift).
+        INFOPLIST_KEY_NSPrincipalClass: ScanmeUITestsPrincipal
 
   ScanmeTests:
     type: bundle.unit-test
