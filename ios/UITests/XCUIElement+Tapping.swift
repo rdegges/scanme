@@ -33,6 +33,7 @@ extension XCUIElement {
 
     /// Polls `isHittableNow` until it is true, for up to `timeout`. Fails the test at the caller's
     /// line if the element never becomes hittable. Use this, not a predicate on `isHittable`.
+    /// While it waits, it closes the system's slide-to-type tip, which can cover the keyboard.
     func waitUntilHittable(timeout: TimeInterval = .screenTransition,
                            file: StaticString = #filePath, line: UInt = #line) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -41,6 +42,7 @@ extension XCUIElement {
                 XCTFail("\(self) did not become hittable within \(Int(timeout)) s", file: file, line: line)
                 return false
             }
+            if XCUIApplication().closeSlideToTypeTip() { continue }
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         }
         return true
@@ -69,6 +71,19 @@ extension XCUIElement {
 }
 
 extension XCUIApplication {
+    /// On a new hosted simulator, iOS shows its one-time "slide to type" tip in place of the
+    /// keyboard. The tip hides the keys and the keyboard toolbar, so a toolbar Done button never
+    /// becomes hittable (run 51892825883). The tip is not part of the app, and the app has no
+    /// button named "Continue". If the tip's Continue button is showing, this taps it and
+    /// returns true.
+    @discardableResult
+    func closeSlideToTypeTip() -> Bool {
+        let close = buttons["Continue"]
+        guard close.isHittableNow else { return false }
+        close.tap()
+        return true
+    }
+
     /// Opens the event the create-event sheet just made. It waits for the event's name in the list
     /// and taps it only once it is hittable, so the tap cannot land while the sheet dismissal and
     /// the list update are still settling and the sheet covers the row.
