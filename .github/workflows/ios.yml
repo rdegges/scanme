@@ -53,7 +53,7 @@ jobs:
 
       # Reads ios/.ruby-version; bundler-cache runs a frozen `bundle install` against Gemfile.lock.
       - name: Set up Ruby
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1.351.0
         with:
           working-directory: ios
           bundler-cache: true
@@ -115,6 +115,9 @@ jobs:
       # so they would only skip. No shard selects them (docs/testing.md has the local runs).
       HOSTED_SKIP_CLASSES: >-
         LiveBackendUITests LocalBackendUITests
+      # Not a test of the app: the "Warm up the simulator" step runs it alone before the tests,
+      # and every shard skips it.
+      WARMUP_CLASS: SimulatorWarmUpUITests
       # Every shard must report exactly this many skipped tests in its result bundle, so a test
       # that starts to skip (a new XCTSkip, a missing setting) fails its shard.
       EXPECTED_SKIPPED_TESTS: "0"
@@ -164,47 +167,50 @@ jobs:
           restore-keys: |
             spm-${{ runner.os }}-
 
-      # A connected hardware keyboard makes XCUITest text entry flaky; force the software
-      # keyboard before the simulator boots.
-      - name: Disable simulator hardware keyboard
-        run: defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+      # A new simulator for this job, set up before and after its first boot: keyboard settings,
+      # no push service, and no hardware keyboard. The script explains each step and prints its
+      # effect. It runs before the build so that the new device's first-boot work (indexing and
+      # migrations, for minutes) overlaps the build and not the tests.
+      - name: Create and boot the simulator
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: .github/scripts/ios-sim-setup.sh "scanme-ci-shard$SHARD"
 
-      # Resolve a concrete simulator UDID at runtime and boot it before xcodebuild. This is
-      # image-agnostic (survives image migrations + GitHub's 3-runtime policy), and booting
-      # first — then waiting via bootstatus — avoids running tests against a half-initialized
-      # device, the single biggest XCUITest stabilizer on cold runners. Verified locally.
-      - name: Boot iOS simulator
+      # CODE_SIGNING_ALLOWED=NO: CI has no signing team, and a simulator build does not need one.
+      - name: Build for testing
         run: |
-          set -euo pipefail
-          UDID="$(xcrun simctl list -j devices booted \
-            | jq -r '[.devices[][] | select(.state=="Booted" and (.name|test("^iPhone")))][0].udid // empty')"
-          if [ -z "$UDID" ]; then
-            UDID="$(xcrun simctl list -j devices available | jq -r '
-              [ .devices | to_entries[]
-                | select(.key | test("SimRuntime.iOS-"))
-                | (.key | capture("iOS-(?<v>[0-9-]+)$").v | gsub("-";".")) as $os
-                | .value[]
-                | select((.isAvailable==true) and (.name|test("^iPhone [0-9]+( Pro| Plus| Pro Max| Air| mini)?$")))
-                | { udid: .udid,
-                    os:   ($os | split(".") | map(tonumber)),
-                    plain:(if (.name|test("^iPhone [0-9]+$")) then 1 else 0 end),
-                    num:  (.name | capture("iPhone (?<n>[0-9]+)").n | tonumber) } ]
-              | sort_by(.os, .plain, .num)
-              | last.udid // empty')"
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project ios/Scanme.xcodeproj \
+            -scheme Scanme \
+            -destination "id=$DEST_ID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO
+
+      # The first keyboard after a boot is slow, so pay for it here and not in a timed test. The
+      # warm-up is not a test of the app: if it fails, the step warns and the tests still run.
+      - name: Warm up the simulator
+        run: |
+          echo "Load average before: $(sysctl -n vm.loadavg)"
+          if ! xcodebuild test-without-building \
+            -project ios/Scanme.xcodeproj \
+            -scheme Scanme \
+            -destination "id=$DEST_ID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/WarmUp.xcresult" \
+            -only-testing:"ScanmeUITests/$WARMUP_CLASS" \
+            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/warmup.log" 2>&1; then
+            tail -40 "$RUNNER_TEMP/warmup.log"
+            echo "::warning::The simulator warm-up failed; the tests run anyway"
           fi
-          if [ -z "$UDID" ]; then
-            echo "::error::No available iPhone simulator found"; xcrun simctl list devices available; exit 1
-          fi
-          xcrun simctl boot "$UDID" 2>/dev/null || true
-          xcrun simctl bootstatus "$UDID" -b
-          echo "DEST_ID=$UDID" >> "$GITHUB_ENV"
-          echo "Selected simulator UDID: $UDID"
+          grep -E "Test Case .*(passed|failed)" "$RUNNER_TEMP/warmup.log" || true
+          echo "Load average after: $(sysctl -n vm.loadavg)"
 
       # The app reads launch-env UITEST=1 to bypass auth; XCUIApplication sets it from inside
-      # the test, so nothing extra is needed here. CODE_SIGNING_ALLOWED=NO: CI has no signing
-      # team, and a simulator build does not need one. NSUnbufferedIO streams
-      # logs. One simulator runs tests serially; failures remain visible rather than being
-      # hidden behind automatic retries. Re-run a failed job only after inspecting its result.
+      # the test, so nothing extra is needed here. The tests run from the build above.
+      # NSUnbufferedIO streams logs. One simulator runs tests serially; failures remain visible
+      # rather than being hidden behind automatic retries. Re-run a failed job only after
+      # inspecting its result.
       - name: Run XCUITests
         env:
           SHARD: ${{ matrix.shard }}
@@ -222,9 +228,9 @@ jobs:
             eval "COUNT=\${#S${n}[@]}"
             if [ "$COUNT" -eq 0 ]; then echo "::error::SHARD${n}_CLASSES is empty"; exit 1; fi
           done
-          DUPES="$(printf '%s\n' "${S1[@]}" "${S2[@]}" "${S3[@]}" "${NEVER[@]}" | sort | uniq -d)"
+          DUPES="$(printf '%s\n' "${S1[@]}" "${S2[@]}" "${S3[@]}" "${NEVER[@]}" "$WARMUP_CLASS" | sort | uniq -d)"
           if [ -n "$DUPES" ]; then
-            echo "::error::In more than one of SHARD*_CLASSES and HOSTED_SKIP_CLASSES: ${DUPES//$'\n'/ }"; exit 1
+            echo "::error::In more than one of SHARD*_CLASSES, HOSTED_SKIP_CLASSES, and WARMUP_CLASS: ${DUPES//$'\n'/ }"; exit 1
           fi
           SELECTION=()
           case "$SHARD" in
@@ -238,15 +244,17 @@ jobs:
           QUARANTINE=()
           for test in $HOSTED_QUARANTINE; do QUARANTINE+=("-skip-testing:ScanmeUITests/$test"); done
           for class in "${NEVER[@]}"; do QUARANTINE+=("-skip-testing:ScanmeUITests/$class"); done
+          QUARANTINE+=("-skip-testing:ScanmeUITests/$WARMUP_CLASS")
           echo "Hosted quarantine (#19): $HOSTED_QUARANTINE"
           echo "Not run on hosted runners: ${NEVER[*]}"
           # A hung test fails after 360 s instead of holding the job until its timeout. That is
           # about twice the slowest observed hosted test (176 s, CaptureReliabilityUITests in run
           # 37522632352).
-          env NSUnbufferedIO=YES xcodebuild test \
+          env NSUnbufferedIO=YES xcodebuild test-without-building \
             -project ios/Scanme.xcodeproj \
             -scheme Scanme \
             -destination "id=$DEST_ID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -resultBundlePath "TestResults-${GITHUB_RUN_ATTEMPT}.xcresult" \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
@@ -274,6 +282,27 @@ jobs:
                   | "Skipped: \(.nodeIdentifier // .name)"' || true
             echo "::error::Shard $SHARD skipped $SKIPPED tests, expected $EXPECTED_SKIPPED_TESTS"; exit 1
           fi
+
+      # Evidence that the simulator setup held for the whole run, from the simulator's own log
+      # since the setup finished: apsd stays stopped, and no app process sees a hardware keyboard.
+      # It also counts the two hosted-runner faults: a tap whose events backboardd dropped
+      # ("skipping event"), and a keyboard connection that SpringBoard dropped.
+      - name: Simulator log summary
+        if: always() && env.DEST_ID != '' && env.SIM_READY_AT != ''
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          LOG="$RUNNER_TEMP/simulator-summary.log"
+          xcrun simctl spawn "$DEST_ID" log show --style compact --start "$SIM_READY_AT" --predicate '
+            process == "apsd"
+            OR eventMessage CONTAINS "_hardwareKeyboardAvailable = YES"
+            OR (process == "backboardd" AND eventMessage CONTAINS "skipping event")
+            OR (process == "SpringBoard" AND eventMessage CONTAINS "assertions remaining, disconnecting")' \
+            > "$LOG" 2>&1 || true
+          count() { grep -c -- "$1" "$LOG" || true; }
+          APSD="$(grep -c ' apsd\[' "$LOG" || true)"
+          echo "::notice title=Shard $SHARD simulator log since $SIM_READY_AT::apsd lines: $APSD; hardware keyboard seen by an app: $(count '_hardwareKeyboardAvailable = YES'); dropped tap events: $(count 'skipping event'); dropped keyboard connections: $(count 'assertions remaining, disconnecting')"
+          grep -E 'skipping event|assertions remaining' "$LOG" | head -5 || true
 
       # Per-class test time and failure messages from the result bundle, so the shard lists above can
       # be balanced and a failed shard diagnosed from the job's annotations. Runs after a timeout too.

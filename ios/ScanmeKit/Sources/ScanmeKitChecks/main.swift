@@ -1888,6 +1888,69 @@ do {
     c.ok(gone, "a deleted lead reads as 404, not a running lookup")
 } catch { c.ok(false, "FakeAPI enrichment edges threw: \(error)") }
 
+// MARK: - withTimeLimit (the capture screen's photo-library loads)
+
+/// Set by an operation that saw its cancellation. Each check awaits its own operation first.
+final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+}
+
+struct LoadFailed: Error, Equatable {}
+
+func timeLimitChecks() async {
+    print("withTimeLimit")
+    let fast = try? await withTimeLimit(.seconds(5)) { 42 }
+    c.eq(fast, 42, "a result inside the limit comes back")
+
+    do {
+        _ = try await withTimeLimit(.seconds(5)) { () async throws -> Int in throw LoadFailed() }
+        c.ok(false, "an operation's own error is rethrown")
+    } catch { c.ok(error is LoadFailed, "an operation's own error is rethrown, not \(error)") }
+
+    // The fault on the capture screen: a load that never returns and ignores cancellation.
+    let started = ContinuousClock.now
+    do {
+        _ = try await withTimeLimit(.milliseconds(300)) { () async -> Int in
+            await withUnsafeContinuation { (_: UnsafeContinuation<Int, Never>) in }
+        }
+        c.ok(false, "a load that never returns times out")
+    } catch let error as TimedOut {
+        c.eq(error.limit, .milliseconds(300), "the timeout names its limit")
+    } catch { c.ok(false, "a load that never returns throws TimedOut, not \(error)") }
+    let waited = ContinuousClock.now - started
+    c.ok(waited >= .milliseconds(300) && waited < .seconds(3),
+         "the timeout comes at the limit, not before and not much later (\(waited))")
+
+    // An operation that honors cancellation is told to stop when its limit passes.
+    let cancelled = CancelFlag()
+    _ = try? await withTimeLimit(.milliseconds(100)) { () async throws -> Int in
+        do { try await Task.sleep(for: .seconds(30)) } catch { cancelled.set(); throw error }
+        return 0
+    }
+    try? await Task.sleep(for: .milliseconds(200))
+    c.ok(cancelled.isSet, "the timed-out operation is cancelled")
+
+    // A caller that is cancelled stops waiting at once, even for a load that never returns.
+    let caller = Task {
+        try await withTimeLimit(.seconds(30)) { () async -> Int in
+            await withUnsafeContinuation { (_: UnsafeContinuation<Int, Never>) in }
+        }
+    }
+    try? await Task.sleep(for: .milliseconds(100))
+    caller.cancel()
+    let cancelStart = ContinuousClock.now
+    let outcome = await caller.result
+    c.ok(ContinuousClock.now - cancelStart < .seconds(3), "a cancelled caller stops waiting at once")
+    if case .failure(let error) = outcome {
+        c.ok(error is CancellationError, "a cancelled caller gets CancellationError, not \(error)")
+    } else { c.ok(false, "a cancelled caller gets CancellationError, not a result") }
+}
+
+await timeLimitChecks()
+
 // MARK: - UI tests read hittability and take screenshots only through their helper files
 
 /// ios/UITests, found from this file like `contractsDirectory`. SCANME_UITESTS_DIR overrides it.

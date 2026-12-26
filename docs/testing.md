@@ -405,6 +405,12 @@ cover the SwiftData queue recovery, event dates, contact-button layout, and colo
 (`HOSTED_SKIP_CLASSES` in ios.yml). Each CI shard fails when its result bundle reports a number of
 skipped tests other than `EXPECTED_SKIPPED_TESTS` (0).
 
+Each CI shard creates a new Simulator with `.github/scripts/ios-sim-setup.sh`. The script turns
+off keyboard features that the tests do not use (autocorrection, predictions, slide to type and
+its tip), stops the push service, and detaches the hardware keyboard. Then the shard runs `SimulatorWarmUpUITests` once, so that the first keyboard does not
+appear inside a timed test. The script changes only the Simulator that it creates. Do not run it
+against a Simulator that you use for other work.
+
 Two tests in `NativeAppearanceUITests` change real Simulator accessibility settings:
 `testReducedTransparencyAndIncreasedContrast` and `testReducedMotion`. They skip on hosted CI
 ([#19](https://github.com/rdegges/scanme/issues/19)). Run them on a disposable,
