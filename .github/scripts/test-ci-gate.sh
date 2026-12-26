@@ -59,6 +59,7 @@ pr true false docs/testing.md
 pr true false README.md
 pr true false server/app/main.py
 pr true false deploy/compose.yaml
+pr true false deploy/scripts/upgrade-postgres.sh
 pr false true ios/App/Scanme.swift
 pr false true ios/README.md
 pr true true ios/.ruby-version

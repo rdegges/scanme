@@ -49,6 +49,7 @@ device, or a credential is missing did not run, and it is not a pass.
 | Dependency audit | `cd server && make audit` | Docker |
 | ScanmeKit checks | `cd ios/ScanmeKit && swift run ScanmeKitChecks` | Swift toolchain |
 | Simulator tests | [Native Simulator tests](#native-simulator-tests) | macOS and Xcode |
+| PostgreSQL 18 → 19 upgrade | `.github/scripts/test-postgres-upgrade.sh` (from the repository root; see [PostgreSQL upgrade test](#postgresql-upgrade-test)) | Docker and openssl |
 | Production compose files | `cd server && make deploy-check` | Docker |
 | Production deploy smoke | `.github/scripts/deploy-smoke.sh` (from the repository root; see [Production deploy smoke](#production-deploy-smoke)) | Docker, curl, and openssl; host ports 8080 and 8443 free |
 | Extraction eval | `cd server && make eval` | Anthropic API key |
@@ -339,6 +340,44 @@ The scenarios cover sign-in with and without JavaScript, owner and member access
 focus, desktop and 375 px layouts, light and dark appearance, 200% text size, and the portal
 pages. They do not cover real Okta, Safari, or the 10,000-lead performance goal. See
 [Portal authentication](portal-auth.md).
+
+## PostgreSQL upgrade test
+
+`.github/scripts/test-postgres-upgrade.sh` tests `deploy/scripts/upgrade-postgres.sh` (see
+[Upgrading PostgreSQL 18 → 19](self-hosting.md#upgrading-postgresql-18--19)). The
+`postgres-upgrade` job in [backend.yml](../.github/workflows/backend.yml) runs it, so it runs with
+the backend suite, which includes every change to `deploy/`.
+
+The test starts `db`, `redis`, `migrate`, and `api` from `deploy/compose.yaml` on `postgres:18`.
+It runs the migrations, and seeds teammates, an event, and leads through the API with the demo
+kit. One lead gets a note with quotes, a backslash, control characters, and non-ASCII text. The
+test records a snapshot of the database: the row count and an md5 of the rows of every table, the
+roles and their password hashes, the grants, the columns, constraints, and indexes, the
+sequences, and the alembic version. Then, on the committed `compose.yaml`:
+
+1. `db` refuses to start on the 18 volume, and its log names the upgrade script.
+2. The upgrade gives the same snapshot on 19. Alembic is at head, and the API answers `/health`
+   in production. The columns, constraints, and indexes are also the same as in a new install on
+   19.
+3. A second run changes nothing.
+4. `--rollback` brings back the 18 data as it was, and the upgrade then runs again.
+5. `--remove-old` deletes the 18 data only.
+6. The script refuses a volume with another major version or with no data, and changes nothing.
+
+A restore stores the `IN (...)` lists of `CHECK` constraints and partial indexes in an equivalent
+form, with a cast on each value. PostgreSQL 18 does the same. The test compares the definitions in
+that form.
+
+Run it from the repository root:
+
+```sh
+.github/scripts/test-postgres-upgrade.sh
+```
+
+It needs Docker and openssl, and no free host port. It uses its own project name
+(`scanme-pgupgrade`, or `SCANME_UPGRADE_TEST_PROJECT`) and a generated env file. It always
+removes its containers, volumes, and built images. A pass does not prove Caddy, the bundled store,
+or the workers on 19. The deploy smoke checks those.
 
 ## Native Simulator tests
 

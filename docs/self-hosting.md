@@ -160,7 +160,7 @@ that email; clear `app_user.oidc_sub` for that user and they re-link on their ne
 - `api` (`python -m app.serve`), `worker` (extraction, sweeps, and the Marketo health alert), and
   `marketo-worker` (the Marketo push; exactly one). They start only after `migrate` exits 0, and
   they connect to Postgres as the least-privilege `scanme_app` role.
-- `db` (Postgres 18) and `redis` (append-only, `noeviction`), each with a named volume.
+- `db` (Postgres 19) and `redis` (append-only, `noeviction`), each with a named volume.
 - With the `compose.storage.yaml` overlay (the default): `s3`, a bundled RustFS object store, with
   its own HTTPS name `STORAGE_DOMAIN` on Caddy.
 
@@ -273,6 +273,10 @@ same database. For a coordinated schema change, deploy the migration and the API
 `/health`, and then update the workers. See [operations](operations.md#deploy-safely). Back up the
 database before each upgrade.
 
+**PostgreSQL 19.** This release moves `db` from PostgreSQL 18 to 19. A deployment that ran 18
+must move its data once. Do not run `docker compose up -d --build` for this release. Follow
+[Upgrading PostgreSQL 18 → 19](#upgrading-postgresql-18--19) instead.
+
 **Upgrading an older deployment.** Older versions deleted each photo after extraction. To upgrade:
 
 1. Stop the old worker. It still deletes photos after extraction.
@@ -312,6 +316,93 @@ Test a restore before go-live (see [Backup and restore](operations.md#backup-and
 
 `docker compose down` keeps the volumes. `docker compose down -v` deletes them, and with them every
 lead and photo.
+
+### Upgrading PostgreSQL 18 → 19
+
+This release moves the `db` service from PostgreSQL 18 to 19. PostgreSQL does not start on the
+data of another major version, so a deployment that ran 18 must move its data once. A new
+deployment needs no upgrade.
+
+If you start the new `compose.yaml` on the old volume, nothing changes: `db` refuses to start,
+`docker compose up` reports that the `db` container is unhealthy, and `docker compose logs db`
+names this section.
+Run the upgrade script below.
+
+**Before you start:**
+
+- Back up the database (see [7. Back up](#7-back-up)), and keep the copy off the VM.
+- Plan for downtime. The API is down while the script runs. The app keeps new captures on the
+  phone and sends them when the API is back.
+- Make sure that the disk has free space for two more copies of the database: the dump and the
+  new data.
+
+**Upgrade.** Run this from the repository on the VM:
+
+```sh
+git pull
+deploy/scripts/upgrade-postgres.sh
+```
+
+The script does these steps:
+
+1. It refuses to run, and changes nothing, unless `deploy/compose.yaml` runs `postgres:19` and
+   the volume holds PostgreSQL 18 data and no other version.
+2. It builds the images, then stops the stack.
+3. It starts `postgres:18` on the old data and an empty `postgres:19` next to it. Neither
+   container has a network.
+4. It dumps every database and role with the `pg_dumpall` of PostgreSQL 19, and restores the
+   dump into 19. An error stops the restore. Then it checks that every table has the same number
+   of rows in 18 and in 19.
+5. It starts `db` on 19, runs `alembic upgrade head` in the `migrate` service, and starts the
+   services that ran before.
+
+You can run the script again. After a finished upgrade, it does nothing. After a failure, it
+removes the partial 19 data, and the next run starts again from the 18 data. The script never
+writes to the 18 data.
+
+The script keeps the dump in `deploy/backups/`, which git ignores. The dump holds every lead and
+the password hashes, so only its owner can read it. Copy it to your backup store, then delete it
+from the VM. Set `SCANME_UPGRADE_BACKUP_DIR` to write it to another directory.
+
+**Check.** Run `docker compose ps` and `curl -s https://<SCANME_DOMAIN>/health`. Then sign in
+from the app, open a lead, and export an event.
+
+**Remove the old data.** The 18 data stays in the volume (in `/var/lib/postgresql/18`) until you
+remove it. When the deployment works on 19, run:
+
+```sh
+deploy/scripts/upgrade-postgres.sh --remove-old
+```
+
+The script asks you to type `delete 18`.
+
+**Roll back.** Before `--remove-old`, you can go back to 18:
+
+```sh
+deploy/scripts/upgrade-postgres.sh --rollback
+```
+
+The script stops the stack and moves the 19 data to `/var/lib/postgresql/.scanme-rolled-back/` in
+the volume. The 18 data is as it was before the upgrade, so changes made after the upgrade are not
+in it. Then set `image: postgres:18` for `db` in `deploy/compose.yaml`, and run
+`docker compose up -d`. To try the upgrade again later, set the image back to `postgres:19` and
+run the script again. After `--remove-old`, the only way back is the backup that you made before
+the upgrade.
+
+**Why a dump and a restore.** `pg_upgrade` is faster on a large database, but it needs the
+programs of both versions in one container, and the official images have only one. Images that
+have both, such as `pgautoupgrade`, come from third parties. In its fast `--link` mode,
+`pg_upgrade` also makes the old data unusable after the new server starts. A dump and a restore
+use the official images only. The old data is only read, every error stops the restore, and the
+indexes are built again by the new server. A scanme database is small, so the restore is short.
+
+**Local development.** `server/docker-compose.yml` also runs PostgreSQL 19. On an old local
+volume, `make dev` fails with "there appears to be PostgreSQL data in
+/var/lib/postgresql/18/docker". Local data is for development only: run `make reset`, then
+`make dev` and `make seed`.
+
+CI runs this upgrade on a seeded stack for every change to `deploy/` (see
+[Testing](testing.md#postgresql-upgrade-test)).
 
 ### Use an external bucket
 

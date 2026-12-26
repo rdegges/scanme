@@ -76,6 +76,12 @@ scanme is an unreleased release candidate. It is not in the App Store. Before yo
 real attendees, complete the [go-live checklist](docs/operations.md#release-gate), set up your
 identity provider and privacy notice, and test on a physical iPhone.
 
+## Upgrading
+
+**PostgreSQL 19.** The backend now runs PostgreSQL 19. A deployment that ran PostgreSQL 18 must
+move its data once, with `deploy/scripts/upgrade-postgres.sh`. Do this before you start the new
+version. See [Upgrading PostgreSQL 18 → 19](docs/self-hosting.md#upgrading-postgresql-18--19).
+
 ## Documentation
 
 | Document | Audience | Content |

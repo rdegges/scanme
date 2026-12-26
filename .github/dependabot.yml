@@ -53,9 +53,11 @@ updates:
         patterns: ["rustfs/rustfs"]
     ignore:
       # A Postgres major bump cannot start on an existing data volume: every self-hosted
-      # deployment must dump its database, upgrade, and restore. That is a deliberate manual
-      # upgrade, so move the major by hand in server/docker-compose.yml, deploy/compose.yaml,
-      # and .github/workflows/backend.yml together.
+      # deployment must move its data with deploy/scripts/upgrade-postgres.sh. So move the
+      # major by hand, in server/docker-compose.yml, deploy/compose.yaml, and
+      # .github/workflows/backend.yml together, and point the script, its test
+      # (.github/scripts/test-postgres-upgrade.sh), and the upgrade section of
+      # docs/self-hosting.md at the new pair of majors.
       - dependency-name: postgres
         update-types: ["version-update:semver-major"]
   - package-ecosystem: bundler

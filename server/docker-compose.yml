@@ -2,7 +2,7 @@ name: scanme
 
 services:
   db:
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_USER: scanme
       POSTGRES_PASSWORD: scanme

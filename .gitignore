@@ -62,3 +62,6 @@ ios/fastlane/README.md
 # ---- Self-hosted production deployment ----
 # Real secrets; deploy/.env.example is the committed template.
 deploy/.env
+
+# Dumps that deploy/scripts/upgrade-postgres.sh keeps: every lead and the password hashes.
+deploy/backups/
