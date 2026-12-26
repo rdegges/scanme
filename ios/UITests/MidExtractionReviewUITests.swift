@@ -37,7 +37,8 @@ final class MidExtractionReviewUITests: XCTestCase {
     /// The rep types a company before extraction lands. The landing fills every other field and
     /// leaves the rep's company alone; the saved lead keeps both, on the phone and on the server.
     func testRepEditBeforeExtractionLandsSurvivesTheLandingAndSave() {
-        let firstName = openReviewSheetMidExtraction(delaySeconds: 15, eventName: "Rep Types First")
+        let releaseFile = extractionReleaseFile()
+        let firstName = openReviewSheetMidExtraction(releaseFile: releaseFile, eventName: "Rep Types First")
         let company = app.textFields["lead.company"]
         company.tap()
         company.typeOnceFocused("Northwind")
@@ -46,6 +47,7 @@ final class MidExtractionReviewUITests: XCTestCase {
                           "The rep's typing must finish before extraction lands, or this test proves nothing.")
         XCTAssertEqual(app.buttons["lead.close"].label, "Cancel", "A typed field is an unsaved change.")
 
+        release(releaseFile)
         waitForExtractionToLand(on: firstName)
         attachScreenshot("mid-extraction-after-landing-rep-edited")
         XCTAssertEqual(company.value as? String, "Northwind", "Rep edits win over the late extraction.")
@@ -69,7 +71,8 @@ final class MidExtractionReviewUITests: XCTestCase {
     /// is still running; the extraction lands afterwards and fills the rest, and a pull brings it
     /// to the phone with the rep's company kept.
     func testSavingBeforeExtractionLandsStillGetsTheExtractedContact() {
-        let firstName = openReviewSheetMidExtraction(delaySeconds: 15, eventName: "Save Before Landing")
+        let releaseFile = extractionReleaseFile()
+        let firstName = openReviewSheetMidExtraction(releaseFile: releaseFile, eventName: "Save Before Landing")
         let company = app.textFields["lead.company"]
         company.tap()
         company.typeOnceFocused("Northwind")
@@ -77,10 +80,11 @@ final class MidExtractionReviewUITests: XCTestCase {
         XCTAssertNotEqual(firstName.value as? String, "Ada", "Save must happen before extraction lands.")
         app.buttons["lead.save"].tap()
         XCTAssertTrue(app.buttons["capture.done"].waitForExistence(timeout: .screenTransition), "Save should close the review sheet.")
+        release(releaseFile)
         app.buttons["capture.done"].tapWhenHittable()
         openLeads()
 
-        // Extraction lands about 15 s after ingest; poll with pulls until the server's copy shows it.
+        // Extraction lands once released; poll with pulls until the server's copy shows it.
         let name = app.staticTexts["Ada Lovelace"]
         let deadline = Date().addingTimeInterval(40)
         while !name.waitForExistence(timeout: 5), Date() < deadline { pullToRefresh() }
@@ -90,11 +94,15 @@ final class MidExtractionReviewUITests: XCTestCase {
     // MARK: - Helpers
 
     /// Creates an event, scans a badge, and opens its capture-strip chip at once, so the review
-    /// sheet is up while the fake server is still extracting. Returns the first-name field.
-    private func openReviewSheetMidExtraction(delaySeconds: Int, eventName: String) -> XCUIElement {
+    /// sheet is up while the fake server is still extracting. Extraction lands `delaySeconds`
+    /// after ingest, or, with a `releaseFile`, once `release(_:)` creates that file. Returns the
+    /// first-name field.
+    private func openReviewSheetMidExtraction(delaySeconds: Int = 0, releaseFile: String? = nil,
+                                              eventName: String) -> XCUIElement {
         app = XCUIApplication()
         app.launchEnvironment["UITEST"] = "1"
         app.launchEnvironment["UITEST_EXTRACTION_DELAY"] = String(delaySeconds)
+        if let releaseFile { app.launchEnvironment["UITEST_EXTRACTION_RELEASE_FILE"] = releaseFile }
         app.launch()
 
         let createButton = app.buttons["events.empty.create"]
@@ -118,6 +126,21 @@ final class MidExtractionReviewUITests: XCTestCase {
         let firstName = app.textFields["lead.firstName"]
         XCTAssertTrue(firstName.waitForExistence(timeout: .screenTransition), "Review sheet did not open.")
         return firstName
+    }
+
+    /// A path for `UITEST_EXTRACTION_RELEASE_FILE`. The tests where the rep types or saves first
+    /// hold extraction until the rep is done. With a fixed 15 s delay, a slow hosted runner took
+    /// 18.6 s from the shutter to Save, and extraction landed first (run 51892820606). The app
+    /// polls a new lead's extraction for about 18 s after ingest, so a longer delay misses that poll.
+    private func extractionReleaseFile() -> String {
+        let path = NSTemporaryDirectory() + "extraction-release-\(UUID().uuidString)"
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: path) }
+        return path
+    }
+
+    private func release(_ releaseFile: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(FileManager.default.createFile(atPath: releaseFile, contents: Data()),
+                      "Could not release the extraction.", file: file, line: line)
     }
 
     /// The untouched first name takes the extracted value once extraction reaches the record.
@@ -148,9 +171,6 @@ final class MidExtractionReviewUITests: XCTestCase {
     }
 
     private func attachScreenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 }

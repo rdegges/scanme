@@ -208,8 +208,8 @@ final class LeaderboardUITests: XCTestCase {
     /// Scroll until the element can be tapped; the stats screen is long at large text sizes.
     private func reveal(_ element: XCUIElement) {
         XCTAssertTrue(element.waitForExistence(timeout: .screenTransition), "\(element) missing.")
-        for _ in 0..<8 where !element.isHittable { app.swipeUp() }
-        XCTAssertTrue(element.isHittable, "\(element) is not reachable.")
+        for _ in 0..<8 where !element.isHittableNow { app.swipeUp() }
+        XCTAssertTrue(element.isHittableNow, "\(element) is not reachable.")
     }
 
     /// Standing rows, podium columns, and the empty state combine their children, so match by

@@ -293,7 +293,7 @@ final class CaptureFlowUITests: XCTestCase {
         // A required question, so Save needs an answer the rep types in the review sheet.
         app.buttons["event.edit"].tapWhenHittable()
         for _ in 0..<8 {
-            if app.buttons["editEvent.fields"].isHittable { break }
+            if app.buttons["editEvent.fields"].isHittableNow { break }
             app.swipeUp()
         }
         app.buttons["editEvent.fields"].tapWhenHittable()
@@ -336,7 +336,7 @@ final class CaptureFlowUITests: XCTestCase {
         // Answer the required question, then save.
         let answer = app.textFields["custom.product_interest"]
         var scrolls = 0
-        while !answer.isHittable, scrolls < 6 { app.swipeUp(); scrolls += 1 }
+        while !answer.isHittableNow, scrolls < 6 { app.swipeUp(); scrolls += 1 }
         XCTAssertTrue(answer.waitForExistence(timeout: .screenTransition), "Required question missing in the review sheet.")
         answer.tapWhenHittable()
         answer.typeOnceFocused("Platform")
@@ -378,10 +378,7 @@ final class CaptureFlowUITests: XCTestCase {
     }
 
     private func attachScreenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 
     /// Review + edit: open an extracted lead, correct a field, save, and confirm the lead list

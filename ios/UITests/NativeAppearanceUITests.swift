@@ -58,7 +58,7 @@ final class NativeAppearanceUITests: XCTestCase {
         XCTAssertTrue(shutter.waitForExistence(timeout: .screenTransition))
         for id in ["capture.library", "capture.manual", "capture.done", "capture.shutter"] {
             let control = app.buttons[id]
-            XCTAssertTrue(control.isHittable, id)
+            XCTAssertTrue(control.isHittableNow, id)
             XCTAssertGreaterThanOrEqual(control.frame.height, 44, id)
             XCTAssertGreaterThanOrEqual(control.frame.width, 44, id)
         }
@@ -115,18 +115,15 @@ final class NativeAppearanceUITests: XCTestCase {
     }
 
     private func reveal(_ element: XCUIElement) {
-        if !element.exists || !element.isHittable {
+        if !element.exists || !element.isHittableNow {
             // Settings preserves its scroll position across launches and back navigation.
             for _ in 0..<3 { settings.swipeDown(velocity: .fast) }
         }
-        for _ in 0..<10 where !element.exists || !element.isHittable { settings.swipeUp() }
-        XCTAssertTrue(element.exists && element.isHittable, settings.debugDescription)
+        for _ in 0..<10 where !element.exists || !element.isHittableNow { settings.swipeUp() }
+        XCTAssertTrue(element.exists && element.isHittableNow, settings.debugDescription)
     }
 
     private func shot(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 }

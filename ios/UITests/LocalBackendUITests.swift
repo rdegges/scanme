@@ -91,7 +91,7 @@ final class LocalBackendUITests: XCTestCase {
             let field = app.textFields["capture." + key]
             let save = app.buttons["capture.save"]
             for _ in 0..<6 {
-                if field.exists, field.isHittable, field.frame.maxY < save.frame.minY - 8 { break }
+                if field.exists, field.isHittableNow, field.frame.maxY < save.frame.minY - 8 { break }
                 // Start inside the form, just above its Save bar and the keyboard. A whole-app
                 // swipe starts on the keyboard, and a fixed point can land on the bar. Drag
                 // slowly: a fling scrolls the field up under the navigation bar.
@@ -100,8 +100,7 @@ final class LocalBackendUITests: XCTestCase {
                 start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -100)),
                             withVelocity: .slow, thenHoldForDuration: 0.2)
             }
-            XCTAssertTrue(field.isHittable, "Capture field must be reachable: \(key)")
-            field.tap()
+            field.tapWhenHittable()
             field.typeOnceFocused(value)
         }
         app.buttons["capture.save"].tap()
@@ -311,10 +310,10 @@ final class LocalBackendUITests: XCTestCase {
     @discardableResult
     private func visible(_ element: XCUIElement) -> XCUIElement {
         for _ in 0..<10 {
-            if element.exists, element.isHittable { return element }
+            if element.exists, element.isHittableNow { return element }
             app.swipeUp()
         }
-        XCTAssertTrue(element.isHittable)
+        XCTAssertTrue(element.isHittableNow)
         return element
     }
 
@@ -333,10 +332,7 @@ final class LocalBackendUITests: XCTestCase {
     }
 
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 
     private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil,

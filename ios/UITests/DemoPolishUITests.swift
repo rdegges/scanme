@@ -53,7 +53,7 @@ final class DemoPolishUITests: XCTestCase {
         XCTAssertTrue(anyElement("howItWorks").waitForExistence(timeout: 10))
         try app.performAccessibilityAudit(for: [.textClipped])
         shot("after-tour-1-largest-text")
-        XCTAssertTrue(app.buttons["howItWorks.skip"].isHittable, "Skip must stay reachable at the largest size.")
+        XCTAssertTrue(app.buttons["howItWorks.skip"].isHittableNow, "Skip must stay reachable at the largest size.")
     }
 
     func testTourReopensFromSettingsTheAccountMenuAndTheEventScreen() {
@@ -70,7 +70,7 @@ final class DemoPolishUITests: XCTestCase {
         menu.tapWhenHittable()
         app.buttons["Settings"].tapWhenHittable()
         let settingsEntry = app.buttons["settings.howItWorks"]
-        for _ in 0..<5 where !settingsEntry.isHittable { app.swipeUp() }
+        for _ in 0..<5 where !settingsEntry.isHittableNow { app.swipeUp() }
         settingsEntry.tapWhenHittable()
         expectTourThenClose()
         app.buttons["Done"].tapWhenHittable()
@@ -101,7 +101,7 @@ final class DemoPolishUITests: XCTestCase {
                                       file: #filePath, line: #line), "Focus is not on Email.")
         shot("after-manual-invalid-email")
 
-        email.typeText("example.com")
+        email.typeOnceFocused("example.com")
         XCTAssertTrue(anyElement("capture.emailError").waitForNonExistence(timeout: .screenTransition), "A fixed email still shows the error.")
         app.buttons["capture.save"].tap()
         XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition), "A valid email saves and closes.")
@@ -139,7 +139,7 @@ final class DemoPolishUITests: XCTestCase {
         // Add a yes/no question through the event's question editor.
         app.buttons["event.edit"].tapWhenHittable()
         let fields = app.buttons["editEvent.fields"]
-        for _ in 0..<8 where !(fields.exists && fields.isHittable) { app.swipeUp() }
+        for _ in 0..<8 where !(fields.exists && fields.isHittableNow) { app.swipeUp() }
         fields.tap()
         let label = app.textFields["fields.label"]
         XCTAssertTrue(label.waitForExistence(timeout: .screenTransition))
@@ -157,8 +157,8 @@ final class DemoPolishUITests: XCTestCase {
         let yes = app.buttons["custom.answer.yes"]
         XCTAssertTrue(app.textFields["capture.firstName"].waitForExistence(timeout: .screenTransition))
         app.buttons["capture.keyboardDone"].tapWhenHittable()
-        for _ in 0..<8 where !(yes.exists && yes.isHittable) { app.swipeUp() }
-        XCTAssertTrue(yes.isHittable, "The Yes answer is not reachable.")
+        for _ in 0..<8 where !(yes.exists && yes.isHittableNow) { app.swipeUp() }
+        XCTAssertTrue(yes.isHittableNow, "The Yes answer is not reachable.")
         XCTAssertTrue(app.buttons["custom.answer.no"].exists)
         XCTAssertFalse(app.buttons["Choose…"].exists, "The old picker is gone.")
         yes.tap()
@@ -221,7 +221,7 @@ final class DemoPolishUITests: XCTestCase {
         launch(["UITEST_STATS_MULTIDAY": "1"])
         openStats("Two Day Booth")
         let header = app.staticTexts["Leads over time"]
-        for _ in 0..<6 where !header.isHittable { app.swipeUp() }
+        for _ in 0..<6 where !header.isHittableNow { app.swipeUp() }
         let chart = app.otherElements["Leads captured per hour"]
         XCTAssertTrue(chart.waitForExistence(timeout: .screenTransition))
         let bars = chart.children(matching: .any).allElementsBoundByIndex
@@ -257,7 +257,7 @@ final class DemoPolishUITests: XCTestCase {
         app.buttons["Delete and retake"].firstMatch.tapWhenHittable()
         XCTAssertTrue(chip.waitForNonExistence(timeout: .screenTransition), "Retake removes the capture.")
         XCTAssertFalse(anyElement("capture.count").exists, "Nothing is counted after the retake.")
-        XCTAssertTrue(app.buttons["capture.shutter"].isHittable, "The shutter is ready for the retake.")
+        XCTAssertTrue(app.buttons["capture.shutter"].isHittableNow, "The shutter is ready for the retake.")
     }
 
     /// Once the rep types the details in, the capture is a normal one: no warning, normal review.
@@ -474,7 +474,7 @@ final class DemoPolishUITests: XCTestCase {
     /// after a few words (seen on hosted CI). It is not part of the app; close it and go on.
     private func dismissSlideToTypeTip() {
         let tip = app.buttons["Continue"]
-        if tip.waitForExistence(timeout: 1), tip.isHittable { tip.tap() }
+        if tip.waitForExistence(timeout: 1), tip.isHittableNow { tip.tap() }
     }
 
     /// Form rows are built only near the screen, so drag the form (in its right margin, above
@@ -482,19 +482,19 @@ final class DemoPolishUITests: XCTestCase {
     private func revealInForm(_ field: XCUIElement) {
         let save = app.buttons["capture.save"]
         for _ in 0..<8 {
-            if field.exists, field.isHittable, field.frame.maxY < save.frame.minY - 8 { break }
+            if field.exists, field.isHittableNow, field.frame.maxY < save.frame.minY - 8 { break }
             let start = app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: app.frame.width * 0.8, dy: save.frame.minY - 24))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -100)),
                         withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        XCTAssertTrue(field.isHittable, "\(field) is not reachable.")
+        XCTAssertTrue(field.isHittableNow, "\(field) is not reachable.")
     }
 
     private func reveal(_ element: XCUIElement) {
         XCTAssertTrue(element.waitForExistence(timeout: .screenTransition), "\(element) missing.")
-        for _ in 0..<10 where !element.isHittable { app.swipeUp() }
-        XCTAssertTrue(element.isHittable, "\(element) is not reachable.")
+        for _ in 0..<10 where !element.isHittableNow { app.swipeUp() }
+        XCTAssertTrue(element.isHittableNow, "\(element) is not reachable.")
     }
 
     private func anyElement(_ identifier: String) -> XCUIElement {
@@ -506,9 +506,6 @@ final class DemoPolishUITests: XCTestCase {
     }
 
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 }

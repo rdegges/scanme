@@ -23,7 +23,7 @@ final class EventPhotoUITests: XCTestCase {
         XCTAssertFalse(app.datePickers["createEvent.end"].exists)
         shot("new-event")
         for _ in 0..<10 {
-            if app.textFields["createEvent.name"].isHittable { break }
+            if app.textFields["createEvent.name"].isHittableNow { break }
             app.swipeDown()
         }
         app.textFields["createEvent.name"].tap()
@@ -96,20 +96,17 @@ final class EventPhotoUITests: XCTestCase {
         app.buttons["lead.close"].tapWhenHittable()
         review.tapWhenHittable()
         reveal(open)
-        XCTAssertTrue(open.isHittable, "reopening a synced lead must not discard the original")
+        XCTAssertTrue(open.isHittableNow, "reopening a synced lead must not discard the original")
     }
 
     private func reveal(_ element: XCUIElement) {
         for _ in 0..<10 {
-            if element.exists && element.isHittable { return }
+            if element.exists && element.isHittableNow { return }
             app.swipeUp()
         }
         XCTFail("Could not reveal \(element)")
     }
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: XCUIScreen.main, named: name)
     }
 }

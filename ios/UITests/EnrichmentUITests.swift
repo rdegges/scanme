@@ -58,7 +58,7 @@ final class EnrichmentUITests: XCTestCase {
     /// Email sits above the lookup section; scroll back up the form until it can be tapped.
     private func scrollDownToHittable(_ element: XCUIElement) {
         var swipes = 0
-        while !(element.exists && element.isHittable), swipes < 4 { app.swipeDown(); swipes += 1 }
+        while !(element.exists && element.isHittableNow), swipes < 4 { app.swipeDown(); swipes += 1 }
     }
 
     func testWrittenEmailAppearsInTheOpenLeadScreen() {
@@ -140,7 +140,7 @@ final class EnrichmentUITests: XCTestCase {
 
         let use = app.buttons["lead.enrichment.use"]
         var swipes = 0
-        while !use.isHittable, swipes < 4 { app.swipeUp(); swipes += 1 }
+        while !use.isHittableNow, swipes < 4 { app.swipeUp(); swipes += 1 }
         use.tapWhenHittable()
         XCTAssertEqual(email.value as? String, "grace.hopper@usnavy.example", "the candidate replaces the invalid text")
         XCTAssertTrue(error.waitForNonExistence(timeout: .screenTransition), "the stale validation error goes with it")
@@ -179,7 +179,7 @@ final class EnrichmentLayoutUITests: XCTestCase {
         app.buttons["createEvent.submit"].tap()
         app.openCreatedEvent("Lookup Show")
         let viewLeads = app.buttons["event.viewLeads"]
-        for _ in 0..<6 where !viewLeads.isHittable { app.swipeUp() }
+        for _ in 0..<6 where !viewLeads.isHittableNow { app.swipeUp() }
         viewLeads.tapWhenHittable()
         app.staticTexts["Grace Hopper"].tapWhenHittable(timeout: 10)
         XCTAssertTrue(app.buttons["lead.save"].waitForExistence(timeout: .screenTransition))
@@ -188,17 +188,20 @@ final class EnrichmentLayoutUITests: XCTestCase {
     /// Scrolls until `element` is fully visible.
     private func reveal(_ element: XCUIElement) {
         var swipes = 0
-        while !(element.exists && element.isHittable), swipes < 12 { app.swipeUp(); swipes += 1 }
-        XCTAssertTrue(element.exists && element.isHittable, "\(element) can be reached by scrolling")
+        while !(element.exists && element.isHittableNow), swipes < 12 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(element.exists && element.isHittableNow, "\(element) can be reached by scrolling")
     }
 
     /// Every lookup part that shows sits inside the window horizontally: nothing clipped off the side.
+    /// A part scrolled out of view stays in the tree with the frame {{inf, inf}, {0, 0}} (run
+    /// 51837363117), so it does not show and is skipped, like a part that does not exist.
     private func assertInsideWindow(_ ids: [String], file: StaticString = #filePath, line: UInt = #line) {
         let window = app.windows.firstMatch.frame
         for id in ids {
             let element = app.descendants(matching: .any)[id].firstMatch
             guard element.exists else { continue }
             let f = element.frame
+            guard f.minX.isFinite, f.minY.isFinite else { continue }
             XCTAssertTrue(f.minX >= window.minX - 0.5 && f.maxX <= window.maxX + 0.5 && f.width > 0,
                           "\(id) frame \(f) is outside the window \(window)", file: file, line: line)
         }
@@ -208,10 +211,7 @@ final class EnrichmentLayoutUITests: XCTestCase {
                          "lead.enrichment.detail", "lead.enrichment.use"]
 
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 
     private func audit() throws {

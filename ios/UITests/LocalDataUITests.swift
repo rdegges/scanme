@@ -48,7 +48,7 @@ final class LocalDataUITests: XCTestCase {
         guard returnsToEvent else {
             guard !app.staticTexts["signin.notice"].waitForExistence(timeout: 3) else { return }
             let leads = app.buttons["event.viewLeads"]
-            if leads.waitForExistence(timeout: 5), leads.isHittable { leads.tap() }
+            if leads.waitForExistence(timeout: 5), leads.isHittableNow { leads.tap() }
             return
         }
         XCTAssertTrue(app.buttons["event.capture"].waitForExistence(timeout: .screenTransition), "back on event detail")

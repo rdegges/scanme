@@ -56,7 +56,7 @@ final class RefreshFailedUITests: XCTestCase {
         XCTAssertTrue(notice(id).exists, "still failing: the notice stays")
         XCTAssertTrue(retry.exists, "and Retry is still offered")
         for _ in 0..<3 where notice(id).exists {
-            if retry.isHittable, retry.isEnabled { retry.tap() }
+            if retry.isHittableNow, retry.isEnabled { retry.tap() }
             _ = gone(notice(id), timeout: 3)
         }
         XCTAssertTrue(gone(notice(id)), "a read that succeeds removes the notice")
@@ -72,7 +72,7 @@ final class RefreshFailedUITests: XCTestCase {
         shot("refresh-failed-notice-event-ax5")
 
         let leads = app.buttons["event.viewLeads"]
-        for _ in 0..<6 where !leads.isHittable { app.swipeUp() }
+        for _ in 0..<6 where !leads.isHittableNow { app.swipeUp() }
         leads.tapWhenHittable()
         XCTAssertTrue(notice("leads").waitForExistence(timeout: 10))
         assertRetryBelowMessage("leads")
@@ -87,20 +87,14 @@ final class RefreshFailedUITests: XCTestCase {
     }
 
     private func shot(_ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
+        attachScreenshot(of: app, named: name)
     }
 
     func testEventScreenSaysItsRefreshFailedAndRecovers() {
         launch(listFails: "0:3")
         openEvent("Patchy Event")
         XCTAssertTrue(notice("event").waitForExistence(timeout: 10), "read 1 failed")
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "event-refresh-failed-notice"
-        shot.lifetime = .keepAlways
-        add(shot)
+        attachScreenshot(of: app, named: "event-refresh-failed-notice")
         retryThroughOneFailureToRecovery("event")
         let captured = app.descendants(matching: .any).matching(identifier: "event.count").firstMatch
         XCTAssertEqual(captured.label, "Captured: 1", "the recovered read brought the teammate's lead")

@@ -85,10 +85,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(waitForCaptured(1), "Captured counts the teammate's server-only lead")
         XCTAssertTrue(waitForTile("Hot: 1"), "the teammate's hot flag counts too")
         XCTAssertTrue(waitForTile("To review: 0"))
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "event-at-a-glance-after-sign-in"
-        shot.lifetime = .keepAlways
-        add(shot)
+        attachScreenshot(of: app, named: "event-at-a-glance-after-sign-in")
     }
 
     /// The rep's own capture and the teammate's lead each count once: the pull that runs when the
@@ -219,7 +216,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         // do not assume a below-the-fold Notes field already exists in the accessibility tree.
         for _ in 0..<8 {
             let field = app.textViews["lead.notes"].exists ? app.textViews["lead.notes"] : app.textFields["lead.notes"]
-            if field.exists, field.isHittable { return field }
+            if field.exists, field.isHittableNow { return field }
             app.swipeUp()
         }
         return app.textViews["lead.notes"].exists ? app.textViews["lead.notes"] : app.textFields["lead.notes"]

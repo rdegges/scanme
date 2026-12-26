@@ -48,7 +48,7 @@ final class DemoPolishEdgeUITests: XCTestCase {
 
         XCTAssertTrue(email.waitUntil("exists == true AND hasKeyboardFocus == true", "keep focus",
                                       file: #filePath, line: #line))
-        email.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "alex@acme".count))
+        email.typeOnceFocused(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "alex@acme".count))
         XCTAssertTrue(error.waitForNonExistence(timeout: .screenTransition), "An empty email still shows the error.")
         app.buttons["capture.save"].tapWhenHittable()
         XCTAssertTrue(app.buttons["event.scan"].waitForExistence(timeout: .screenTransition), "A lead with no email did not save.")
@@ -152,7 +152,7 @@ final class DemoPolishEdgeUITests: XCTestCase {
 
     private func captureManualLead(first name: String, company: String?) {
         let capture = app.buttons["event.capture"]
-        for _ in 0..<4 where !capture.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !capture.isHittableNow { app.swipeUp() }
         capture.tapWhenHittable()
         let first = app.textFields["capture.firstName"]
         XCTAssertTrue(first.waitForExistence(timeout: .screenTransition))
@@ -172,19 +172,16 @@ final class DemoPolishEdgeUITests: XCTestCase {
     private func revealInForm(_ field: XCUIElement) {
         let save = app.buttons["capture.save"]
         for _ in 0..<8 {
-            if field.exists, field.isHittable, field.frame.maxY < save.frame.minY - 8 { break }
+            if field.exists, field.isHittableNow, field.frame.maxY < save.frame.minY - 8 { break }
             let start = app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: app.frame.width * 0.8, dy: save.frame.minY - 24))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -100)),
                         withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        XCTAssertTrue(field.isHittable, "\(field) is not reachable.")
+        XCTAssertTrue(field.isHittableNow, "\(field) is not reachable.")
     }
 
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 }

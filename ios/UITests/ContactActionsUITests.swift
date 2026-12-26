@@ -28,8 +28,7 @@ final class ContactActionsUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: .screenTransition))
         shot("contact-actions-email-unavailable")
         alert.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(email.isHittable)
-        email.tap()
+        email.tapWhenHittable()
         XCTAssertTrue(alert.waitForExistence(timeout: .screenTransition))
         alert.buttons["lead.action.failure.copy"].firstMatch.tap()
         XCTAssertTrue(copy.staticTexts["Copied"].waitForExistence(timeout: .screenTransition), "copy confirms")
@@ -64,7 +63,7 @@ final class ContactActionsUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: .screenTransition))
         alert.buttons["lead.action.failure.copy"].firstMatch.tap()
         reveal(copy)
-        XCTAssertTrue(copy.isHittable)
+        XCTAssertTrue(copy.isHittableNow)
         shot("contact-actions-accessibility-copy")
     }
 
@@ -92,7 +91,7 @@ final class ContactActionsUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: .screenTransition))
         XCTAssertTrue(alert.buttons["Copy number"].firstMatch.exists)
         alert.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(call.isHittable)
+        XCTAssertTrue(call.isHittableNow)
     }
 
     private func openContact(size: UIContentSizeCategory = .large) {
@@ -123,7 +122,7 @@ final class ContactActionsUITests: XCTestCase {
 
     private func assertTargets(_ first: XCUIElement, _ second: XCUIElement) {
         for button in [first, second] {
-            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(button.isHittableNow)
             XCTAssertGreaterThanOrEqual(button.frame.width, 44)
             XCTAssertGreaterThanOrEqual(button.frame.height, 44)
             XCTAssertGreaterThanOrEqual(button.frame.minX, app.frame.minX)
@@ -132,14 +131,11 @@ final class ContactActionsUITests: XCTestCase {
     }
 
     private func reveal(_ element: XCUIElement) {
-        for _ in 0..<10 where !element.isHittable { app.swipeUp() }
-        XCTAssertTrue(element.isHittable)
+        for _ in 0..<10 where !element.isHittableNow { app.swipeUp() }
+        XCTAssertTrue(element.isHittableNow)
     }
 
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 }

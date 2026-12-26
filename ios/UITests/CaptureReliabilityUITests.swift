@@ -52,10 +52,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         let name = app.textFields["capture.firstName"]
         XCTAssertTrue(name.waitForExistence(timeout: .screenTransition))
         XCTAssertFalse(app.buttons["capture.save"].isEnabled, "an empty form is visibly inactive")
-        let empty = XCTAttachment(screenshot: app.screenshot())
-        empty.name = "manual-draft-empty-disabled-save"
-        empty.lifetime = .keepAlways
-        add(empty)
+        attachScreenshot(of: app, named: "manual-draft-empty-disabled-save")
         name.tap()
         name.typeOnceFocused("Ada")
         XCTAssertEqual(name.label, "First name", "the field keeps its accessible label after typing")
@@ -63,10 +60,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: .screenTransition))
         done.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: .screenTransition))
-        let draft = XCTAttachment(screenshot: app.screenshot())
-        draft.name = "manual-draft-with-labels"
-        draft.lifetime = .keepAlways
-        add(draft)
+        attachScreenshot(of: app, named: "manual-draft-with-labels")
         app.navigationBars.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["capture.discard"].firstMatch.waitForExistence(timeout: .screenTransition))
         app.buttons["Keep editing"].firstMatch.tap()
@@ -133,10 +127,7 @@ final class CaptureReliabilityUITests: XCTestCase {
             XCTAssertTrue(alert.staticTexts["This badge could not be saved on your iPhone. Free up storage, then try again."].exists,
                           "retry \(attempt) explains the storage failure")
             XCTAssertTrue(alert.buttons["Try again"].exists, "retry \(attempt) still offers another retry")
-            let shot = XCTAttachment(screenshot: app.screenshot())
-            shot.name = "badge-not-saved-after-retry-\(attempt)"
-            shot.lifetime = .keepAlways
-            add(shot)
+            attachScreenshot(of: app, named: "badge-not-saved-after-retry-\(attempt)")
         }
         alert.buttons["Cancel"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: .screenTransition))
@@ -157,7 +148,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         createEvent()
         app.buttons["event.edit"].tap()
         for _ in 0..<8 {
-            if app.buttons["editEvent.fields"].isHittable { break }
+            if app.buttons["editEvent.fields"].isHittableNow { break }
             app.swipeUp()
         }
         app.buttons["editEvent.fields"].tap()
@@ -193,7 +184,7 @@ final class CaptureReliabilityUITests: XCTestCase {
         app.buttons["capture.keyboardDone"].tapWhenHittable()
         let answer = app.textFields["custom.product_interest"]
         var scrolls = 0
-        while !answer.isHittable, scrolls < 5 { app.swipeUp(); scrolls += 1 }
+        while !answer.isHittableNow, scrolls < 5 { app.swipeUp(); scrolls += 1 }
         XCTAssertTrue(answer.waitForExistence(timeout: .screenTransition))
         answer.tap()
         answer.typeOnceFocused("Platform")
