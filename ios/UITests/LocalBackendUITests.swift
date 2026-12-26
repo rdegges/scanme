@@ -332,10 +332,7 @@ final class LocalBackendUITests: XCTestCase {
     }
 
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 
     private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil,

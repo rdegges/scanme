@@ -208,6 +208,10 @@ jobs:
       - name: Run XCUITests
         env:
           SHARD: ${{ matrix.shard }}
+          # xcodebuild passes TEST_RUNNER_* variables to the test runner without the prefix. A
+          # screenshot request on a slow runner can time out and fail the test, and CI keeps no
+          # passing result bundle, so CI takes no screenshots (ios/UITests/XCTestCase+Screenshots.swift).
+          TEST_RUNNER_SCANME_UI_SCREENSHOTS: "0"
         run: |
           set -o pipefail
           read -rd '' -a S1 <<< "$SHARD1_CLASSES" || true

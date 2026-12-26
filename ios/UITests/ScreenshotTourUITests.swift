@@ -101,9 +101,6 @@ final class ScreenshotTourUITests: XCTestCase {
     }
 
     private func shot(_ name: String) {
-        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        a.name = name + suffix
-        a.lifetime = .keepAlways
-        add(a)
+        attachScreenshot(of: XCUIScreen.main, named: name + suffix)
     }
 }

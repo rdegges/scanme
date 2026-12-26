@@ -87,20 +87,14 @@ final class RefreshFailedUITests: XCTestCase {
     }
 
     private func shot(_ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
+        attachScreenshot(of: app, named: name)
     }
 
     func testEventScreenSaysItsRefreshFailedAndRecovers() {
         launch(listFails: "0:3")
         openEvent("Patchy Event")
         XCTAssertTrue(notice("event").waitForExistence(timeout: 10), "read 1 failed")
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "event-refresh-failed-notice"
-        shot.lifetime = .keepAlways
-        add(shot)
+        attachScreenshot(of: app, named: "event-refresh-failed-notice")
         retryThroughOneFailureToRecovery("event")
         let captured = app.descendants(matching: .any).matching(identifier: "event.count").firstMatch
         XCTAssertEqual(captured.label, "Captured: 1", "the recovered read brought the teammate's lead")

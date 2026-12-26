@@ -193,12 +193,15 @@ final class EnrichmentLayoutUITests: XCTestCase {
     }
 
     /// Every lookup part that shows sits inside the window horizontally: nothing clipped off the side.
+    /// A part scrolled out of view stays in the tree with the frame {{inf, inf}, {0, 0}} (run
+    /// 51837363117), so it does not show and is skipped, like a part that does not exist.
     private func assertInsideWindow(_ ids: [String], file: StaticString = #filePath, line: UInt = #line) {
         let window = app.windows.firstMatch.frame
         for id in ids {
             let element = app.descendants(matching: .any)[id].firstMatch
             guard element.exists else { continue }
             let f = element.frame
+            guard f.minX.isFinite, f.minY.isFinite else { continue }
             XCTAssertTrue(f.minX >= window.minX - 0.5 && f.maxX <= window.maxX + 0.5 && f.width > 0,
                           "\(id) frame \(f) is outside the window \(window)", file: file, line: line)
         }
@@ -208,10 +211,7 @@ final class EnrichmentLayoutUITests: XCTestCase {
                          "lead.enrichment.detail", "lead.enrichment.use"]
 
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: app, named: name)
     }
 
     private func audit() throws {

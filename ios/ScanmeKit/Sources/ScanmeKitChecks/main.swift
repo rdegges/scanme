@@ -1888,7 +1888,7 @@ do {
     c.ok(gone, "a deleted lead reads as 404, not a running lookup")
 } catch { c.ok(false, "FakeAPI enrichment edges threw: \(error)") }
 
-// MARK: - UI tests read hittability only through XCUIElement+Tapping.swift
+// MARK: - UI tests read hittability and take screenshots only through their helper files
 
 /// ios/UITests, found from this file like `contractsDirectory`. SCANME_UITESTS_DIR overrides it.
 func uiTestsDirectory() -> URL {
@@ -1900,51 +1900,74 @@ func uiTestsDirectory() -> URL {
     return root.appendingPathComponent("UITests", isDirectory: true)
 }
 
-/// The 1-based lines of `source` whose code reads `isHittable` directly: a property read or a
-/// predicate string. While a sheet covers an element, that read can fail the test with "Failed to
-/// determine hittability" instead of returning false. `isHittableNow`, `waitUntilHittable`, and
-/// `tapWhenHittable` read it safely. Text after `//` is a comment and is skipped.
-func directHittabilityReads(in source: String) -> [Int] {
-    let read = try! NSRegularExpression(pattern: "isHittable(?![A-Za-z0-9_])")
+/// A call that UI tests may make only in `helper`.
+struct UITestSourceRule {
+    let pattern: String
+    let helper: String
+    let advice: String
+}
+
+let uiTestSourceRules = [
+    // While a sheet covers an element, reading `isHittable` can fail the test with "Failed to
+    // determine hittability" instead of returning false. Matches property reads and predicate strings.
+    UITestSourceRule(pattern: "isHittable(?![A-Za-z0-9_])", helper: "XCUIElement+Tapping.swift",
+                     advice: "reads isHittable directly; use isHittableNow, waitUntilHittable, or tapWhenHittable"),
+    // On a slow hosted runner a screenshot request can time out and fail the test; the helper skips
+    // screenshots on CI.
+    UITestSourceRule(pattern: "\\.screenshot\\(\\)", helper: "XCTestCase+Screenshots.swift",
+                     advice: "takes a screenshot directly; use attachScreenshot(of:named:)"),
+]
+
+/// The 1-based lines of `source` whose code matches `pattern`. Text after `//` is a comment and
+/// is skipped.
+func uiTestSourceLines(matching pattern: String, in source: String) -> [Int] {
+    let regex = try! NSRegularExpression(pattern: pattern)
     var lines: [Int] = []
     for (index, line) in source.components(separatedBy: "\n").enumerated() {
         let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
-        if read.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil {
+        if regex.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil {
             lines.append(index + 1)
         }
     }
     return lines
 }
 
-func uiTestHittabilityChecks() {
-    print("UI tests: hittability")
+func uiTestSourceChecks() {
+    print("UI tests: helper-only calls")
     // The guard itself: these must be found, so a broken pattern cannot pass every file.
     let sample = """
         let a = button.isHittableNow
-        // A comment that names isHittable is fine.
+        // A comment that names isHittable and app.screenshot() is fine.
         while !button.isHittable { app.swipeUp() }
         XCTAssertFalse(sheet.isHittable, "covered")
         let p = NSPredicate(format: "exists == true AND isHittable == true")
         button.tapWhenHittable(); _ = button.waitUntilHittable()
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        attachScreenshot(of: XCUIScreen.main, named: "home")
         """
-    c.eq(directHittabilityReads(in: sample), [3, 4, 5], "the guard finds direct reads and skips comments and helpers")
+    c.eq(uiTestSourceLines(matching: uiTestSourceRules[0].pattern, in: sample), [3, 4, 5],
+         "the hittability guard finds direct reads and skips comments and helpers")
+    c.eq(uiTestSourceLines(matching: uiTestSourceRules[1].pattern, in: sample), [7],
+         "the screenshot guard finds direct screenshots and skips comments and the helper")
 
     let dir = uiTestsDirectory()
-    let helper = "XCUIElement+Tapping.swift"
     let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
         .filter { $0.hasSuffix(".swift") }.sorted()
-    c.ok(names.contains(helper), "UI tests: \(helper) is in \(dir.path)")
-    c.ok(names.count > 1, "UI tests: no test files in \(dir.path)")
-    for name in names where name != helper {
+    c.ok(names.count > 2, "UI tests: no test files in \(dir.path)")
+    for rule in uiTestSourceRules {
+        c.ok(names.contains(rule.helper), "UI tests: \(rule.helper) is in \(dir.path)")
+    }
+    for name in names {
         let source = (try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)) ?? ""
         c.ok(!source.isEmpty, "UI tests: cannot read \(name)")
-        let lines = directHittabilityReads(in: source)
-        c.ok(lines.isEmpty, "UI tests: \(name) reads isHittable directly on line(s) \(lines); "
-             + "use isHittableNow, waitUntilHittable, or tapWhenHittable")
+        for rule in uiTestSourceRules where name != rule.helper {
+            let lines = uiTestSourceLines(matching: rule.pattern, in: source)
+            c.ok(lines.isEmpty, "UI tests: \(name) \(rule.advice) (line(s) \(lines))")
+        }
     }
-    print("  checked \(names.count - 1) files in \(dir.path)")
+    print("  checked \(names.count) files in \(dir.path)")
 }
 
-uiTestHittabilityChecks()
+uiTestSourceChecks()
 
 c.summary()

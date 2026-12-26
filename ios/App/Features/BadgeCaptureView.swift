@@ -351,8 +351,12 @@ struct BadgeCaptureView: View {
         HStack(spacing: Theme.Spacing.xl) {
             // Photo library — the universal path for testing additional layouts in the Simulator.
             // Up to `maxImport` photos at once; each becomes its own capture, in the order picked.
+            // `.current` hands over each photo as stored (HEIC, for example). The default asks the
+            // picker to convert it to JPEG first. On a slow simulator that conversion kept the
+            // picker busy after it closed, the system ended the picker, and the import never
+            // finished. The import decodes HEIC itself and saves a downscaled JPEG anyway.
             PhotosPicker(selection: $pickerItems, maxSelectionCount: Self.maxImport, selectionBehavior: .ordered,
-                         matching: .images, photoLibrary: .shared()) {
+                         matching: .images, preferredItemEncoding: .current, photoLibrary: .shared()) {
                 ControlIcon(systemName: "photo.on.rectangle")
             }
             .cameraControlStyle()

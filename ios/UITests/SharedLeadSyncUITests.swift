@@ -85,10 +85,7 @@ final class SharedLeadSyncUITests: XCTestCase {
         XCTAssertTrue(waitForCaptured(1), "Captured counts the teammate's server-only lead")
         XCTAssertTrue(waitForTile("Hot: 1"), "the teammate's hot flag counts too")
         XCTAssertTrue(waitForTile("To review: 0"))
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "event-at-a-glance-after-sign-in"
-        shot.lifetime = .keepAlways
-        add(shot)
+        attachScreenshot(of: app, named: "event-at-a-glance-after-sign-in")
     }
 
     /// The rep's own capture and the teammate's lead each count once: the pull that runs when the

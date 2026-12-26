@@ -107,9 +107,6 @@ final class EventPhotoUITests: XCTestCase {
         XCTFail("Could not reveal \(element)")
     }
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachScreenshot(of: XCUIScreen.main, named: name)
     }
 }

@@ -93,10 +93,7 @@ final class LiveBackendUITests: XCTestCase {
         app.buttons["capture.done"].tap()
         app.buttons["event.viewLeads"].tapWhenHittable()
         XCTAssertTrue(app.staticTexts["Native Attendee"].waitForExistence(timeout: 15))
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "Real backend — native captures"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attachScreenshot(of: app, named: "Real backend — native captures")
         app.terminate()
         app.launch()
         XCTAssertTrue(app.navigationBars["Events"].waitForExistence(timeout: 30), "Session survives a real process restart")
